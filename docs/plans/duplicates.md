@@ -52,9 +52,8 @@ Detection keeps itself up to date; there is nothing to start by hand.
 - Excluded folders are not in the catalog and are left out, as everywhere.
 - Default filters: files under 1 MB and empty files are left out (adjustable),
   and names such as `Thumbs.db`, `.DS_Store`, `desktop.ini`.
-- Copies made through Catalogger's own Copy/Paste are not reported, on one
-  disk or across disks: the owner made them on purpose. (They are recorded as
-  an ignored set, so a later, third copy is still reported.)
+- Copies made through Catalogger (Copy/Paste, Ctrl+drag) are **not** treated
+  specially: they are reported like any other duplicate (owner, 2026-12-10).
 
 ## The notice
 
@@ -117,6 +116,9 @@ A window of things to resolve, one set at a time or as a list:
   copies on one disk. A set that spans disks shows each copy's disk, so a
   backup made on purpose is easy to recognise and **Ignore**; ignoring stays
   until a further copy appears.
+- **Copies made through Catalogger are reported too**, no exception, including
+  copies made by dragging to another disk (which copies by default, as in
+  other file managers; `drag-and-drop.md`).
 
 ## Open questions for the owner
 

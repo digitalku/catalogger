@@ -10,7 +10,7 @@ selection (dragging on empty space) works in the grid and the list.
 
 ## What it adds
 
-Three kinds of drag, all keeping the catalog up to date as Copy/Paste does:
+Three kinds of drag, all keeping the catalog up to date as Cut/Copy/Paste does:
 
 1. **Inside Catalogger.** Drag items onto a folder in the grid or list, onto a
    crumb of the path bar, or onto a disk in the sidebar (its top folder).
@@ -21,10 +21,16 @@ Three kinds of drag, all keeping the catalog up to date as Copy/Paste does:
 
 ### What a drop does
 
-As in GNOME Files:
+As in GNOME Files and file managers in general (owner, 2026-12-10):
 
-- Same disk: **move**. Another disk: **copy**.
+- Same disk: **move**. Another disk: **copy**. The same for files dropped in
+  from Files.
 - Holding **Ctrl** copies, holding **Shift** moves, whatever the disks.
+- A move across disks (Shift) is a copy followed by removing the original (as
+  Cut and Paste does today); if removing fails, the copy stays and an error
+  says so.
+- Copies made this way are not exempt from duplicate detection: a copy to
+  another disk is reported like any other duplicate (`duplicates.md`).
 - The drop target is highlighted while hovering; holding over a folder for a
   moment opens it (spring-loaded folders), to drop deeper.
 
@@ -63,7 +69,7 @@ As in GNOME Files:
 ## Steps
 
 1. Drag source on cells; dragging out to Files and other apps.
-2. Drop targets and the move/copy rule; drags inside Catalogger through
+2. Drop targets and the move/copy rule (Ctrl copies, Shift moves); drags inside Catalogger through
    `ops::paste`.
 3. `ops::paste_external` and drops from outside, with tests.
 4. Highlighting and spring-loaded folders.

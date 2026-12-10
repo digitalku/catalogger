@@ -37,6 +37,10 @@ even when the disk sits in a drawer. Files open once their disk is attached.
 - **Search** every disk at once, or only the current one. Words of three or more
   letters use an FTS5 trigram index (substring, case-insensitive); `*` and `?`
   match whole names (`*.mkv`, `IMG_????.jpg`).
+- **Tabs**, as in Files: each with its own Back/Forward history, flat view
+  and filter. Middle click (or **Open in New Tab**, Ctrl+Enter) opens a
+  folder, a disk or a path crumb in a new tab; files dropped on a tab go into
+  its folder. The tabs left open are reopened with the catalog next time.
 - **Flat View** (Ctrl+B, header button): every file below the folder on
   screen in one list, with a Folder column saying where each one is; from the
   catalog, so it works with the disk away. Up to 50,000 files, with a banner
@@ -101,6 +105,10 @@ even when the disk sits in a drawer. Files open once their disk is attached.
 | Ctrl+Shift+C | Copy path |
 | Ctrl+1 | Grid or list |
 | Ctrl+B | Flat View |
+| Ctrl+T, Ctrl+W | New tab (a copy of this one), close tab |
+| Ctrl+Shift+T | Reopen the tab closed last |
+| Ctrl+Enter, middle click | Open a folder in a new tab |
+| Ctrl+Tab, Ctrl+PgUp/PgDn, Alt+1…9 | Switch tabs (Ctrl+Shift+PgUp/PgDn moves one) |
 | Ctrl+D | Add disk |
 | Ctrl+O | Open catalog |
 

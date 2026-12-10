@@ -9,6 +9,7 @@ mod flat;
 mod jobs;
 mod review;
 mod sidebar;
+mod tabs;
 mod tags;
 mod test_hook;
 mod welcome;
@@ -125,8 +126,18 @@ pub struct State {
     /// in Preferences, `Some(Some(disk))` in that disk's properties.
     pub exclude_settings: Option<Option<i64>>,
     pub tag_list: Vec<db::Tag>,
+    /// The Back/Forward history of the tab on screen.
     pub history: Vec<Place>,
     pub history_pos: usize,
+    /// Every tab, in no particular order (the tab view has the order); the
+    /// one on screen (`tab`) keeps its history in `history` instead.
+    pub tabs: Vec<tabs::Tab>,
+    pub tab: u64,
+    pub next_tab: u64,
+    /// Closed tabs, the last one last, for Ctrl+Shift+T.
+    pub closed_tabs: Vec<tabs::Tab>,
+    /// Set while tabs are closed without being remembered.
+    pub tabs_resetting: bool,
     /// Flat view: every file below the folder, in one list.
     pub flat: bool,
     pub filter: TypeFilter,
@@ -256,6 +267,11 @@ impl App {
                 tag_list: Vec::new(),
                 history: Vec::new(),
                 history_pos: 0,
+                tabs: Vec::new(),
+                tab: 0,
+                next_tab: 1,
+                closed_tabs: Vec::new(),
+                tabs_resetting: false,
                 flat: false,
                 filter: TypeFilter::All,
                 flat_limit: 50_000,
@@ -264,6 +280,7 @@ impl App {
             }),
         });
         app.setup_flat();
+        app.setup_tabs();
         app.setup_actions();
         app.setup_welcome();
         app.setup_sidebar();
@@ -277,6 +294,7 @@ impl App {
             if let Some(app) = weak.upgrade() {
                 app.cancel_scans();
                 app.stop_all_thumbs();
+                app.save_tabs(false);
                 let mut st = app.state.borrow_mut();
                 st.config.width = w.default_width();
                 st.config.height = w.default_height();
@@ -338,6 +356,8 @@ impl App {
         };
         self.cancel_scans();
         self.stop_all_thumbs();
+        self.save_tabs(true);
+        self.reset_tabs();
         {
             let mut st = self.state.borrow_mut();
             st.catalog = Some(Catalog { dir, conn });
@@ -362,10 +382,12 @@ impl App {
         self.refresh_volumes();
         self.refresh_tags();
         self.refresh_dupe_count();
-        let first = self.state.borrow().volumes.first().map(|v| v.vol.id);
-        match first {
-            Some(id) => self.navigate(Location::Folder { volume_id: id, rel: String::new() }),
-            None => self.navigate(Location::Nothing),
+        if !self.restore_tabs() {
+            let first = self.state.borrow().volumes.first().map(|v| v.vol.id);
+            match first {
+                Some(id) => self.navigate(Location::Folder { volume_id: id, rel: String::new() }),
+                None => self.navigate(Location::Nothing),
+            }
         }
         self.update_actions();
     }
@@ -384,6 +406,8 @@ impl App {
     pub fn close_catalog(self: &Rc<Self>) {
         self.cancel_scans();
         self.stop_all_thumbs();
+        self.save_tabs(true);
+        self.reset_tabs();
         {
             let mut st = self.state.borrow_mut();
             st.catalog = None;

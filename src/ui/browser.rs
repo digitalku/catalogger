@@ -125,6 +125,11 @@ pub fn row_of(obj: &glib::Object) -> Option<Row> {
 
 pub struct Widgets {
     pub root: adw::ToolbarView,
+    /// Tabs: each page holds an empty box; `body` (path bar, banner, file
+    /// views) moves into the selected one.
+    pub tab_view: adw::TabView,
+    pub tab_bar: adw::TabBar,
+    pub body: gtk::Box,
     pub title: adw::WindowTitle,
     pub view_button: gtk::Button,
     pub back_button: gtk::Button,
@@ -238,13 +243,22 @@ pub fn build(config: &Config) -> Widgets {
     body.append(&banner);
     body.append(&stack);
 
+    let tab_view = adw::TabView::new();
+    let tab_bar = adw::TabBar::builder().view(&tab_view).autohide(true).build();
+    tab_bar.set_end_action_widget(Some(
+        &gtk::Button::builder().icon_name("tab-new-symbolic").tooltip_text("New Tab (Ctrl+T)").action_name("win.new-tab").css_classes(["flat"]).build(),
+    ));
     let root = adw::ToolbarView::new();
     root.add_top_bar(&header);
+    root.add_top_bar(&tab_bar);
     root.add_top_bar(&search_bar);
-    root.set_content(Some(&body));
+    root.set_content(Some(&tab_view));
 
     let w = Widgets {
         root,
+        tab_view,
+        tab_bar,
+        body,
         title,
         view_button,
         back_button,
@@ -633,8 +647,9 @@ impl App {
         let g = gtk::GestureClick::builder().button(gdk::BUTTON_SECONDARY).build();
         let weak = Rc::downgrade(self);
         let li = li.downgrade();
+        let li2 = li.clone();
         g.connect_pressed(move |g, _, x, y| {
-            let (Some(app), Some(li)) = (weak.upgrade(), li.upgrade()) else { return };
+            let (Some(app), Some(li)) = (weak.upgrade(), li2.upgrade()) else { return };
             g.set_state(gtk::EventSequenceState::Claimed);
             let pos = li.position();
             if pos == gtk::INVALID_LIST_POSITION {
@@ -648,6 +663,19 @@ impl App {
             }
         });
         widget.add_controller(g);
+        // A middle click opens a folder in a new tab.
+        let g = gtk::GestureClick::builder().button(gdk::BUTTON_MIDDLE).build();
+        let weak = Rc::downgrade(self);
+        g.connect_pressed(move |g, _, _, _| {
+            let (Some(app), Some(li)) = (weak.upgrade(), li.upgrade()) else { return };
+            if let Some(row) = li.item().as_ref().and_then(row_of)
+                && row.is_dir()
+            {
+                g.set_state(gtk::EventSequenceState::Claimed);
+                app.open_in_new_tab(Location::Folder { volume_id: row.volume_id, rel: row.rel });
+            }
+        });
+        widget.add_controller(g);
     }
 
     pub fn popup_menu(self: &Rc<Self>, widget: &gtk::Widget, x: f64, y: f64, on_item: bool) {
@@ -656,6 +684,7 @@ impl App {
         if on_item {
             let s = gio::Menu::new();
             s.append(Some("Open"), Some("win.open"));
+            s.append(Some("Open in New Tab"), Some("win.open-in-new-tab"));
             s.append(Some("Open With…"), Some("win.open-with"));
             if self.long_list() {
                 s.append(Some("Show in Folder"), Some("win.reveal"));
@@ -1012,13 +1041,14 @@ impl App {
                 p.kind = PlaceKind::Folder(loc);
             }
         }
+        self.refresh_tab_titles();
         self.update_actions();
     }
 
     // ---- history ------------------------------------------------------------
 
     /// Remembers the scroll position and selection of the place on screen.
-    fn save_place_view(&self) {
+    pub(super) fn save_place_view(&self) {
         let scroller = if self.br.stack.visible_child_name().as_deref() == Some("list") { &self.br.list_scroller } else { &self.br.grid_scroller };
         let scroll = scroller.vadjustment().value();
         let selected: Vec<(i64, String)> = self.selected_rows().into_iter().map(|r| (r.volume_id, r.rel)).collect();
@@ -1078,8 +1108,13 @@ impl App {
     }
 
     pub fn go_history_to(self: &Rc<Self>, index: usize) {
-        let Some(place) = self.state.borrow().history.get(index).cloned() else { return };
         self.save_place_view();
+        self.show_history(index);
+    }
+
+    /// Shows step `index` of the history on screen, as it was left.
+    pub(super) fn show_history(self: &Rc<Self>, index: usize) {
+        let Some(place) = self.state.borrow().history.get(index).cloned() else { return };
         {
             let mut st = self.state.borrow_mut();
             st.history_pos = index;
@@ -1185,6 +1220,15 @@ impl App {
                     }),
                 );
             }
+            let g = gtk::GestureClick::builder().button(gdk::BUTTON_MIDDLE).build();
+            let weak = Rc::downgrade(self);
+            let t = target.clone();
+            g.connect_pressed(move |_, _, _, _| {
+                if let Some(app) = weak.upgrade() {
+                    app.open_in_new_tab(Location::Folder { volume_id, rel: t.clone() });
+                }
+            });
+            b.add_controller(g);
             let weak = Rc::downgrade(self);
             b.connect_clicked(move |_| {
                 if let Some(app) = weak.upgrade() {
@@ -1294,6 +1338,7 @@ impl App {
             let view = self.state.borrow().config.view.clone();
             self.br.stack.set_visible_child_name(if view == "list" { "list" } else { "grid" });
         }
+        self.refresh_tab_titles();
         self.update_actions();
     }
 

@@ -26,6 +26,8 @@ Built and verified (unit tests + headless snapshots):
   folder sync on open picks up outside changes and follows outside renames.
 - Tags (catalog schema v2): dialog, dots, sidebar section, `tag:` search, kept
   across moves, copies and recognisable outside renames.
+- Tabs: own history per tab, open in new tab (middle click, Ctrl+Enter,
+  menus), drops on tabs, reopen closed, remembered per catalog.
 - Flat view (Ctrl+B) and the file type filter (folders, flat view, search),
   chips, kept per history place; long lists get thumbnails by scroll position.
 - Identical files (schema v3): staged hashing as the last phase of a scan (no
@@ -61,8 +63,8 @@ said whether to keep it).
 
 ## Next
 
-Everything planned up to 2026-12-10 is built and committed. Waiting for the
-owner's go-ahead: tabs (`plans/tabs.md`).
+Everything planned up to 2026-12-10 is built and committed. No plan is
+waiting.
 Defaults taken for open questions are listed in `plans/README.md`; the owner
 should try them with `cargo run` (drag and drop, Open With, Back/Forward
 keys and mouse buttons need a real desktop).

@@ -3,13 +3,8 @@
 Features agreed with the owner but **not built**. Build one only when the
 owner says so; then move what is built into the main docs and delete the plan.
 
-| Plan | Summary |
-| --- | --- |
-| [tabs.md](tabs.md) | Tabs as in Files: one file view shared by all tabs, each with its own place and Back/Forward history |
-
-Everything planned before that was built on 2026-12-10 (see `../STATUS.md`),
-including identical files found as the last phase of a scan, and flat view
-with the file type filter.
+No plan is waiting: everything planned up to 2026-12-10 was built that day
+(see `../STATUS.md`), tabs last.
 
 ## Open questions left from the built plans
 
@@ -27,6 +22,10 @@ Each was built with the default shown; the owner may still decide otherwise.
 | Flat view and filter after leaving the folder | Stay on, saved per history place; reset when a catalog opens |
 | Thumbnails of long lists | First 300, then the rows in view (+200) when scrolling stops |
 | A `type:` search term | No; the filter button applies to search |
+| Tabs: remembered for next time? | Yes, per catalog folder, in `settings.json` on this machine |
+| Tabs: what Ctrl+T opens | A copy of the current place |
+| Ctrl+Enter | Open in New Tab (not Open With) |
+| Closing the last tab | Not possible |
 
 ## Ideas mentioned, not planned
 

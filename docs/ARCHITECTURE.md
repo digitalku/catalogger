@@ -18,12 +18,13 @@ binary, no build script, no GObject subclasses, no `.ui` files.
 | `thumbjob.rs` | `ThumbJob` on its own thread: make thumbnails for a list of `ThumbItem`s, up to 4 readers, cancel + pause flags, batches to the UI every 250 ms | no |
 | `dupes.rs` | `hash_files` (run by the scanner): quick hash then BLAKE3 of the files `db::hash_todo` picks, `update_dupe_sets`; `same_bytes`, `full_hash` | no |
 | `ops.rs` | File ops that update disk and catalog together (copies scanned at once and given the originals' tags), `paste_external` (drops from other apps), `sync_folder` (follows outside renames) | gio (trash) |
-| `config.rs` | Per-machine settings JSON (recent catalogs, view, window size) | glib dir |
+| `config.rs` | Per-machine settings JSON (recent catalogs, view, window size, open tabs per catalog folder) | glib dir |
 | `ui/mod.rs` | `App`, `State`, `run()`, open/create/close catalog | yes |
 | `ui/welcome.rs` | Catalog chooser page | yes |
 | `ui/sidebar.rs` | Disk list, Identical Files row, Tags section, progress boxes (scan, thumbnails), `refresh_volumes` | yes |
 | `ui/browser.rs` | `Row`, grid/list factories, `navigate`/history (Back/Forward), `load_location`, exclude reasons, path bar, search, open/Open With | yes |
 | `ui/flat.rs` | Flat view (`load_flat`, `db::subtree_files`), the type filter (`set_filter`), chips, `win.flat`/`win.filter` state, thumbnails of long lists by scroll position | yes |
+| `ui/tabs.rs` | Tabs: `AdwTabView` pages with empty boxes, the one `body` moved into the selected page; per-tab history swapped in and out of `State::history`; new/close/reopen, drops on tabs, remembered tabs | yes |
 | `ui/dnd.rs` | Drag sources on cells, drop targets (folder cells, view background, crumbs, disks), move/copy rule, spring-loaded folders | yes |
 | `ui/tags.rs` | Tag dots, Tags… dialog, sidebar Tags section, tag rename/colour/delete | yes |
 | `ui/review.rs` | Identical Files review window: keep one (byte check, trash or delete), ignore | yes |
@@ -54,7 +55,8 @@ The non-GTK modules carry the unit tests (`cargo test`, 18 tests, temp dirs).
   4000), `positions` (entry id → list store position, set in `set_rows`),
   `folder_thumbs` / `disk_thumbs` (thumbnail jobs), `flat` + `filter` +
   `flat_limit` (also saved in each history `Place`, restored by Back/Forward;
-  reset when a catalog opens), `busy` (one file op at a time), `rebuilding` (ignore sidebar
+  reset when a catalog opens), `tabs` (the other tabs' histories; the tab on
+  screen, `tab`, keeps its own in `history`), `closed_tabs` (last 10), `busy` (one file op at a time), `rebuilding` (ignore sidebar
   selection signal while rebuilding).
 - Views: one `gio::ListStore<BoxedAnyObject(Row)>` → `MultiSelection`, shown
   by a `GridView` or a `ColumnView` (stack pages `grid`/`list`/`status`).
@@ -75,6 +77,13 @@ The non-GTK modules carry the unit tests (`cargo test`, 18 tests, temp dirs).
   `read_dir` listing when attached, "Not Indexed" status page when not. Root
   with no entry → "Not Scanned Yet" / "Scanning…". Missing folder → nearest
   parent.
+- **Tabs**: on `selected-page`, `save_place_view` for the old tab, swap the
+  histories, move `body` into the page, `show_history(pos)` (restores flat,
+  filter, scroll, selection). Titles follow each tab's current place
+  (`refresh_tab_titles`, after every listing). The last tab cannot be closed;
+  tear-off is refused. Removing a disk closes its other tabs; absorbing a disk
+  remaps every place (`remap_volume_in_tabs`). Open tabs are saved per catalog
+  in `settings.json` on close and restored by `open_catalog`.
 - **Scans**: `queue_scan(volume, rel)` (`""` = whole disk). One at a time (`pump_scans`); progress over `async_channel` to
   the sidebar box; on finish: refresh volumes, reload current folder, next.
   A whole-disk scan supersedes queued folder scans of that disk.

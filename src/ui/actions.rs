@@ -87,6 +87,11 @@ impl App {
         self.action("go-forward", |app| app.go_history(1));
         self.int_action("go-history", |app, i| app.go_history_to(i.max(0) as usize));
         self.action("toggle-view", |app| app.toggle_view());
+        self.action("new-tab", |app| app.new_tab());
+        self.action("close-tab", |app| app.close_current_tab());
+        self.action("reopen-tab", |app| app.reopen_tab());
+        self.action("open-in-new-tab", |app| app.open_selected_in_tabs());
+        self.int_action("volume-new-tab", |app, id| app.open_in_new_tab(Location::Folder { volume_id: id, rel: String::new() }));
         self.action("search", |app| {
             let on = !app.br.search_bar.is_search_mode();
             app.br.search_bar.set_search_mode(on);
@@ -241,6 +246,13 @@ impl App {
             local.add_shortcut(gtk::Shortcut::new(gtk::ShortcutTrigger::parse_string(accel), Some(gtk::NamedAction::new(action))));
         }
         self.br.stack.add_controller(local);
+        // Ahead of the views, which would take Ctrl+Enter as Enter.
+        let early = gtk::ShortcutController::new();
+        early.set_propagation_phase(gtk::PropagationPhase::Capture);
+        for accel in ["<Control>Return", "<Control>KP_Enter"] {
+            early.add_shortcut(gtk::Shortcut::new(gtk::ShortcutTrigger::parse_string(accel), Some(gtk::NamedAction::new("win.open-in-new-tab"))));
+        }
+        self.br.stack.add_controller(early);
 
         if let Some(app) = self.window.application() {
             for (action, accels) in [
@@ -255,6 +267,9 @@ impl App {
                 ("win.add-disk", &["<Control>d"]),
                 ("win.toggle-view", &["<Control>1"]),
                 ("win.flat", &["<Control>b"]),
+                ("win.new-tab", &["<Control>t"]),
+                ("win.close-tab", &["<Control>w"]),
+                ("win.reopen-tab", &["<Control><Shift>t"]),
             ] {
                 app.set_accels_for_action(action, accels);
             }
@@ -393,6 +408,11 @@ impl App {
         }));
         self.set_enabled("filter", has_catalog);
         self.set_enabled("filter-all", has_catalog);
+        self.set_enabled("new-tab", has_catalog);
+        self.set_enabled("volume-new-tab", has_catalog);
+        self.set_enabled("close-tab", has_catalog && self.br.tab_view.n_pages() > 1);
+        self.set_enabled("reopen-tab", has_catalog && !self.state.borrow().closed_tabs.is_empty());
+        self.set_enabled("open-in-new-tab", !rows.is_empty() && rows.iter().all(|r| r.is_dir()));
         self.set_enabled("show-in-files", rows.len() == 1 && online_rows);
         self.set_enabled("copy-path", !rows.is_empty());
         self.set_enabled("tags", !rows.is_empty() && rows.iter().all(|r| r.id.is_some()));

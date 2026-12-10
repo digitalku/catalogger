@@ -254,6 +254,7 @@ impl App {
                 i
             };
             let s1 = gio::Menu::new();
+            s1.append_item(&item("Open in New Tab", "win.volume-new-tab"));
             s1.append_item(&item("Scan Disk", "win.volume-scan"));
             // An action that is never enabled greys the entry out for a disk that is away.
             s1.append_item(&item("Make All Thumbnails", if v.root.is_some() { "win.volume-thumbs" } else { "win.unavailable" }));
@@ -279,6 +280,15 @@ impl App {
                 row.add_css_class("offline");
             }
             let volume_id = v.vol.id;
+            let middle = gtk::GestureClick::builder().button(gtk::gdk::BUTTON_MIDDLE).build();
+            let weak = Rc::downgrade(self);
+            middle.connect_pressed(move |g, _, _, _| {
+                g.set_state(gtk::EventSequenceState::Claimed);
+                if let Some(app) = weak.upgrade() {
+                    app.open_in_new_tab(Location::Folder { volume_id, rel: String::new() });
+                }
+            });
+            row.add_controller(middle);
             self.attach_drop(
                 &row,
                 Rc::new(move |app: &Rc<App>| {

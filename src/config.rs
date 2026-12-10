@@ -3,6 +3,7 @@
 //! kept inside the catalog folder.
 
 use serde::{Deserialize, Serialize};
+use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 
 const MAX_RECENT: usize = 10;
@@ -15,11 +16,34 @@ pub struct Config {
     pub view: String,
     pub width: i32,
     pub height: i32,
+    /// The tabs left open in each catalog (by its folder), for next time.
+    pub tabs: HashMap<String, SavedTabs>,
+}
+
+/// One tab as it is remembered: where it was, not its history.
+#[derive(Clone, Debug, Default, Serialize, Deserialize)]
+#[serde(default)]
+pub struct SavedTab {
+    /// A folder of this disk, or (`None`) a search.
+    pub volume_id: Option<i64>,
+    pub rel: String,
+    pub search: String,
+    pub scope: u32,
+    pub flat: bool,
+    /// `filetype::TypeFilter::id`.
+    pub filter: String,
+}
+
+#[derive(Clone, Debug, Default, Serialize, Deserialize)]
+#[serde(default)]
+pub struct SavedTabs {
+    pub tabs: Vec<SavedTab>,
+    pub selected: usize,
 }
 
 impl Default for Config {
     fn default() -> Self {
-        Self { recent: Vec::new(), view: "grid".into(), width: 1100, height: 720 }
+        Self { recent: Vec::new(), view: "grid".into(), width: 1100, height: 720, tabs: HashMap::new() }
     }
 }
 
@@ -54,6 +78,7 @@ impl Config {
 
     pub fn forget_recent(&mut self, p: &Path) {
         self.recent.retain(|r| r != p);
+        self.tabs.remove(&p.to_string_lossy().into_owned());
         self.save();
     }
 }

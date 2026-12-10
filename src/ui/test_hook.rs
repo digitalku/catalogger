@@ -121,6 +121,20 @@ pub fn start(app: &Rc<App>) {
                     app.reload_view();
                 }
                 "flat" => app.set_flat(arg == "1"),
+                "tab" => match arg {
+                    "new" => app.new_tab(),
+                    "close" => app.close_current_tab(),
+                    "reopen" => app.reopen_tab(),
+                    _ => match arg.strip_prefix("open:") {
+                        // A folder of the current disk, in a new tab.
+                        Some(rel) => {
+                            if let Some(v) = app.current_volume() {
+                                app.open_in_new_tab(Location::Folder { volume_id: v.vol.id, rel: rel.to_string() });
+                            }
+                        }
+                        None => app.select_tab(arg.parse().unwrap_or(0)),
+                    },
+                },
                 "filter" => {
                     // A kind (`pictures`), `all`, or extensions (`.jpg,.png`).
                     let f = if arg.starts_with('.') { crate::filetype::TypeFilter::extensions(arg) } else { crate::filetype::TypeFilter::from_id(arg) };

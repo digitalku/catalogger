@@ -244,6 +244,7 @@ impl App {
                 self.error("Could Not Take Over a Folder", &format!("“{}”: {e}", old.name));
                 continue;
             }
+            self.remap_volume_in_tabs(old.id, new_id, &prefix);
             let mut st = self.state.borrow_mut();
             st.queue.retain(|q| q.volume_id != old.id);
             if let Location::Folder { volume_id, rel } = &st.location
@@ -298,6 +299,7 @@ impl App {
                     app.error("Could Not Remove the Disk", &e);
                 }
                 app.refresh_volumes();
+                app.forget_volume_in_tabs(volume_id);
                 let first = app.state.borrow().volumes.first().map(|v| v.vol.id);
                 let here = matches!(&app.state.borrow().location, Location::Folder { volume_id: v, .. } if *v == volume_id);
                 if here {

@@ -1,10 +1,13 @@
 mod catalog;
 mod config;
 mod db;
+mod dupes;
 mod exclude;
+mod filetype;
 mod mounts;
 mod ops;
 mod scanner;
+mod thumbjob;
 mod thumbs;
 mod ui;
 

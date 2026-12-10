@@ -1,9 +1,10 @@
 //! The files of a disk: a grid of thumbnails or a list, the path above it,
 //! and search across every disk of the catalog.
 
-use super::{App, Listing, Location, Mode, VolumeState};
+use super::{App, Listing, Location, Mode, Place, PlaceKind, VolumeState};
 use crate::config::Config;
 use crate::db::{self, KIND_DIR, KIND_EXCLUDED, KIND_FILE, KIND_LINK};
+use crate::exclude::Excluder;
 use crate::ops;
 use adw::prelude::*;
 use gtk::{gdk, gio, glib};
@@ -23,10 +24,46 @@ pub struct Row {
     pub size: i64,
     pub mtime: Option<i64>,
     pub has_thumb: i64,
+    /// For an excluded folder: which pattern keeps it out of the index.
+    pub exclude_reason: Option<String>,
+    /// Tag ids, filled in when listed.
+    pub tags: Vec<i64>,
+    /// Whether identical copies exist in the catalog.
+    pub dupes: bool,
+}
+
+/// The exclude patterns that apply to one disk, each with where it is set,
+/// to tell which one keeps a folder out of the index.
+pub struct ExcludeRules(Vec<(String, bool, Excluder)>);
+
+impl ExcludeRules {
+    pub fn load(conn: &rusqlite::Connection, volume_id: i64) -> Self {
+        let mut v = Vec::new();
+        for (scope, every) in [(None, true), (Some(volume_id), false)] {
+            for (_, p) in db::excludes(conn, scope).unwrap_or_default() {
+                let ex = Excluder::new(std::slice::from_ref(&p));
+                v.push((p, every, ex));
+            }
+        }
+        Self(v)
+    }
+
+    /// The first matching pattern, and whether it is set for every disk.
+    pub fn matching(&self, name: &str, rel: &str) -> Option<(&str, bool)> {
+        self.0.iter().find(|(_, _, ex)| ex.is_excluded(name, rel)).map(|(p, every, _)| (p.as_str(), *every))
+    }
+
+    pub fn reason(&self, name: &str, rel: &str) -> String {
+        match self.matching(name, rel) {
+            Some((p, true)) => format!("Not indexed: matches {p} (every disk)"),
+            Some((p, false)) => format!("Not indexed: matches {p} (this disk)"),
+            None => "Not indexed: no pattern matches it any more. Update the folder above to index it.".into(),
+        }
+    }
 }
 
 impl Row {
-    fn from_entry(e: db::Entry) -> Self {
+    pub(super) fn from_entry(e: db::Entry) -> Self {
         Self {
             id: Some(e.id),
             volume_id: e.volume_id,
@@ -36,6 +73,16 @@ impl Row {
             size: e.size,
             mtime: e.mtime,
             has_thumb: e.has_thumb,
+            exclude_reason: None,
+            tags: Vec::new(),
+            dupes: false,
+        }
+    }
+
+    fn tooltip(&self) -> String {
+        match &self.exclude_reason {
+            Some(r) => format!("{}\n{r}", self.name),
+            None => self.name.clone(),
         }
     }
 
@@ -80,11 +127,19 @@ pub struct Widgets {
     pub root: adw::ToolbarView,
     pub title: adw::WindowTitle,
     pub view_button: gtk::Button,
+    pub back_button: gtk::Button,
+    pub forward_button: gtk::Button,
     pub search_bar: gtk::SearchBar,
     pub search_entry: gtk::SearchEntry,
     pub search_scope: gtk::DropDown,
     pub path_bar: gtk::Box,
     pub path_scroller: gtk::ScrolledWindow,
+    /// The path bar and, at its end, the chips of flat view and the filter.
+    pub path_row: gtk::Box,
+    pub chips: gtk::Box,
+    pub flat_button: gtk::ToggleButton,
+    pub filter_button: gtk::MenuButton,
+    pub filter_entry: gtk::Entry,
     pub banner: adw::Banner,
     pub stack: gtk::Stack,
     pub status: adw::StatusPage,
@@ -100,6 +155,12 @@ pub struct Widgets {
 pub fn build(config: &Config) -> Widgets {
     let title = adw::WindowTitle::new("", "");
     let header = adw::HeaderBar::builder().title_widget(&title).build();
+    let back_button = gtk::Button::builder().icon_name("go-previous-symbolic").tooltip_text("Back (Alt+Left)").action_name("win.go-back").build();
+    let forward_button = gtk::Button::builder().icon_name("go-next-symbolic").tooltip_text("Forward (Alt+Right)").action_name("win.go-forward").build();
+    let nav = gtk::Box::builder().css_classes(["linked"]).build();
+    nav.append(&back_button);
+    nav.append(&forward_button);
+    header.pack_start(&nav);
     let up_button = gtk::Button::builder().icon_name("go-up-symbolic").tooltip_text("Parent Folder").action_name("win.go-up").build();
     header.pack_start(&up_button);
 
@@ -116,11 +177,19 @@ pub fn build(config: &Config) -> Widgets {
     header.pack_end(&folder_button);
     let view_button = gtk::Button::builder().action_name("win.toggle-view").build();
     header.pack_end(&view_button);
+    let flat_button = gtk::ToggleButton::builder()
+        .icon_name("catalogger-flat-view-symbolic")
+        .tooltip_text("Flat View: every file below this folder (Ctrl+B)")
+        .action_name("win.flat")
+        .build();
+    header.pack_end(&flat_button);
+    let (filter_button, filter_entry) = filter_menu();
+    header.pack_end(&filter_button);
     let search_button = gtk::ToggleButton::builder().icon_name("system-search-symbolic").tooltip_text("Search (Ctrl+F)").build();
     header.pack_end(&search_button);
 
     let search_entry = gtk::SearchEntry::builder()
-        .placeholder_text("Search file names in the catalog (*.mkv works too)")
+        .placeholder_text("Search file names in the catalog (*.mkv and tag:name work too)")
         .hexpand(true)
         .build();
     let search_scope = gtk::DropDown::from_strings(&["All Disks", "This Disk"]);
@@ -140,6 +209,12 @@ pub fn build(config: &Config) -> Widgets {
         .child(&path_bar)
         .build();
 
+    let chips = gtk::Box::builder().spacing(6).margin_end(8).valign(gtk::Align::Center).build();
+    let path_row = gtk::Box::builder().build();
+    path_scroller.set_hexpand(true);
+    path_row.append(&path_scroller);
+    path_row.append(&chips);
+
     let banner = adw::Banner::new("");
 
     let store = gio::ListStore::new::<glib::BoxedAnyObject>();
@@ -158,7 +233,7 @@ pub fn build(config: &Config) -> Widgets {
     stack.add_named(&status, Some("status"));
 
     let body = gtk::Box::builder().orientation(gtk::Orientation::Vertical).build();
-    body.append(&path_scroller);
+    body.append(&path_row);
     body.append(&gtk::Separator::new(gtk::Orientation::Horizontal));
     body.append(&banner);
     body.append(&stack);
@@ -172,11 +247,18 @@ pub fn build(config: &Config) -> Widgets {
         root,
         title,
         view_button,
+        back_button,
+        forward_button,
         search_bar,
         search_entry,
         search_scope,
         path_bar,
         path_scroller,
+        path_row,
+        chips,
+        flat_button,
+        filter_button,
+        filter_entry,
         banner,
         stack,
         status,
@@ -204,6 +286,58 @@ impl Widgets {
     }
 }
 
+/// The filter button: a radio list of the file kinds, and a field for
+/// extensions. Both go through the `win.filter` action.
+fn filter_menu() -> (gtk::MenuButton, gtk::Entry) {
+    let b = gtk::Box::builder().orientation(gtk::Orientation::Vertical).spacing(2).margin_top(6).margin_bottom(6).margin_start(6).margin_end(6).build();
+    b.append(&gtk::Label::builder().label("Show").xalign(0.0).css_classes(["heading"]).margin_start(6).margin_bottom(4).build());
+    let mut leader: Option<gtk::CheckButton> = None;
+    let mut kinds: Vec<(&str, &str)> = vec![("all", "All Files")];
+    kinds.extend(crate::filetype::CATEGORIES.iter().map(|c| (c.id(), c.label())));
+    for (id, label) in kinds {
+        let c = gtk::CheckButton::builder().label(label).action_name("win.filter").build();
+        c.set_action_target_value(Some(&id.to_variant()));
+        match &leader {
+            Some(l) => c.set_group(Some(l)),
+            None => leader = Some(c.clone()),
+        }
+        b.append(&c);
+    }
+    b.append(&gtk::Separator::builder().margin_top(6).margin_bottom(6).build());
+    b.append(&gtk::Label::builder().label("Extensions").xalign(0.0).css_classes(["heading"]).margin_start(6).margin_bottom(4).build());
+    let entry = gtk::Entry::builder().placeholder_text("jpg, png, cr2").width_chars(18).build();
+    b.append(&entry);
+    b.append(
+        &gtk::Label::builder()
+            .label("Press Enter to apply")
+            .xalign(0.0)
+            .css_classes(["dim-label", "caption"])
+            .margin_start(6)
+            .margin_top(4)
+            .build(),
+    );
+    let pop = gtk::Popover::builder().child(&b).build();
+    let button = gtk::MenuButton::builder()
+        .icon_name("catalogger-filter-symbolic")
+        .tooltip_text("Show Only a Kind of File")
+        .popover(&pop)
+        .build();
+    (button, entry)
+}
+
+/// The "not indexed" mark on an excluded folder's icon.
+fn emblem(size: i32) -> gtk::Image {
+    gtk::Image::builder()
+        .icon_name("action-unavailable-symbolic")
+        .pixel_size(size)
+        .halign(gtk::Align::End)
+        .valign(gtk::Align::End)
+        .css_classes(["exclude-emblem"])
+        .visible(false)
+        .can_target(false)
+        .build()
+}
+
 fn label(xalign: f32) -> gtk::Label {
     gtk::Label::builder().xalign(xalign).ellipsize(gtk::pango::EllipsizeMode::End).build()
 }
@@ -213,23 +347,35 @@ impl App {
         self.br.grid.set_factory(Some(&self.grid_factory()));
         self.add_column("Name", true, |app, row, w| {
             let b = w.downcast_ref::<gtk::Box>().unwrap();
-            let img = b.first_child().and_downcast::<gtk::Image>().unwrap();
-            let l = img.next_sibling().and_downcast::<gtk::Label>().unwrap();
+            let overlay = b.first_child().and_downcast::<gtk::Overlay>().unwrap();
+            let img = overlay.child().and_downcast::<gtk::Image>().unwrap();
+            let emblem = img.next_sibling().unwrap();
+            let l = overlay.next_sibling().and_downcast::<gtk::Label>().unwrap();
+            let dots = l.next_sibling().and_downcast::<gtk::Box>().unwrap();
+            super::tags::fill_dots(app, &dots, row);
             match app.thumb_for(row) {
                 Some(t) => img.set_paintable(Some(&t)),
                 None => img.set_from_gicon(&row.icon()),
             }
-            if row.kind == KIND_EXCLUDED { img.add_css_class("excluded") } else { img.remove_css_class("excluded") }
+            let excluded = row.kind == KIND_EXCLUDED;
+            if excluded { img.add_css_class("excluded") } else { img.remove_css_class("excluded") }
+            emblem.set_visible(excluded);
             l.set_text(&row.name);
-            b.set_tooltip_text(Some(&row.name));
+            b.set_tooltip_text(Some(&row.tooltip()));
         }, || {
             let b = gtk::Box::builder().spacing(8).build();
-            b.append(&gtk::Image::builder().pixel_size(24).build());
+            let overlay = gtk::Overlay::builder().child(&gtk::Image::builder().pixel_size(24).build()).build();
+            overlay.add_overlay(&emblem(10));
+            b.append(&overlay);
             b.append(&label(0.0));
+            b.append(&gtk::Box::builder().spacing(3).css_classes(["tag-dots"]).build());
             b.upcast()
         });
         self.add_column("Size", false, |_, row, w| {
-            w.downcast_ref::<gtk::Label>().unwrap().set_text(&row.size_text());
+            let l = w.downcast_ref::<gtk::Label>().unwrap();
+            l.set_text(&row.size_text());
+            if row.kind == KIND_EXCLUDED { l.add_css_class("not-indexed") } else { l.remove_css_class("not-indexed") }
+            l.set_tooltip_text(row.exclude_reason.as_deref());
         }, || label(1.0).upcast());
         self.add_column("Modified", false, |_, row, w| {
             w.downcast_ref::<gtk::Label>().unwrap().set_text(&row.date_text());
@@ -245,15 +391,14 @@ impl App {
                 li.set_child(Some(&l));
                 if let Some(app) = w2.upgrade() {
                     app.attach_item_menu(&l, li);
+                    app.attach_dnd(&l, li);
                 }
             });
             f.connect_bind(move |_, obj| {
                 let Some(app) = weak.upgrade() else { return };
                 let li = obj.downcast_ref::<gtk::ListItem>().unwrap();
                 let (Some(row), Some(l)) = (li.item().as_ref().and_then(row_of), li.child().and_downcast::<gtk::Label>()) else { return };
-                let vname = app.volume(row.volume_id).map(|v| v.vol.name).unwrap_or_default();
-                let parent = ops::parent_rel(&row.rel);
-                let text = if parent.is_empty() { vname } else { format!("{vname} › {}", parent.replace('/', " › ")) };
+                let text = app.row_place_text(&row);
                 l.set_text(&text);
                 l.set_tooltip_text(Some(&text));
             });
@@ -295,13 +440,17 @@ impl App {
 
         let weak = Rc::downgrade(self);
         self.br.search_entry.connect_search_changed(move |_| {
-            if let Some(app) = weak.upgrade() {
+            if let Some(app) = weak.upgrade()
+                && !app.search_is_shown()
+            {
                 app.run_search();
             }
         });
         let weak = Rc::downgrade(self);
         self.br.search_scope.connect_selected_notify(move |_| {
-            if let Some(app) = weak.upgrade() {
+            if let Some(app) = weak.upgrade()
+                && !app.search_is_shown()
+            {
                 app.run_search();
             }
         });
@@ -311,6 +460,8 @@ impl App {
             if !bar.is_search_mode() && app.state.borrow().mode == Mode::Search {
                 app.state.borrow_mut().mode = Mode::Browse;
                 app.br.search_entry.set_text("");
+                let loc = app.state.borrow().location.clone();
+                app.record_place(PlaceKind::Folder(loc));
                 app.load_location(false);
             }
         });
@@ -320,6 +471,50 @@ impl App {
                 app.br.search_bar.set_search_mode(false);
             }
         });
+        // Right click or long press on Back/Forward lists the places that way.
+        for (button, dir) in [(&self.br.back_button, -1isize), (&self.br.forward_button, 1)] {
+            let show = {
+                let weak = Rc::downgrade(self);
+                let button = button.downgrade();
+                move || {
+                    let (Some(app), Some(button)) = (weak.upgrade(), button.upgrade()) else { return };
+                    if !button.is_sensitive() {
+                        return;
+                    }
+                    let pop = gtk::PopoverMenu::from_model(Some(&app.history_menu(dir)));
+                    pop.set_parent(&button);
+                    pop.connect_closed(|p| {
+                        let p = p.clone();
+                        glib::idle_add_local_once(move || p.unparent());
+                    });
+                    pop.popup();
+                }
+            };
+            let click = gtk::GestureClick::builder().button(gdk::BUTTON_SECONDARY).build();
+            let s1 = show.clone();
+            click.connect_pressed(move |_, _, _, _| s1());
+            button.add_controller(click);
+            let long = gtk::GestureLongPress::new();
+            long.connect_pressed(move |_, _, _| show());
+            button.add_controller(long);
+        }
+        // The mouse's back and forward side buttons.
+        let side = gtk::GestureClick::builder().button(0).propagation_phase(gtk::PropagationPhase::Capture).build();
+        let weak = Rc::downgrade(self);
+        side.connect_pressed(move |g, _, _, _| {
+            let Some(app) = weak.upgrade() else { return };
+            let action = match g.current_button() {
+                8 => "win.go-back",
+                9 => "win.go-forward",
+                _ => {
+                    g.set_state(gtk::EventSequenceState::Denied);
+                    return;
+                }
+            };
+            g.set_state(gtk::EventSequenceState::Claimed);
+            let _ = WidgetExt::activate_action(&app.window, action, None);
+        });
+        self.window.add_controller(side);
         // Typing anywhere in the window starts a search.
         self.br.search_bar.set_key_capture_widget(Some(&self.window));
         self.apply_view();
@@ -340,6 +535,7 @@ impl App {
             li.set_child(Some(&w));
             if let Some(app) = weak.upgrade() {
                 app.attach_item_menu(&w, li);
+                app.attach_dnd(&w, li);
             }
         });
         let weak = Rc::downgrade(self);
@@ -367,6 +563,12 @@ impl App {
             let media = gtk::Stack::builder().width_request(132).height_request(112).build();
             media.add_named(&icon, Some("icon"));
             media.add_named(&pic, Some("pic"));
+            let overlay = gtk::Overlay::builder().child(&media).build();
+            let em = emblem(16);
+            // At the corner of the 72 px icon centred in the cell.
+            em.set_margin_end(24);
+            em.set_margin_bottom(14);
+            overlay.add_overlay(&em);
             let name = gtk::Label::builder()
                 .wrap(true)
                 .wrap_mode(gtk::pango::WrapMode::WordChar)
@@ -379,12 +581,14 @@ impl App {
                 .build();
             let meta = gtk::Label::builder().css_classes(["dim-label", "caption"]).build();
             let b = gtk::Box::builder().orientation(gtk::Orientation::Vertical).spacing(4).css_classes(["grid-cell"]).build();
-            b.append(&media);
+            b.append(&overlay);
             b.append(&name);
             b.append(&meta);
+            b.append(&gtk::Box::builder().spacing(3).halign(gtk::Align::Center).css_classes(["tag-dots"]).build());
             li.set_child(Some(&b));
             if let Some(app) = weak.upgrade() {
                 app.attach_item_menu(&b, li);
+                app.attach_dnd(&b, li);
             }
         });
         let weak = Rc::downgrade(self);
@@ -392,9 +596,13 @@ impl App {
             let Some(app) = weak.upgrade() else { return };
             let li = obj.downcast_ref::<gtk::ListItem>().unwrap();
             let (Some(row), Some(b)) = (li.item().as_ref().and_then(row_of), li.child().and_downcast::<gtk::Box>()) else { return };
-            let media = b.first_child().and_downcast::<gtk::Stack>().unwrap();
-            let name = media.next_sibling().and_downcast::<gtk::Label>().unwrap();
+            let overlay = b.first_child().and_downcast::<gtk::Overlay>().unwrap();
+            let media = overlay.child().and_downcast::<gtk::Stack>().unwrap();
+            let emblem = media.next_sibling().unwrap();
+            let name = overlay.next_sibling().and_downcast::<gtk::Label>().unwrap();
             let meta = name.next_sibling().and_downcast::<gtk::Label>().unwrap();
+            let dots = meta.next_sibling().and_downcast::<gtk::Box>().unwrap();
+            super::tags::fill_dots(&app, &dots, &row);
             let icon = media.child_by_name("icon").and_downcast::<gtk::Image>().unwrap();
             let pic = media.child_by_name("pic").and_downcast::<gtk::Picture>().unwrap();
             match app.thumb_for(&row) {
@@ -408,9 +616,12 @@ impl App {
                     media.set_visible_child_name("icon");
                 }
             }
-            if row.kind == KIND_EXCLUDED { media.add_css_class("excluded") } else { media.remove_css_class("excluded") }
+            let excluded = row.kind == KIND_EXCLUDED;
+            if excluded { media.add_css_class("excluded") } else { media.remove_css_class("excluded") }
+            emblem.set_visible(excluded);
             name.set_text(&row.name);
-            b.set_tooltip_text(Some(&row.name));
+            let place = if app.long_list() { app.row_place_text(&row) } else { String::new() };
+            b.set_tooltip_text(Some(&if place.is_empty() { row.tooltip() } else { format!("{}\n{place}", row.tooltip()) }));
             meta.set_text(&row.size_text());
         });
         f
@@ -445,7 +656,8 @@ impl App {
         if on_item {
             let s = gio::Menu::new();
             s.append(Some("Open"), Some("win.open"));
-            if self.state.borrow().mode == Mode::Search {
+            s.append(Some("Open With…"), Some("win.open-with"));
+            if self.long_list() {
                 s.append(Some("Show in Folder"), Some("win.reveal"));
             }
             s.append(Some("Show in Files"), Some("win.show-in-files"));
@@ -459,6 +671,8 @@ impl App {
             s.append(Some("Move to Trash"), Some("win.trash"));
             menu.append_section(None, &s);
             let s = gio::Menu::new();
+            s.append(Some("Tags…"), Some("win.tags"));
+            s.append(Some("Show Identical Copies"), Some("win.show-copies"));
             s.append(Some("Copy Path"), Some("win.copy-path"));
             s.append(Some("Update Folder"), Some("win.scan-selected"));
             menu.append_section(None, &s);
@@ -522,7 +736,14 @@ impl App {
 
     // ---- navigation ---------------------------------------------------------
 
+    /// Goes to a folder, as a new step in the Back/Forward history.
     pub fn navigate(self: &Rc<Self>, loc: Location) {
+        self.record_place(PlaceKind::Folder(loc.clone()));
+        self.go_to(loc);
+    }
+
+    /// Goes to a folder without touching the history.
+    fn go_to(self: &Rc<Self>, loc: Location) {
         // A disk known by its path comes and goes without a mount changing.
         if let Location::Folder { volume_id, .. } = &loc
             && let Some(v) = self.volume(*volume_id)
@@ -567,7 +788,14 @@ impl App {
         }
     }
 
-    fn set_rows(&self, rows: Vec<Row>) {
+    pub(super) fn set_rows(self: &Rc<Self>, mut rows: Vec<Row>) {
+        self.fill_row_tags(&mut rows);
+        // Long lists get thumbnails for the first few hundred, then for the
+        // rows scrolled to (`flat::thumbs_in_view`).
+        let limit = if self.long_list() { 300 } else { usize::MAX };
+        self.start_folder_thumbs(&rows, limit);
+        self.state.borrow_mut().positions =
+            rows.iter().enumerate().filter_map(|(i, r)| Some((r.id?, i as u32))).collect();
         let objs: Vec<glib::BoxedAnyObject> = rows.into_iter().map(glib::BoxedAnyObject::new).collect();
         self.br.store.splice(0, self.br.store.n_items(), &objs);
         self.br.selection.unselect_all();
@@ -576,7 +804,7 @@ impl App {
         }
     }
 
-    fn show_status(&self, icon: &str, title: &str, description: &str, button: Option<(&str, &str)>) {
+    pub(super) fn show_status(&self, icon: &str, title: &str, description: &str, button: Option<(&str, &str)>) {
         self.br.status.set_icon_name(Some(icon));
         self.br.status.set_title(title);
         self.br.status.set_description(Some(description));
@@ -601,13 +829,16 @@ impl App {
         let loc = self.state.borrow().location.clone();
         self.br.location_col.set_visible(false);
         self.br.banner.set_revealed(false);
+        self.br.banner.set_button_label(None);
+        self.state.borrow_mut().exclude_settings = None;
         self.br.path_scroller.set_visible(true);
+        self.refresh_chips();
         let Location::Folder { volume_id, rel } = loc else {
             self.state.borrow_mut().listing = Listing::None;
             self.set_rows(Vec::new());
             self.br.title.set_title("");
             self.br.title.set_subtitle("");
-            self.rebuild_path_bar(None, "");
+            self.rebuild_path_bar(None, "", None);
             let has_catalog = self.state.borrow().catalog.is_some();
             if has_catalog {
                 self.show_status(
@@ -621,17 +852,19 @@ impl App {
             return;
         };
         let Some(vs) = self.volume(volume_id) else {
-            self.navigate(Location::Nothing);
+            self.state.borrow_mut().location = Location::Nothing;
+            self.load_location(false);
             return;
         };
         let folder_name = if rel.is_empty() { vs.vol.name.clone() } else { rel.rsplit('/').next().unwrap_or(&rel).to_string() };
         self.br.title.set_title(&folder_name);
-        self.rebuild_path_bar(Some(&vs), &rel);
 
         // What the catalog knows of this folder, or of the nearest folder above it.
-        let (entry, ancestor) = {
+        let (entry, ancestor, rules, show_excluded) = {
             let st = self.state.borrow();
             let Some(cat) = &st.catalog else { return };
+            let rules = ExcludeRules::load(&cat.conn, volume_id);
+            let show_excluded = db::meta_bool(&cat.conn, "show_excluded", true);
             let entry = db::entry_by_path(&cat.conn, volume_id, &rel).ok().flatten();
             let mut ancestor = None;
             if entry.is_none() {
@@ -644,18 +877,41 @@ impl App {
                     }
                 }
             }
-            (entry, ancestor)
+            (entry, ancestor, rules, show_excluded)
         };
-        let inside_excluded = entry.as_ref().map(|e| e.kind == KIND_EXCLUDED).unwrap_or(false)
-            || ancestor.as_ref().map(|e| e.kind == KIND_EXCLUDED).unwrap_or(false);
+        // The excluded folder this one is, or is inside.
+        let excluded = entry.iter().chain(ancestor.iter()).find(|e| e.kind == KIND_EXCLUDED).cloned();
+        let inside_excluded = excluded.is_some();
+        self.rebuild_path_bar(Some(&vs), &rel, excluded.as_ref().map(|e| e.path.as_str()));
+        let why = excluded.as_ref().map(|e| {
+            let m = rules.matching(&e.name, &e.path).map(|(p, every)| (p.to_string(), every));
+            self.state.borrow_mut().exclude_settings = Some(match &m {
+                Some((_, false)) => Some(volume_id),
+                _ => None,
+            });
+            let name = &e.name;
+            match m {
+                Some((p, true)) => format!("“{name}” is not indexed: it matches {p}, excluded on every disk."),
+                Some((p, false)) => format!("“{name}” is not indexed: it matches {p}, excluded on this disk."),
+                None => format!("“{name}” is not indexed, though no pattern matches it any more."),
+            }
+        });
 
+        let filter = self.state.borrow().filter.clone();
         if let Some(e) = entry.as_ref().filter(|e| e.kind == KIND_DIR) {
+            self.state.borrow_mut().listing = Listing::Catalog;
+            if self.state.borrow().flat {
+                self.load_flat(&vs, &rel, sync);
+                self.finish_location();
+                return;
+            }
             let rows: Vec<Row> = {
                 let st = self.state.borrow();
                 let cat = st.catalog.as_ref().unwrap();
                 db::children(&cat.conn, volume_id, e.id).unwrap_or_default().into_iter().map(Row::from_entry).collect()
             };
-            self.state.borrow_mut().listing = Listing::Catalog;
+            // Folders stay, so one can still go into them.
+            let rows: Vec<Row> = with_reasons(rows, show_excluded, |_| &rules).into_iter().filter(|r| r.is_dir() || filter.matches(&r.name)).collect();
             self.br.title.set_subtitle(&folder_subtitle(&rows, e.size));
             let empty = rows.is_empty();
             self.set_rows(rows);
@@ -663,7 +919,14 @@ impl App {
                 self.br.banner.set_title("This disk is not attached. You are browsing the catalog; files open once it is attached.");
                 self.br.banner.set_revealed(true);
             }
-            if empty {
+            if empty && !filter.is_all() {
+                self.show_status(
+                    "catalogger-filter-symbolic",
+                    "No Matching Files",
+                    &format!("Nothing in this folder is in “{}”.", filter.label()),
+                    Some(("Show All Files", "win.filter-all")),
+                );
+            } else if empty {
                 self.show_status("folder-symbolic", "Empty Folder", "", None);
             } else {
                 self.apply_view();
@@ -674,10 +937,12 @@ impl App {
         } else if inside_excluded {
             match &vs.root {
                 Some(root) => {
-                    let rows = live_rows(volume_id, root, &rel);
+                    let rows: Vec<Row> = live_rows(volume_id, root, &rel).into_iter().filter(|r| r.is_dir() || filter.matches(&r.name)).collect();
                     self.state.borrow_mut().listing = Listing::Live;
                     self.br.title.set_subtitle("Not indexed");
-                    self.br.banner.set_title("This folder is excluded from the catalog. What you see is read from the disk now.");
+                    self.br.banner.set_title(&format!("{} What you see is read from the disk now.", why.clone().unwrap_or_default()));
+                    self.br.banner.set_button_label(Some("Exclude Settings"));
+                    self.br.banner.set_action_name(Some("win.exclude-settings"));
                     self.br.banner.set_revealed(true);
                     let empty = rows.is_empty();
                     self.set_rows(rows);
@@ -692,10 +957,10 @@ impl App {
                     self.set_rows(Vec::new());
                     self.br.title.set_subtitle("Not indexed");
                     self.show_status(
-                        "folder-symbolic",
+                        "action-unavailable-symbolic",
                         "Not Indexed",
-                        &format!("“{folder_name}” is excluded from the catalog. Attach “{}” to see what is inside.", vs.vol.name),
-                        None,
+                        &format!("{} Attach “{}” to see what is inside.", why.clone().unwrap_or_default(), vs.vol.name),
+                        Some(("Exclude Settings", "win.exclude-settings")),
                     );
                 }
             }
@@ -706,7 +971,7 @@ impl App {
             let scanning = {
                 let st = self.state.borrow();
                 st.scan.as_ref().is_some_and(|s| s.volume_id == volume_id)
-                    || st.queue.iter().any(|q| q.volume_id == volume_id && q.sub.is_some())
+                    || st.queue.iter().any(|q| q.volume_id == volume_id)
             };
             if scanning {
                 self.show_status(
@@ -732,10 +997,154 @@ impl App {
             self.load_location(sync);
             return;
         }
+        self.finish_location();
+    }
+
+    fn finish_location(&self) {
+        // The history keeps where this ended up (a vanished folder's parent).
+        {
+            let mut st = self.state.borrow_mut();
+            let loc = st.location.clone();
+            let pos = st.history_pos;
+            if let Some(p) = st.history.get_mut(pos)
+                && matches!(p.kind, PlaceKind::Folder(_))
+            {
+                p.kind = PlaceKind::Folder(loc);
+            }
+        }
         self.update_actions();
     }
 
-    fn rebuild_path_bar(self: &Rc<Self>, vs: Option<&VolumeState>, rel: &str) {
+    // ---- history ------------------------------------------------------------
+
+    /// Remembers the scroll position and selection of the place on screen.
+    fn save_place_view(&self) {
+        let scroller = if self.br.stack.visible_child_name().as_deref() == Some("list") { &self.br.list_scroller } else { &self.br.grid_scroller };
+        let scroll = scroller.vadjustment().value();
+        let selected: Vec<(i64, String)> = self.selected_rows().into_iter().map(|r| (r.volume_id, r.rel)).collect();
+        let mut st = self.state.borrow_mut();
+        let pos = st.history_pos;
+        if let Some(p) = st.history.get_mut(pos) {
+            p.scroll = scroll;
+            p.selected = selected;
+        }
+    }
+
+    /// Adds a step after the current one, dropping the forward ones.
+    fn record_place(&self, kind: PlaceKind) {
+        if self.state.borrow().history.get(self.state.borrow().history_pos).is_some_and(|p| p.kind == kind) {
+            return;
+        }
+        self.save_place_view();
+        let mut st = self.state.borrow_mut();
+        if !st.history.is_empty() {
+            let keep = st.history_pos + 1;
+            st.history.truncate(keep);
+        }
+        let (flat, filter) = (st.flat, st.filter.clone());
+        st.history.push(Place { kind, flat, filter, scroll: 0.0, selected: Vec::new() });
+        if st.history.len() > 100 {
+            st.history.remove(0);
+        }
+        st.history_pos = st.history.len() - 1;
+    }
+
+    fn place_exists(&self, kind: &PlaceKind) -> bool {
+        match kind {
+            PlaceKind::Folder(Location::Folder { volume_id, .. }) => self.volume(*volume_id).is_some(),
+            _ => true,
+        }
+    }
+
+    /// Back (`-1`), Forward (`1`), or a jump of several steps; places that
+    /// no longer exist are skipped.
+    pub fn go_history(self: &Rc<Self>, delta: isize) {
+        let target = {
+            let st = self.state.borrow();
+            let mut i = st.history_pos as isize + delta;
+            let step = delta.signum();
+            loop {
+                let Some(p) = usize::try_from(i).ok().and_then(|u| st.history.get(u)) else { return };
+                if self.place_exists(&p.kind) {
+                    break i as usize;
+                }
+                if step == 0 {
+                    return;
+                }
+                i += step;
+            }
+        };
+        self.go_history_to(target);
+    }
+
+    pub fn go_history_to(self: &Rc<Self>, index: usize) {
+        let Some(place) = self.state.borrow().history.get(index).cloned() else { return };
+        self.save_place_view();
+        {
+            let mut st = self.state.borrow_mut();
+            st.history_pos = index;
+            st.flat = place.flat;
+            st.filter = place.filter.clone();
+        }
+        self.sync_view_actions();
+        match place.kind {
+            PlaceKind::Folder(loc) => self.go_to(loc),
+            PlaceKind::Search { query, scope } => {
+                self.state.borrow_mut().mode = Mode::Search;
+                self.br.search_scope.set_selected(scope);
+                self.br.search_entry.set_text(&query);
+                self.br.search_bar.set_search_mode(true);
+                self.run_search();
+            }
+        }
+        self.restore_place_view(&place.selected, place.scroll);
+    }
+
+    fn restore_place_view(self: &Rc<Self>, selected: &[(i64, String)], scroll: f64) {
+        let positions: Vec<u32> = (0..self.br.store.n_items())
+            .filter(|&i| self.br.store.item(i).as_ref().and_then(row_of).is_some_and(|r| selected.iter().any(|(v, rel)| *v == r.volume_id && *rel == r.rel)))
+            .collect();
+        for p in positions {
+            self.br.selection.select_item(p, false);
+        }
+        // After the view has been laid out with its new rows.
+        let weak = Rc::downgrade(self);
+        glib::timeout_add_local_once(std::time::Duration::from_millis(60), move || {
+            if let Some(app) = weak.upgrade() {
+                for s in [&app.br.grid_scroller, &app.br.list_scroller] {
+                    s.vadjustment().set_value(scroll);
+                }
+            }
+        });
+    }
+
+    /// The places Back (`-1`) or Forward (`1`) would go through, nearest first.
+    pub fn history_menu(&self, dir: isize) -> gio::Menu {
+        let menu = gio::Menu::new();
+        let st = self.state.borrow();
+        let mut i = st.history_pos as isize + dir;
+        let mut n = 0;
+        while n < 10 {
+            let Some(p) = usize::try_from(i).ok().and_then(|u| st.history.get(u)) else { break };
+            let label = match &p.kind {
+                PlaceKind::Folder(Location::Folder { volume_id, rel }) => {
+                    let v = st.volumes.iter().find(|v| v.vol.id == *volume_id).map(|v| v.vol.name.clone()).unwrap_or_else(|| "Removed disk".into());
+                    if rel.is_empty() { v } else { format!("{v} › {}", rel.replace('/', " › ")) }
+                }
+                PlaceKind::Folder(Location::Nothing) => "No disk".into(),
+                PlaceKind::Search { query, .. } => format!("Search “{query}”"),
+            };
+            let item = gio::MenuItem::new(Some(&label), None);
+            item.set_action_and_target_value(Some("win.go-history"), Some(&(i as i64).to_variant()));
+            menu.append_item(&item);
+            i += dir;
+            n += 1;
+        }
+        menu
+    }
+
+    /// The crumbs of `rel`; those at or below `excluded` get the not-indexed mark.
+    fn rebuild_path_bar(self: &Rc<Self>, vs: Option<&VolumeState>, rel: &str, excluded: Option<&str>) {
         let bar = &self.br.path_bar;
         while let Some(c) = bar.first_child() {
             bar.remove(&c);
@@ -758,7 +1167,24 @@ impl App {
                 content.append(&gtk::Image::from_icon_name(if vs.root.is_some() { "drive-harddisk-symbolic" } else { "action-unavailable-symbolic" }));
             }
             content.append(&gtk::Label::builder().label(&name).css_classes(if i == last { vec!["heading"] } else { vec![] }).build());
+            if let Some(x) = excluded
+                && (target == x || target.starts_with(&format!("{x}/")))
+            {
+                content.append(&gtk::Image::builder().icon_name("action-unavailable-symbolic").pixel_size(12).css_classes(["dim-label"]).tooltip_text("Not indexed").build());
+            }
             let b = gtk::Button::builder().child(&content).css_classes(["flat"]).build();
+            {
+                let t = target.clone();
+                let last = i == last;
+                self.attach_drop(
+                    &b,
+                    Rc::new(move |app: &Rc<App>| {
+                        let root = app.volume(volume_id)?.root?;
+                        let loc = (!last).then(|| Location::Folder { volume_id, rel: t.clone() });
+                        Some((ops::Item { volume_id, root, rel: t.clone() }, loc))
+                    }),
+                );
+            }
             let weak = Rc::downgrade(self);
             b.connect_clicked(move |_| {
                 if let Some(app) = weak.upgrade() {
@@ -772,13 +1198,34 @@ impl App {
         glib::idle_add_local_once(move || adj.set_value(adj.upper()));
     }
 
+    /// Lists again what is on screen, folder or search results.
+    pub fn reload_view(self: &Rc<Self>) {
+        if self.state.borrow().mode == Mode::Search {
+            self.run_search();
+        } else {
+            self.load_location(false);
+        }
+    }
+
     // ---- search -------------------------------------------------------------
+
+    /// True when the results on screen are already those of the search text
+    /// and scope (a step restored by Back or Forward).
+    fn search_is_shown(&self) -> bool {
+        let st = self.state.borrow();
+        st.mode == Mode::Search
+            && st.history.get(st.history_pos).is_some_and(|p| {
+                p.kind == PlaceKind::Search { query: self.br.search_entry.text().to_string(), scope: self.br.search_scope.selected() }
+            })
+    }
 
     pub fn run_search(self: &Rc<Self>) {
         let text = self.br.search_entry.text().to_string();
         if text.trim().is_empty() {
             if self.state.borrow().mode == Mode::Search {
                 self.state.borrow_mut().mode = Mode::Browse;
+                let loc = self.state.borrow().location.clone();
+                self.record_place(PlaceKind::Folder(loc));
                 self.load_location(false);
             }
             return;
@@ -794,11 +1241,34 @@ impl App {
         let rows: Vec<Row> = {
             let st = self.state.borrow();
             let Some(cat) = &st.catalog else { return };
-            db::search(&cat.conn, &text, scope, SEARCH_LIMIT).unwrap_or_default().into_iter().map(Row::from_entry).collect()
+            let filter = st.filter.sql("e.name");
+            let rows: Vec<Row> =
+                db::search(&cat.conn, &text, scope, filter.as_deref(), SEARCH_LIMIT).unwrap_or_default().into_iter().map(Row::from_entry).collect();
+            let mut rules: std::collections::HashMap<i64, ExcludeRules> = std::collections::HashMap::new();
+            for r in rows.iter().filter(|r| r.kind == KIND_EXCLUDED) {
+                rules.entry(r.volume_id).or_insert_with(|| ExcludeRules::load(&cat.conn, r.volume_id));
+            }
+            let show_excluded = db::meta_bool(&cat.conn, "show_excluded", true);
+            with_reasons(rows, show_excluded, |v| &rules[&v])
         };
+        let kind = PlaceKind::Search { query: text.clone(), scope: self.br.search_scope.selected() };
+        let entering = self.state.borrow().mode == Mode::Browse;
+        if entering {
+            self.record_place(kind);
+        } else {
+            // Typing on refines the same step.
+            let mut st = self.state.borrow_mut();
+            let pos = st.history_pos;
+            if let Some(p) = st.history.get_mut(pos)
+                && matches!(p.kind, PlaceKind::Search { .. })
+            {
+                p.kind = kind;
+            }
+        }
         self.state.borrow_mut().mode = Mode::Search;
         self.br.banner.set_revealed(false);
         self.br.path_scroller.set_visible(false);
+        self.refresh_chips();
         self.br.title.set_title("Search");
         let n = rows.len();
         self.br.title.set_subtitle(&match n {
@@ -807,9 +1277,18 @@ impl App {
             n if n >= SEARCH_LIMIT => format!("First {} results", super::sidebar::group_digits(n as i64)),
             n => format!("{} results", super::sidebar::group_digits(n as i64)),
         });
+        self.br.location_col.set_title(Some("Location"));
         self.br.location_col.set_visible(true);
         self.set_rows(rows);
-        if n == 0 {
+        let filter = self.state.borrow().filter.clone();
+        if n == 0 && !filter.is_all() {
+            self.show_status(
+                "system-search-symbolic",
+                "No Results",
+                &format!("Nothing in “{}” has that name.", filter.label()),
+                Some(("Show All Files", "win.filter-all")),
+            );
+        } else if n == 0 {
             self.show_status("system-search-symbolic", "No Results", "Nothing in the catalog has that name. Excluded folders are not searched.", None);
         } else {
             let view = self.state.borrow().config.view.clone();
@@ -848,6 +1327,12 @@ impl App {
     }
 
     pub fn open_row(self: &Rc<Self>, row: &Row) {
+        self.launch_row(row, false);
+    }
+
+    /// Opens a file in its default app, or (`choose`) in one picked from the
+    /// system's app chooser, which also offers to make it the default.
+    pub fn launch_row(self: &Rc<Self>, row: &Row, choose: bool) {
         let Some(vs) = self.volume(row.volume_id) else { return };
         let Some(root) = &vs.root else {
             self.toast(&format!("Attach “{}” to open “{}”", vs.vol.name, row.name));
@@ -859,6 +1344,7 @@ impl App {
             return;
         }
         let launcher = gtk::FileLauncher::new(Some(&gio::File::for_path(&path)));
+        launcher.set_always_ask(choose);
         let weak = Rc::downgrade(self);
         glib::spawn_future_local(async move {
             let Some(app) = weak.upgrade() else { return };
@@ -869,6 +1355,20 @@ impl App {
             }
         });
     }
+}
+
+/// Fills in why each excluded folder is excluded, or leaves them out when
+/// the catalog hides them.
+fn with_reasons<'a>(rows: Vec<Row>, show_excluded: bool, rules: impl Fn(i64) -> &'a ExcludeRules) -> Vec<Row> {
+    rows.into_iter()
+        .filter(|r| show_excluded || r.kind != KIND_EXCLUDED)
+        .map(|mut r| {
+            if r.kind == KIND_EXCLUDED {
+                r.exclude_reason = Some(rules(r.volume_id).reason(&r.name, &r.rel));
+            }
+            r
+        })
+        .collect()
 }
 
 fn folder_subtitle(rows: &[Row], size: i64) -> String {
@@ -904,6 +1404,9 @@ fn live_rows(volume_id: i64, root: &std::path::Path, rel: &str) -> Vec<Row> {
                 size: if kind == KIND_FILE { md.len() as i64 } else { 0 },
                 mtime: Some(md.mtime()),
                 has_thumb: 0,
+                exclude_reason: None,
+                tags: Vec::new(),
+                dupes: false,
             })
         })
         .collect();

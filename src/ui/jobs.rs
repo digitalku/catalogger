@@ -1,10 +1,13 @@
-//! Work off the UI thread: scans (one at a time, queued), file operations,
-//! the light sync of an opened folder, and watching for disks coming and going.
+//! Work off the UI thread: scans (one at a time, queued), thumbnails for the
+//! folder on screen and for a whole disk, file operations, the light sync of
+//! an opened folder, and watching for disks coming and going.
 
-use super::{ActiveScan, App, Listing, Location, Mode, QueuedScan};
+use super::browser::Row;
+use super::{ActiveScan, App, DiskThumbs, Listing, Location, Mode, QueuedScan};
 use crate::db;
 use crate::ops::{self, Outcome};
 use crate::scanner::{self, ScanJob, ScanMsg};
+use crate::thumbjob::{self, ThumbItem, ThumbJob, ThumbMsg};
 use adw::prelude::*;
 use gtk::{gio, glib};
 use std::path::PathBuf;
@@ -44,20 +47,19 @@ impl App {
 
     // ---- scans --------------------------------------------------------------
 
-    /// Queues a scan of a disk (`sub == Some("")`), of one folder of it, or
-    /// (`None`) only of its missing thumbnails.
-    pub fn queue_scan(self: &Rc<Self>, volume_id: i64, sub: Option<String>) {
+    /// Queues a scan of a disk (`sub == ""`) or of one folder of it.
+    pub fn queue_scan(self: &Rc<Self>, volume_id: i64, sub: String) {
         {
             let mut st = self.state.borrow_mut();
             let q = QueuedScan { volume_id, sub: sub.clone() };
             let active = st.scan.as_ref().is_some_and(|s| s.volume_id == volume_id && s.sub == sub);
             // A whole-disk scan covers anything queued for that disk.
-            let covered = st.queue.iter().any(|x| x.volume_id == volume_id && x.sub.as_deref() == Some(""));
-            if active || st.queue.contains(&q) || (covered && sub.is_some()) {
+            let covered = st.queue.iter().any(|x| x.volume_id == volume_id && x.sub.is_empty());
+            if active || st.queue.contains(&q) || covered {
                 return;
             }
-            if sub.as_deref() == Some("") {
-                st.queue.retain(|x| x.volume_id != volume_id || x.sub.is_none());
+            if sub.is_empty() {
+                st.queue.retain(|x| x.volume_id != volume_id);
             }
             st.queue.push_back(q);
         }
@@ -86,29 +88,25 @@ impl App {
             };
             let Some(vs) = self.volume(next.volume_id) else { continue };
             let Some(root) = vs.root.clone() else {
-                if next.sub.is_some() {
-                    self.toast(&format!("“{}” is not attached", vs.vol.name));
-                }
+                self.toast(&format!("“{}” is not attached", vs.vol.name));
                 continue;
             };
             let Some(cat) = self.catalog_dir() else { return };
-            let (pictures, videos) = {
-                let st = self.state.borrow();
-                let conn = &st.catalog.as_ref().unwrap().conn;
-                (db::meta_bool(conn, "thumbs_pictures", true), db::meta_bool(conn, "thumbs_videos", true))
-            };
             let cancel = Arc::new(AtomicBool::new(false));
-            let job = ScanJob { catalog: cat, volume_id: vs.vol.id, root, sub: next.sub.clone(), pictures, videos, cancel: cancel.clone() };
+            // Identical files are looked for on every attached disk.
+            let roots: std::collections::HashMap<i64, PathBuf> =
+                self.state.borrow().volumes.iter().filter_map(|v| Some((v.vol.id, v.root.clone()?))).collect();
+            let job = ScanJob { catalog: cat, volume_id: vs.vol.id, root, sub: next.sub.clone(), cancel: cancel.clone(), dupes: Some(roots) };
             self.state.borrow_mut().scan = Some(ActiveScan { volume_id: vs.vol.id, sub: next.sub.clone(), cancel });
-            let what = match next.sub.as_deref() {
-                Some("") => format!("Scanning “{}”", vs.vol.name),
-                Some(sub) => format!("Updating “{}”", sub.rsplit('/').next().unwrap_or(sub)),
-                None => format!("Thumbnails for “{}”", vs.vol.name),
+            let what = if next.sub.is_empty() {
+                format!("Scanning “{}”", vs.vol.name)
+            } else {
+                format!("Updating “{}”", next.sub.rsplit('/').next().unwrap_or(&next.sub))
             };
-            self.side.scan_title.set_text(&what);
-            self.side.scan_detail.set_text("Starting…");
-            self.side.scan_bar.set_fraction(0.0);
-            self.side.scan_box.set_visible(true);
+            self.side.scan.title.set_text(&what);
+            self.side.scan.detail.set_text("Starting…");
+            self.side.scan.bar.set_fraction(0.0);
+            self.side.scan.root.set_visible(true);
             self.rebuild_sidebar();
 
             let (tx, rx) = async_channel::unbounded();
@@ -120,21 +118,21 @@ impl App {
                     let Some(app) = weak.upgrade() else { return };
                     match msg {
                         ScanMsg::Walking { files, bytes, current } => {
-                            app.side.scan_bar.pulse();
-                            app.side.scan_detail.set_text(&format!(
+                            app.side.scan.bar.pulse();
+                            app.side.scan.detail.set_text(&format!(
                                 "{} files · {} · {}",
                                 super::sidebar::group_digits(files as i64),
                                 glib::format_size(bytes),
                                 current
                             ));
                         }
-                        ScanMsg::Thumbs { done, total } => {
-                            app.side.scan_bar.set_fraction(done as f64 / total.max(1) as f64);
-                            app.side.scan_detail.set_text(&format!(
-                                "Thumbnails: {} of {}",
-                                super::sidebar::group_digits(done as i64),
-                                super::sidebar::group_digits(total as i64)
-                            ));
+                        ScanMsg::Hashing { done, total } => {
+                            app.side.scan.bar.set_fraction(if total == 0 { 1.0 } else { done as f64 / total as f64 });
+                            app.side.scan.detail.set_text(&if total == 1 {
+                                "Checking 1 possible copy".to_string()
+                            } else {
+                                format!("Checking {} possible copies", super::sidebar::group_digits(total as i64))
+                            });
                         }
                         ScanMsg::Done(s) => {
                             app.scan_finished(volume_id, None, s);
@@ -149,29 +147,33 @@ impl App {
             });
             return;
         }
-        self.side.scan_box.set_visible(false);
+        self.side.scan.root.set_visible(false);
     }
 
     fn scan_finished(self: &Rc<Self>, volume_id: i64, error: Option<String>, s: scanner::Summary) {
-        let sub = self.state.borrow_mut().scan.take().and_then(|a| a.sub);
+        let sub = self.state.borrow_mut().scan.take().map(|a| a.sub);
         let name = self.volume(volume_id).map(|v| v.vol.name).unwrap_or_default();
         if let Some(e) = error {
             self.toast(&format!("Scanning “{name}” failed: {e}"));
         } else if s.cancelled {
             self.toast(&format!("Stopped scanning “{name}”"));
-        } else if sub.as_deref() == Some("") {
-            let mut msg = format!(
-                "“{name}”: {} files, {}",
-                super::sidebar::group_digits(s.files as i64),
-                glib::format_size(s.bytes)
-            );
-            if s.errors > 0 {
-                msg.push_str(&format!(", {} could not be read", s.errors));
+        } else {
+            let mut msg = String::new();
+            if sub.as_deref() == Some("") {
+                msg = format!("“{name}”: {} files, {}", super::sidebar::group_digits(s.files as i64), glib::format_size(s.bytes));
+                if s.errors > 0 {
+                    msg.push_str(&format!(", {} could not be read", s.errors));
+                }
             }
-            self.toast(&msg);
+            if s.dupes_opened > 0 {
+                self.notify_dupes(s.dupes_opened, &msg);
+            } else if !msg.is_empty() {
+                self.toast(&msg);
+            }
         }
         self.state.borrow_mut().thumbs.clear();
         self.refresh_volumes();
+        self.refresh_dupe_count();
         let here = matches!(&self.state.borrow().location, Location::Folder { volume_id: v, .. } if *v == volume_id);
         if here && self.state.borrow().mode == Mode::Browse {
             self.load_location(false);
@@ -179,6 +181,189 @@ impl App {
             self.run_search();
         }
         self.pump_scans();
+    }
+
+    // ---- thumbnails ---------------------------------------------------------
+
+    fn thumb_settings(&self) -> (bool, bool) {
+        let st = self.state.borrow();
+        match &st.catalog {
+            Some(c) => (db::meta_bool(&c.conn, "thumbs_pictures", true), db::meta_bool(&c.conn, "thumbs_videos", true)),
+            None => (false, false),
+        }
+    }
+
+    /// Makes the missing thumbnails of the rows just listed, top first,
+    /// stopping the job of what was listed before.
+    pub fn start_folder_thumbs(self: &Rc<Self>, rows: &[Row], limit: usize) {
+        if let Some(old) = self.state.borrow_mut().folder_thumbs.take() {
+            old.store(true, Ordering::Relaxed);
+        }
+        let Some(cat) = self.catalog_dir() else { return };
+        let (pictures, videos) = self.thumb_settings();
+        let items: Vec<ThumbItem> = {
+            let st = self.state.borrow();
+            rows.iter()
+                .take(limit)
+                .filter(|r| r.kind == db::KIND_FILE && r.has_thumb == 0)
+                .filter_map(|r| {
+                    let entry_id = r.id?;
+                    let kind = thumbjob::wanted(&r.name, pictures, videos)?;
+                    let root = st.volumes.iter().find(|v| v.vol.id == r.volume_id)?.root.as_ref()?;
+                    Some(ThumbItem { volume_id: r.volume_id, entry_id, path: ops::abs_path(root, &r.rel), kind })
+                })
+                .collect()
+        };
+        if items.is_empty() {
+            self.set_disk_thumbs_paused(false);
+            return;
+        }
+        let cancel = Arc::new(AtomicBool::new(false));
+        self.state.borrow_mut().folder_thumbs = Some(cancel.clone());
+        self.set_disk_thumbs_paused(true);
+        let (tx, rx) = async_channel::unbounded();
+        thumbjob::spawn(ThumbJob { catalog: cat, items, cancel: cancel.clone(), pause: Arc::default() }, tx);
+        let weak = Rc::downgrade(self);
+        glib::spawn_future_local(async move {
+            while let Ok(msg) = rx.recv().await {
+                let Some(app) = weak.upgrade() else { return };
+                match msg {
+                    // Results of a job already replaced are still right for their rows.
+                    ThumbMsg::Batch { done, .. } => app.apply_thumbs(&done),
+                    ThumbMsg::Done { .. } => {
+                        let current = app.state.borrow().folder_thumbs.as_ref().is_some_and(|c| Arc::ptr_eq(c, &cancel));
+                        if current {
+                            app.state.borrow_mut().folder_thumbs = None;
+                            app.set_disk_thumbs_paused(false);
+                        }
+                        return;
+                    }
+                }
+            }
+        });
+    }
+
+    fn set_disk_thumbs_paused(&self, on: bool) {
+        if let Some(d) = &self.state.borrow().disk_thumbs {
+            d.pause.store(on, Ordering::Relaxed);
+        }
+    }
+
+    /// Redraws the listed rows whose thumbnails were just made.
+    fn apply_thumbs(&self, done: &[(i64, i64)]) {
+        for &(id, has) in done {
+            let Some(pos) = self.state.borrow().positions.get(&id).copied() else { continue };
+            let Some(obj) = self.br.store.item(pos).and_downcast::<glib::BoxedAnyObject>() else { continue };
+            let mut row = obj.borrow::<Row>().clone();
+            if row.id != Some(id) {
+                continue;
+            }
+            row.has_thumb = has;
+            self.state.borrow_mut().thumbs.remove(&id);
+            let selected = self.br.selection.is_selected(pos);
+            self.br.store.splice(pos, 1, &[glib::BoxedAnyObject::new(row)]);
+            if selected {
+                self.br.selection.select_item(pos, false);
+            }
+        }
+    }
+
+    /// Make All Thumbnails: every missing thumbnail of a disk, in the
+    /// background, yielding to the folder on screen.
+    pub fn make_all_thumbs(self: &Rc<Self>, volume_id: i64) {
+        if self.state.borrow().disk_thumbs.is_some() {
+            self.toast("Thumbnails are already being made for a disk");
+            return;
+        }
+        let Some(vs) = self.volume(volume_id) else { return };
+        let Some(root) = vs.root.clone() else {
+            self.toast(&format!("Attach “{}” to make its thumbnails", vs.vol.name));
+            return;
+        };
+        let Some(cat) = self.catalog_dir() else { return };
+        let (pictures, videos) = self.thumb_settings();
+        let items = {
+            let st = self.state.borrow();
+            thumbjob::disk_items(&st.catalog.as_ref().unwrap().conn, volume_id, &root, pictures, videos)
+        };
+        if items.is_empty() {
+            self.toast(&format!("Every thumbnail of “{}” is made", vs.vol.name));
+            return;
+        }
+        let total = items.len();
+        let cancel = Arc::new(AtomicBool::new(false));
+        let pause = Arc::new(AtomicBool::new(self.state.borrow().folder_thumbs.is_some()));
+        self.state.borrow_mut().disk_thumbs = Some(DiskThumbs { volume_id, cancel: cancel.clone(), pause: pause.clone() });
+        let p = &self.side.thumbs;
+        p.title.set_text(&format!("Thumbnails for “{}”", vs.vol.name));
+        p.detail.set_text(&format!("0 of {}", super::sidebar::group_digits(total as i64)));
+        p.bar.set_fraction(0.0);
+        p.root.set_visible(true);
+        self.rebuild_sidebar();
+        let (tx, rx) = async_channel::unbounded();
+        thumbjob::spawn(ThumbJob { catalog: cat, items, cancel, pause }, tx);
+        let weak = Rc::downgrade(self);
+        let name = vs.vol.name.clone();
+        glib::spawn_future_local(async move {
+            while let Ok(msg) = rx.recv().await {
+                let Some(app) = weak.upgrade() else { return };
+                match msg {
+                    ThumbMsg::Batch { done, count, total } => {
+                        app.apply_thumbs(&done);
+                        app.side.thumbs.bar.set_fraction(count as f64 / total.max(1) as f64);
+                        app.side.thumbs.detail.set_text(&format!(
+                            "{} of {}",
+                            super::sidebar::group_digits(count as i64),
+                            super::sidebar::group_digits(total as i64)
+                        ));
+                    }
+                    ThumbMsg::Done { made, cancelled } => {
+                        app.state.borrow_mut().disk_thumbs = None;
+                        app.side.thumbs.root.set_visible(false);
+                        app.rebuild_sidebar();
+                        app.toast(&if cancelled {
+                            format!("Stopped making thumbnails for “{name}”")
+                        } else {
+                            format!("“{name}”: {} thumbnails made", super::sidebar::group_digits(made as i64))
+                        });
+                        return;
+                    }
+                }
+            }
+        });
+    }
+
+    pub fn stop_disk_thumbs(&self) {
+        if let Some(d) = &self.state.borrow().disk_thumbs {
+            d.cancel.store(true, Ordering::Relaxed);
+        }
+    }
+
+    pub fn stop_all_thumbs(&self) {
+        self.stop_disk_thumbs();
+        if let Some(c) = self.state.borrow_mut().folder_thumbs.take() {
+            c.store(true, Ordering::Relaxed);
+        }
+    }
+
+    // ---- identical files ----------------------------------------------------
+
+    /// Starts the background check for identical files, or asks a running
+    /// one to go again when it ends.
+    /// Tells of identical files a scan found, after the scan's own `news`.
+    fn notify_dupes(self: &Rc<Self>, opened: usize, news: &str) {
+        let found = if opened == 1 { "1 set of identical files found".to_string() } else { format!("{opened} sets of identical files found") };
+        let text = if news.is_empty() { found } else { format!("{news} · {found}") };
+        let t = adw::Toast::builder().title(&text).button_label("Review").action_name("win.review-dupes").timeout(8).build();
+        self.toasts.add_toast(t);
+        if !self.window.is_active()
+            && let Some(app) = self.window.application()
+        {
+            let n = gio::Notification::new("Identical files");
+            n.set_body(Some(&text));
+            n.set_default_action("app.review-dupes");
+            app.send_notification(Some("dupes"), &n);
+        }
     }
 
     // ---- folder sync --------------------------------------------------------
@@ -234,8 +419,9 @@ impl App {
         });
     }
 
-    /// Paste, with its progress shown where scans show theirs.
-    pub fn run_paste(self: &Rc<Self>, items: Vec<ops::Item>, dest: ops::Item, cut: bool) {
+    /// Paste (and drops: `outside` are files from outside the catalog), with
+    /// its progress shown where scans show theirs.
+    pub fn run_paste(self: &Rc<Self>, items: Vec<ops::Item>, outside: Vec<PathBuf>, dest: ops::Item, cut: bool) {
         let Some(cat) = self.catalog_dir() else { return };
         if self.state.borrow().busy {
             self.toast("Another operation is still running");
@@ -244,18 +430,22 @@ impl App {
         self.state.borrow_mut().busy = true;
         self.update_actions();
         let (tx, rx) = async_channel::unbounded::<(String, u64)>();
-        let n = items.len();
+        let n = items.len() + outside.len();
         let verb = if cut { "Moving" } else { "Copying" };
         let label = if n == 1 {
-            format!("{verb} “{}”", items[0].rel.rsplit('/').next().unwrap_or(""))
+            let name = match items.first() {
+                Some(i) => i.rel.rsplit('/').next().unwrap_or("").to_string(),
+                None => outside[0].file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default(),
+            };
+            format!("{verb} “{name}”")
         } else {
             format!("{verb} {n} items")
         };
         let scanning = self.state.borrow().scan.is_some();
         if !scanning {
-            self.side.scan_title.set_text(&label);
-            self.side.scan_detail.set_text("");
-            self.side.scan_box.set_visible(true);
+            self.side.scan.title.set_text(&label);
+            self.side.scan.detail.set_text("");
+            self.side.scan.root.set_visible(true);
         }
         let weak = Rc::downgrade(self);
         glib::spawn_future_local(async move {
@@ -264,8 +454,8 @@ impl App {
                 let Some(app) = weak.upgrade() else { return };
                 total += bytes;
                 if app.state.borrow().scan.is_none() {
-                    app.side.scan_bar.pulse();
-                    app.side.scan_detail.set_text(&format!("{} · {name}", glib::format_size(total)));
+                    app.side.scan.bar.pulse();
+                    app.side.scan.detail.set_text(&format!("{} · {name}", glib::format_size(total)));
                 }
             }
         });
@@ -275,13 +465,17 @@ impl App {
                 let mut progress = |name: &str, bytes: u64| {
                     let _ = tx.send_blocking((name.to_string(), bytes));
                 };
-                ops::paste(&cat, &items, &dest, cut, &mut progress)
+                let mut out = ops::paste(&cat, &items, &dest, cut, &mut progress);
+                if !outside.is_empty() {
+                    out.merge(ops::paste_external(&cat, &outside, &dest, cut, &mut progress));
+                }
+                out
             })
             .await;
             let Some(app) = weak.upgrade() else { return };
             app.state.borrow_mut().busy = false;
             if app.state.borrow().scan.is_none() {
-                app.side.scan_box.set_visible(false);
+                app.side.scan.root.set_visible(false);
             }
             if let Ok(out) = r {
                 if cut {
@@ -298,14 +492,14 @@ impl App {
             self.error("Some Items Could Not Be Changed", &out.errors.join("\n"));
         }
         for (v, rel) in out.rescan {
-            self.queue_scan(v, Some(rel));
-        }
-        let mut thumbs = out.thumbs;
-        thumbs.dedup();
-        for v in thumbs {
-            self.queue_scan(v, None);
+            self.queue_scan(v, rel);
         }
         if out.changed {
+            // Copies made here take their originals' hashes; removed ones leave sets.
+            if let Some(c) = &self.state.borrow().catalog {
+                let _ = db::update_dupe_sets(&c.conn);
+            }
+            self.refresh_dupe_count();
             self.refresh_volumes();
             let mode = self.state.borrow().mode;
             if mode == Mode::Browse {

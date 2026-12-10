@@ -24,14 +24,36 @@ even when the disk sits in a drawer. Files open once their disk is attached.
   disk's root (`Videos/raw`). Patterns for every disk are in Preferences, and
   each disk can add its own in its properties. A new catalog starts with
   `.Trash-*`, `$RECYCLE.BIN`, `System Volume Information` and `lost+found`.
+  Excluded folders carry a "not indexed" mark (also in the path bar), say in
+  a tooltip which pattern excludes them, and inside one the banner names it
+  with an **Exclude Settings** button. Preferences can hide them altogether
+  (**Show Excluded Folders**, on by default).
+- **No disk twice.** Adding a whole disk when some of its folders are already
+  in the catalog as disks of their own turns them into folders of the new disk,
+  keeping their thumbnails, and their excluded folders limited to them. Adding a
+  folder of a disk already in the catalog just opens it there.
 - **Offline browsing.** A disk that is not attached is browsed from the catalog,
   thumbnails included, under a banner. Opening a file asks for the disk.
 - **Search** every disk at once, or only the current one. Words of three or more
   letters use an FTS5 trigram index (substring, case-insensitive); `*` and `?`
   match whole names (`*.mkv`, `IMG_????.jpg`).
+- **Flat View** (Ctrl+B, header button): every file below the folder on
+  screen in one list, with a Folder column saying where each one is; from the
+  catalog, so it works with the disk away. Up to 50,000 files, with a banner
+  beyond that. **Show in Folder** opens a file's own folder.
+- **Show only a kind of file** (filter button): Pictures, Videos, Audio,
+  Documents, Archives, or extensions typed in (`jpg, cr2`). It applies to the
+  folder (subfolders stay listed), to Flat View and to search results. Flat
+  View with `.jpg` at a disk's root lists every JPEG on the disk. Both stay on
+  while moving between folders, and Back/Forward remembers them; a chip
+  beside the path turns each off.
 - **Thumbnails** of pictures (JPEG, PNG, WebP, GIF, TIFF, BMP, through the
   `image` crate, EXIF orientation applied) and of videos, HEIC and AVIF
   (through `ffmpeg`, when it is there). They are stored as files in the catalog.
+  A scan only indexes; the folder you open gets its thumbnails in the
+  background, filling in as they are made. **Make All Thumbnails** (disk menu
+  or Properties) makes every missing one of a disk, for browsing it with
+  pictures while it is away; the folder on screen still goes first.
 - **A file explorer that keeps the catalog up to date.** New Folder, Rename,
   Cut/Copy/Paste (also between disks), Move to Trash and Delete, done in
   Catalogger, change the disk and the catalog together. Files changed outside
@@ -39,6 +61,26 @@ even when the disk sits in a drawer. Files open once their disk is attached.
   compared with the disk when it is opened (new, changed and removed files are
   recorded; changed subfolders are rescanned), and **Update This Folder** (F5) or
   **Scan Disk** rescans a folder or a whole disk.
+- **Identical files** are found at the end of each scan, in the scan's own
+  progress: files sharing a size (picked from the catalog) are compared by a
+  quick fingerprint, then by their whole contents (BLAKE3). The result is kept
+  in the catalog, so unchanged files are never read again and copies on
+  detached disks count too; copies made in Catalogger take their originals'
+  fingerprints. The scan's notice and the sidebar's **Identical Files** row
+  open a Review window: keep one copy and trash the others (each checked byte
+  for byte first), or ignore a set (until a further copy appears). Files with
+  copies carry a small mark; **Show Identical Copies** in the item menu.
+  Preferences: smallest file checked (1 MB).
+- **Tags**: coloured tags on files and folders (item menu → **Tags…**), kept
+  in the catalog, so they work with the disk away. Tagged items show dots; the
+  sidebar lists the tags, and a click lists everything with one, on every disk.
+  Search understands `tag:name` (`tag:"two words"`), alone or with names.
+  Tags follow files moved, renamed or copied through Catalogger, and files
+  renamed outside it when they can be recognised (same size and date).
+- **Drag and drop**: drag items onto a folder, the empty space of the folder on
+  screen, a path bar crumb or a disk; drag them out to other apps; drop files
+  from Files into Catalogger. Same filesystem moves, another copies; Ctrl
+  copies, Shift moves. Holding a drag over a folder opens it.
 - Grid of thumbnails or a list with size and date; the disk list shows which
   disks are attached, and notices when one comes or goes.
 
@@ -48,7 +90,9 @@ even when the disk sits in a drawer. Files open once their disk is attached.
 | --- | --- |
 | Ctrl+F, or just type | Search |
 | Enter, double click | Open |
+| (item menu) Open With… | Pick the app, as in Files; it can become the default |
 | Backspace, Alt+Up | Parent folder |
+| Alt+Left, Alt+Right, mouse side buttons | Back, forward (right click or long press on the buttons lists the places) |
 | Ctrl+C, Ctrl+X, Ctrl+V | Copy, cut, paste |
 | F2 | Rename |
 | Delete / Shift+Delete | Move to trash / delete permanently |
@@ -56,6 +100,7 @@ even when the disk sits in a drawer. Files open once their disk is attached.
 | F5 | Update this folder |
 | Ctrl+Shift+C | Copy path |
 | Ctrl+1 | Grid or list |
+| Ctrl+B | Flat View |
 | Ctrl+D | Add disk |
 | Ctrl+O | Open catalog |
 

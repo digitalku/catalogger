@@ -9,14 +9,20 @@
 //! adddialog:PATH       show the Add dialog for a folder
 //! disk:N               show the N-th disk (from 0)
 //! go:REL               open a folder of the current disk
+//! meta:KEY=VALUE       set a catalog setting and list again
 //! search:TEXT          search ("" ends the search)
 //! view                 switch between grid and list
+//! tag:NAME             tag the selection with NAME
+//! showtag:NAME         list what carries the tag NAME
+//! keep:N               keep copy N of the first set of identical files, trash the rest
+//! drop:PATH,…>REL      drop files on folder REL of the current disk
 //! select:N             select the N-th item
 //! action:NAME          activate win.NAME
 //! vaction:NAME:N       activate win.NAME for the N-th disk
 //! close                close the dialog on top
+//! respond:ID           answer the alert on top with its response ID
 //! wait:SECONDS         wait (scans run meanwhile)
-//! idle                 wait until no scan or operation is running
+//! idle                 wait until no scan, operation, thumbnail or duplicates job runs
 //! snap:NAME            save the window to $TMPDIR/catalogger-NAME.png
 //! run:COMMAND          run a shell command and wait for it
 //! quit                 close the window
@@ -75,6 +81,63 @@ pub fn start(app: &Rc<App>) {
                     app.run_search();
                 }
                 "view" => app.toggle_view(),
+                "tag" => {
+                    // Tags the selection with NAME (made if new), as the Tags… dialog does.
+                    let ids: Vec<i64> = app.selected_rows().iter().filter_map(|r| r.id).collect();
+                    if let Some(cat) = &app.state.borrow().catalog
+                        && let Ok(t) = crate::db::create_tag(&cat.conn, arg, crate::db::TAG_COLORS[ids.len() % 8])
+                    {
+                        let _ = crate::db::set_tag(&cat.conn, &ids, t, true);
+                    }
+                    app.refresh_tags();
+                    app.reload_view();
+                }
+                "showtag" => app.show_tag(arg),
+                "keep" => {
+                    // Keep copy N of the first open set of identical files, trash the others.
+                    let set = app.state.borrow().catalog.as_ref().and_then(|c| crate::db::dupe_sets(&c.conn, None).ok()).and_then(|s| s.into_iter().next());
+                    if let Some(set) = set {
+                        app.keep_one(set, arg.parse().unwrap_or(0), None);
+                    }
+                }
+                "drop" => {
+                    // As if PATH,PATH… were dropped on the folder REL of the current disk.
+                    let (paths, rel) = arg.split_once('>').unwrap_or((arg, ""));
+                    let paths: Vec<PathBuf> = paths.split(',').map(PathBuf::from).collect();
+                    if let Some(v) = app.current_volume()
+                        && let Some(root) = v.root
+                    {
+                        let dest = crate::ops::Item { volume_id: v.vol.id, root, rel: rel.to_string() };
+                        let cut = App::drop_action(gtk::gdk::ModifierType::empty(), &paths, &dest) == gtk::gdk::DragAction::MOVE;
+                        eprintln!("catalogger: drop {}", if cut { "moves" } else { "copies" });
+                        app.drop_paths(paths, dest, cut);
+                    }
+                }
+                "meta" => {
+                    let (k, v) = arg.split_once('=').unwrap_or((arg, ""));
+                    if let Some(cat) = &app.state.borrow().catalog {
+                        let _ = crate::db::meta_set(&cat.conn, k, v);
+                    }
+                    app.reload_view();
+                }
+                "flat" => app.set_flat(arg == "1"),
+                "filter" => {
+                    // A kind (`pictures`), `all`, or extensions (`.jpg,.png`).
+                    let f = if arg.starts_with('.') { crate::filetype::TypeFilter::extensions(arg) } else { crate::filetype::TypeFilter::from_id(arg) };
+                    app.set_filter(f);
+                }
+                "cap" => {
+                    app.state.borrow_mut().flat_limit = arg.parse().unwrap_or(50_000);
+                    app.reload_view();
+                }
+                "scroll" => {
+                    // To a fraction (0 to 1) of the list's length.
+                    let f: f64 = arg.parse().unwrap_or(1.0);
+                    for s in [&app.br.grid_scroller, &app.br.list_scroller] {
+                        let a = s.vadjustment();
+                        a.set_value(f * (a.upper() - a.page_size()));
+                    }
+                }
                 "select" => {
                     app.br.selection.select_item(arg.parse().unwrap_or(0), true);
                 }
@@ -86,6 +149,13 @@ pub fn start(app: &Rc<App>) {
                     let id = app.state.borrow().volumes.get(n.parse::<usize>().unwrap_or(0)).map(|v| v.vol.id);
                     if let Some(id) = id {
                         let _ = WidgetExt::activate_action(&app.window, &format!("win.{name}"), Some(&id.to_variant()));
+                    }
+                }
+                "respond" => {
+                    // Answer the alert on top as if its button ID were pressed.
+                    if let Some(d) = app.window.visible_dialog().and_downcast::<adw::AlertDialog>() {
+                        d.emit_by_name::<()>("response", &[&arg]);
+                        d.force_close();
                     }
                 }
                 "close" => {
@@ -104,7 +174,7 @@ pub fn start(app: &Rc<App>) {
                         glib::timeout_future(Duration::from_millis(100)).await;
                         let Some(app) = weak.upgrade() else { return };
                         let st = app.state.borrow();
-                        if st.scan.is_none() && st.queue.is_empty() && !st.busy {
+                        if st.scan.is_none() && st.queue.is_empty() && !st.busy && st.folder_thumbs.is_none() && st.disk_thumbs.is_none() {
                             break;
                         }
                     }

@@ -1,13 +1,13 @@
-//! Scanning a disk, or one folder of it, into the catalog, then making the
-//! thumbnails it still lacks. Runs on its own thread with its own connection;
-//! the UI hears of it through a channel.
+//! Scanning a disk, or one folder of it, into the catalog, then hashing the
+//! files that may have identical copies (`dupes`). Thumbnails are not made
+//! here but while browsing (`thumbjob`). Runs on its own thread with its own
+//! connection; the UI hears of it through a channel.
 
-use crate::catalog::{CatalogDir, THUMB_FAILED};
+use crate::catalog::CatalogDir;
 use crate::db::{self, KIND_DIR, KIND_EXCLUDED, KIND_FILE, KIND_LINK};
 use crate::exclude::Excluder;
-use crate::thumbs;
-use rayon::prelude::*;
 use rusqlite::Connection;
+use std::collections::HashMap;
 use std::fs;
 use std::os::unix::fs::MetadataExt;
 use std::path::{Path, PathBuf};
@@ -17,7 +17,8 @@ use std::time::{Duration, Instant};
 
 pub enum ScanMsg {
     Walking { files: u64, bytes: u64, current: String },
-    Thumbs { done: usize, total: usize },
+    /// The last phase: files compared for identical copies.
+    Hashing { done: usize, total: usize },
     Done(Summary),
     Failed(String),
 }
@@ -29,8 +30,9 @@ pub struct Summary {
     pub bytes: u64,
     pub errors: u64,
     pub removed: u64,
-    pub thumbs: usize,
     pub cancelled: bool,
+    /// Sets of identical files newly found.
+    pub dupes_opened: usize,
 }
 
 #[derive(Clone)]
@@ -40,11 +42,11 @@ pub struct ScanJob {
     /// Where the disk's cataloged folder is mounted now.
     pub root: PathBuf,
     /// The folder to scan, relative to `root`; `""` scans the whole disk.
-    /// `None` only makes missing thumbnails.
-    pub sub: Option<String>,
-    pub pictures: bool,
-    pub videos: bool,
+    pub sub: String,
     pub cancel: Arc<AtomicBool>,
+    /// Look for identical files at the end, reading files on these attached
+    /// disks (by volume id); `None` skips that phase.
+    pub dupes: Option<HashMap<i64, PathBuf>>,
 }
 
 pub fn spawn(job: ScanJob, tx: async_channel::Sender<ScanMsg>) {
@@ -63,13 +65,34 @@ pub fn spawn(job: ScanJob, tx: async_channel::Sender<ScanMsg>) {
 pub fn run(job: &ScanJob, tx: &async_channel::Sender<ScanMsg>) -> Result<Summary, String> {
     let conn = db::open(&job.catalog.db_path()).map_err(|e| e.to_string())?;
     let mut summary = Summary::default();
-    if let Some(sub) = &job.sub {
-        walk_phase(job, &conn, sub, tx, &mut summary).map_err(|e| e.to_string())?;
-    }
-    if !summary.cancelled {
-        summary.thumbs = thumb_phase(job, &conn, tx, &mut summary).map_err(|e| e.to_string())?;
+    walk_phase(job, &conn, &job.sub, tx, &mut summary).map_err(|e| e.to_string())?;
+    if !summary.cancelled
+        && let Some(roots) = &job.dupes
+    {
+        dupe_phase(job, &conn, roots, tx, &mut summary).map_err(|e| e.to_string())?;
     }
     Ok(summary)
+}
+
+fn dupe_phase(
+    job: &ScanJob,
+    conn: &Connection,
+    roots: &HashMap<i64, PathBuf>,
+    tx: &async_channel::Sender<ScanMsg>,
+    summary: &mut Summary,
+) -> rusqlite::Result<()> {
+    let mb: i64 = db::meta_get(conn, "dupes_min_mb").and_then(|v| v.parse().ok()).unwrap_or(1);
+    let todo = db::hash_todo(conn, job.volume_id, &job.sub, mb * 1024 * 1024)?;
+    let mut last = Instant::now() - Duration::from_secs(1);
+    let (opened, finished) = crate::dupes::hash_files(conn, todo, roots, &job.cancel, |done, total| {
+        if last.elapsed() > Duration::from_millis(120) || done == total {
+            last = Instant::now();
+            let _ = tx.try_send(ScanMsg::Hashing { done, total });
+        }
+    })?;
+    summary.dupes_opened = opened;
+    summary.cancelled = !finished;
+    Ok(())
 }
 
 struct Walker<'a> {
@@ -82,6 +105,7 @@ struct Walker<'a> {
     tx: &'a async_channel::Sender<ScanMsg>,
     summary: &'a mut Summary,
     pending: usize,
+    last_commit: Instant,
     last_report: Instant,
 }
 
@@ -89,9 +113,12 @@ impl Walker<'_> {
     fn upsert(&mut self, parent: i64, name: &str, path: &str, kind: i64, size: i64, mtime: Option<i64>) -> rusqlite::Result<i64> {
         let id = db::upsert_entry(self.conn, self.volume_id, Some(parent), name, path, kind, size, mtime, self.generation)?;
         self.pending += 1;
-        if self.pending >= 2000 {
+        // By count and by time, so that a slow disk never holds the write
+        // lock long enough to keep a thumbnail job waiting.
+        if self.pending >= 2000 || self.last_commit.elapsed() > Duration::from_secs(1) {
             self.conn.execute_batch("COMMIT; BEGIN")?;
             self.pending = 0;
+            self.last_commit = Instant::now();
         }
         if self.last_report.elapsed() > Duration::from_millis(120) {
             self.last_report = Instant::now();
@@ -172,6 +199,7 @@ fn walk_phase(
     let excluder = Excluder::new(&db::patterns_for(conn, job.volume_id)?);
 
     conn.execute_batch("BEGIN")?;
+    let max_before = db::max_entry_id(conn)?;
     let (sub_id, old_size) = if sub.is_empty() {
         let id = db::upsert_entry(conn, job.volume_id, None, "", "", KIND_DIR, 0, Some(md.mtime()), generation)?;
         (id, 0)
@@ -193,6 +221,7 @@ fn walk_phase(
         tx,
         summary,
         pending: 0,
+        last_commit: Instant::now(),
         last_report: Instant::now(),
     };
     let size = walker.walk(&dir, sub, sub_id)?;
@@ -200,6 +229,8 @@ fn walk_phase(
     db::set_size(conn, sub_id, size)?;
     db::adjust_ancestors(conn, job.volume_id, sub, size - old_size)?;
     if !cancelled {
+        // Renamed or moved outside Catalogger: the look-alike keeps the tags.
+        db::carry_tags(conn, job.volume_id, sub, generation, max_before)?;
         let gone = db::delete_stale(conn, job.volume_id, sub, generation)?;
         for id in &gone {
             job.catalog.remove_thumb(job.volume_id, *id);
@@ -212,67 +243,6 @@ fn walk_phase(
     db::refresh_volume_stats(conn, job.volume_id)?;
     conn.execute_batch("COMMIT")?;
     Ok(())
-}
-
-fn thumb_phase(
-    job: &ScanJob,
-    conn: &Connection,
-    tx: &async_channel::Sender<ScanMsg>,
-    summary: &mut Summary,
-) -> rusqlite::Result<usize> {
-    let use_ffmpeg = thumbs::ffmpeg_available();
-    let todo: Vec<(i64, String, thumbs::Kind)> = db::thumb_todo(conn, job.volume_id)?
-        .into_iter()
-        .filter_map(|(id, path, name)| {
-            let k = thumbs::kind_for(&name)?;
-            let wanted = match k {
-                thumbs::Kind::Picture => job.pictures,
-                thumbs::Kind::FfmpegPicture => job.pictures && use_ffmpeg,
-                thumbs::Kind::Video => job.videos && use_ffmpeg,
-            };
-            wanted.then_some((id, path, k))
-        })
-        .collect();
-    let total = todo.len();
-    if total == 0 {
-        return Ok(0);
-    }
-    let _ = tx.try_send(ScanMsg::Thumbs { done: 0, total });
-    // External disks are often spinning ones: a few readers at a time.
-    let threads = std::thread::available_parallelism().map(|n| n.get()).unwrap_or(2).clamp(1, 4);
-    let pool = rayon::ThreadPoolBuilder::new().num_threads(threads).build().expect("thread pool");
-    let mut done = 0;
-    let mut made = 0;
-    for chunk in todo.chunks(24) {
-        if job.cancel.load(Ordering::Relaxed) {
-            summary.cancelled = true;
-            break;
-        }
-        let results: Vec<(i64, Option<thumbs::Thumb>)> = pool.install(|| {
-            chunk
-                .par_iter()
-                .map(|(id, path, k)| (*id, thumbs::make(&job.root.join(path), *k)))
-                .collect()
-        });
-        conn.execute_batch("BEGIN")?;
-        for (id, thumb) in results {
-            let has = match thumb {
-                Some(t) => match job.catalog.write_thumb(job.volume_id, id, t.png, &t.data) {
-                    Ok(k) => {
-                        made += 1;
-                        k
-                    }
-                    Err(_) => THUMB_FAILED,
-                },
-                None => THUMB_FAILED,
-            };
-            db::set_thumb(conn, id, has)?;
-        }
-        conn.execute_batch("COMMIT")?;
-        done += chunk.len();
-        let _ = tx.try_send(ScanMsg::Thumbs { done, total });
-    }
-    Ok(made)
 }
 
 #[cfg(test)]
@@ -310,18 +280,17 @@ mod tests {
             catalog: cat.clone(),
             volume_id: v,
             root: disk.clone(),
-            sub: Some(String::new()),
-            pictures: true,
-            videos: false,
+            sub: String::new(),
             cancel: Arc::new(AtomicBool::new(false)),
+            dupes: None,
         };
-        let s = run(&job, &tx).unwrap();
-        assert_eq!(s.thumbs, 1);
+        run(&job, &tx).unwrap();
         let lib = db::entry_by_path(&conn, v, "Pictures/Library.roost").unwrap().unwrap();
         assert_eq!(lib.kind, KIND_EXCLUDED);
         assert!(db::entry_by_path(&conn, v, "Pictures/Library.roost/inner").unwrap().is_none());
         let p = db::entry_by_path(&conn, v, "Pictures/p.png").unwrap().unwrap();
-        assert!(cat.thumb_path(v, p.id, p.has_thumb).unwrap().is_file());
+        assert_eq!(p.has_thumb, 0, "scans make no thumbnails");
+        db::set_thumb(&conn, p.id, crate::catalog::THUMB_JPEG).unwrap();
         let vol = db::volume(&conn, v).unwrap().unwrap();
         assert_eq!(vol.file_count, 2);
         assert!(vol.scanned_at.is_some());
@@ -329,7 +298,7 @@ mod tests {
         // A folder rescan picks up a new file and forgets a removed one.
         fs::remove_file(disk.join("Docs/a.txt")).unwrap();
         fs::write(disk.join("Docs/b.txt"), "hello world").unwrap();
-        job.sub = Some("Docs".into());
+        job.sub = "Docs".into();
         run(&job, &tx).unwrap();
         assert!(db::entry_by_path(&conn, v, "Docs/a.txt").unwrap().is_none());
         assert!(db::entry_by_path(&conn, v, "Docs/b.txt").unwrap().is_some());
@@ -339,9 +308,67 @@ mod tests {
         let pics = db::entry_by_path(&conn, v, "Pictures").unwrap().unwrap();
         assert_eq!(root.size, docs.size + pics.size);
         // The thumbnail survives an unchanged rescan of the whole disk.
-        job.sub = Some(String::new());
-        let s = run(&job, &tx).unwrap();
-        assert_eq!(s.thumbs, 0);
-        assert_eq!(db::entry_by_path(&conn, v, "Pictures/p.png").unwrap().unwrap().id, p.id);
+        job.sub = String::new();
+        run(&job, &tx).unwrap();
+        let p2 = db::entry_by_path(&conn, v, "Pictures/p.png").unwrap().unwrap();
+        assert_eq!((p2.id, p2.has_thumb), (p.id, crate::catalog::THUMB_JPEG));
+    }
+
+    #[test]
+    fn a_disk_absorbs_its_folder() {
+        let tmp = tempfile::tempdir().unwrap();
+        let disk = tmp.path().join("disk");
+        fs::create_dir_all(disk.join("traveling/Old.roost")).unwrap();
+        fs::create_dir_all(disk.join("other")).unwrap();
+        fs::write(disk.join("traveling/a.jpg"), "aaaa").unwrap();
+        fs::write(disk.join("traveling/Old.roost/x.txt"), "x").unwrap();
+        fs::write(disk.join("other/b.txt"), "bb").unwrap();
+        let cat = CatalogDir::create(&tmp.path().join("cat")).unwrap();
+        let conn = db::open(&cat.db_path()).unwrap();
+        let vol = |name: &str, path: &std::path::Path| {
+            db::add_volume(
+                &conn,
+                &db::NewVolume {
+                    name: name.into(),
+                    fs_uuid: None,
+                    fs_label: None,
+                    fs_type: None,
+                    capacity: 0,
+                    root_rel: "/".into(),
+                    last_path: path.to_string_lossy().into(),
+                },
+            )
+            .unwrap()
+        };
+        let (tx, _rx) = async_channel::unbounded();
+        let scan = |v: i64, root: &std::path::Path| {
+            run(&ScanJob { catalog: cat.clone(), volume_id: v, root: root.into(), sub: String::new(), cancel: Arc::default(), dupes: None }, &tx).unwrap();
+        };
+        let t = vol("traveling", &disk.join("traveling"));
+        db::add_exclude(&conn, Some(t), "*.roost").unwrap();
+        scan(t, &disk.join("traveling"));
+        let a = db::entry_by_path(&conn, t, "a.jpg").unwrap().unwrap();
+        db::set_thumb(&conn, a.id, crate::catalog::THUMB_JPEG).unwrap();
+
+        let disk_path = disk.to_string_lossy().into_owned();
+        let (below, above) = db::overlapping_volumes(&conn, None, "/", &disk_path).unwrap();
+        assert!(above.is_none());
+        assert_eq!(below.iter().map(|(v, p)| (v.id, p.as_str())).collect::<Vec<_>>(), vec![(t, "traveling")]);
+        let (below, above) = db::overlapping_volumes(&conn, None, "/", &disk.join("traveling/Old.roost").to_string_lossy()).unwrap();
+        assert!(below.is_empty());
+        assert_eq!(above.map(|(v, p)| (v.id, p)), Some((t, "Old.roost".to_string())));
+
+        let w = vol("WD", &disk);
+        db::absorb_volume(&conn, w, t, "traveling").unwrap();
+        assert!(db::volume(&conn, t).unwrap().is_none());
+        assert_eq!(db::excludes(&conn, Some(w)).unwrap()[0].1, "traveling/**/*.roost");
+        scan(w, &disk);
+        let a2 = db::entry_by_path(&conn, w, "traveling/a.jpg").unwrap().unwrap();
+        assert_eq!((a2.id, a2.has_thumb), (a.id, crate::catalog::THUMB_JPEG));
+        assert_eq!(db::entry_by_path(&conn, w, "traveling/Old.roost").unwrap().unwrap().kind, KIND_EXCLUDED);
+        assert_eq!(db::search(&conn, "a.jpg", None, None, 10).unwrap().len(), 1);
+        let root = db::entry_by_path(&conn, w, "").unwrap().unwrap();
+        assert_eq!(root.size, 6);
+        assert_eq!(db::volume(&conn, w).unwrap().unwrap().file_count, 2);
     }
 }

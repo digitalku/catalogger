@@ -1,4 +1,5 @@
-//! The disks of the catalog, and the progress of a scan under them.
+//! The disks of the catalog, and under them the progress of a scan and of
+//! Make All Thumbnails.
 
 use super::{App, Location, VolumeState};
 use crate::db;
@@ -10,11 +11,42 @@ pub struct Widgets {
     pub root: adw::ToolbarView,
     pub title: adw::WindowTitle,
     pub list: gtk::ListBox,
-    pub scan_box: gtk::Box,
-    pub scan_title: gtk::Label,
-    pub scan_detail: gtk::Label,
-    pub scan_bar: gtk::ProgressBar,
-    pub scan_cancel: gtk::Button,
+    pub dupe_list: gtk::ListBox,
+    pub dupe_count: gtk::Label,
+    pub tag_header: gtk::Label,
+    pub tag_list: gtk::ListBox,
+    pub scan: ProgressBox,
+    pub thumbs: ProgressBox,
+}
+
+pub struct ProgressBox {
+    pub root: gtk::Box,
+    pub title: gtk::Label,
+    pub detail: gtk::Label,
+    pub bar: gtk::ProgressBar,
+    pub cancel: gtk::Button,
+}
+
+fn progress_box() -> ProgressBox {
+    let title = gtk::Label::builder().xalign(0.0).ellipsize(gtk::pango::EllipsizeMode::End).css_classes(["heading"]).build();
+    let detail = gtk::Label::builder().xalign(0.0).ellipsize(gtk::pango::EllipsizeMode::Middle).css_classes(["dim-label", "caption"]).build();
+    let bar = gtk::ProgressBar::new();
+    let cancel = gtk::Button::builder()
+        .icon_name("process-stop-symbolic")
+        .tooltip_text("Stop")
+        .valign(gtk::Align::Center)
+        .css_classes(["flat", "circular"])
+        .build();
+    let texts = gtk::Box::builder().orientation(gtk::Orientation::Vertical).spacing(2).hexpand(true).build();
+    texts.append(&title);
+    texts.append(&detail);
+    let top = gtk::Box::builder().spacing(6).build();
+    top.append(&texts);
+    top.append(&cancel);
+    let root = gtk::Box::builder().orientation(gtk::Orientation::Vertical).spacing(8).css_classes(["scan-box"]).visible(false).build();
+    root.append(&top);
+    root.append(&bar);
+    ProgressBox { root, title, detail, bar, cancel }
 }
 
 pub fn build() -> Widgets {
@@ -39,35 +71,34 @@ pub fn build() -> Widgets {
     header.pack_end(&gtk::MenuButton::builder().icon_name("open-menu-symbolic").menu_model(&menu).tooltip_text("Main Menu").primary(true).build());
 
     let list = gtk::ListBox::builder().css_classes(["navigation-sidebar"]).build();
-    let scroller = gtk::ScrolledWindow::builder().hscrollbar_policy(gtk::PolicyType::Never).vexpand(true).child(&list).build();
+    let tag_header = gtk::Label::builder().label("Tags").xalign(0.0).css_classes(["heading", "dim-label", "side-header"]).visible(false).build();
+    let tag_list = gtk::ListBox::builder().css_classes(["navigation-sidebar"]).build();
+    let dupe_count = gtk::Label::builder().css_classes(["dim-label", "caption"]).build();
+    let dupe_box = gtk::Box::builder().spacing(10).css_classes(["volume-row"]).build();
+    dupe_box.append(&gtk::Image::from_icon_name("edit-copy-symbolic"));
+    dupe_box.append(&gtk::Label::builder().label("Identical Files").xalign(0.0).hexpand(true).build());
+    dupe_box.append(&dupe_count);
+    let dupe_list = gtk::ListBox::builder().css_classes(["navigation-sidebar"]).visible(false).build();
+    let dupe_row = gtk::ListBoxRow::builder().child(&dupe_box).tooltip_text("Files that exist more than once, to review").build();
+    dupe_list.append(&dupe_row);
+    let lists = gtk::Box::builder().orientation(gtk::Orientation::Vertical).build();
+    lists.append(&list);
+    lists.append(&dupe_list);
+    lists.append(&tag_header);
+    lists.append(&tag_list);
+    let scroller = gtk::ScrolledWindow::builder().hscrollbar_policy(gtk::PolicyType::Never).vexpand(true).child(&lists).build();
 
-    let scan_title = gtk::Label::builder().xalign(0.0).ellipsize(gtk::pango::EllipsizeMode::End).css_classes(["heading"]).build();
-    let scan_detail = gtk::Label::builder().xalign(0.0).ellipsize(gtk::pango::EllipsizeMode::Middle).css_classes(["dim-label", "caption"]).build();
-    let scan_bar = gtk::ProgressBar::new();
-    let scan_cancel = gtk::Button::builder()
-        .icon_name("process-stop-symbolic")
-        .tooltip_text("Stop")
-        .valign(gtk::Align::Center)
-        .css_classes(["flat", "circular"])
-        .build();
-    let texts = gtk::Box::builder().orientation(gtk::Orientation::Vertical).spacing(2).hexpand(true).build();
-    texts.append(&scan_title);
-    texts.append(&scan_detail);
-    let top = gtk::Box::builder().spacing(6).build();
-    top.append(&texts);
-    top.append(&scan_cancel);
-    let scan_box = gtk::Box::builder().orientation(gtk::Orientation::Vertical).spacing(8).css_classes(["scan-box"]).visible(false).build();
-    scan_box.append(&top);
-    scan_box.append(&scan_bar);
-
+    let scan = progress_box();
+    let thumbs = progress_box();
     let body = gtk::Box::builder().orientation(gtk::Orientation::Vertical).build();
     body.append(&scroller);
-    body.append(&scan_box);
+    body.append(&thumbs.root);
+    body.append(&scan.root);
 
     let root = adw::ToolbarView::new();
     root.add_top_bar(&header);
     root.set_content(Some(&body));
-    Widgets { root, title, list, scan_box, scan_title, scan_detail, scan_bar, scan_cancel }
+    Widgets { root, title, list, dupe_list, dupe_count, tag_header, tag_list, scan, thumbs }
 }
 
 fn volume_icon(v: &VolumeState) -> &'static str {
@@ -126,9 +157,22 @@ impl App {
             }
         });
         let weak = Rc::downgrade(self);
-        self.side.scan_cancel.connect_clicked(move |_| {
+        self.side.scan.cancel.connect_clicked(move |_| {
             if let Some(app) = weak.upgrade() {
                 app.cancel_scans();
+            }
+        });
+        let weak = Rc::downgrade(self);
+        self.side.dupe_list.connect_row_activated(move |l, _| {
+            l.unselect_all();
+            if let Some(app) = weak.upgrade() {
+                app.show_review(None);
+            }
+        });
+        let weak = Rc::downgrade(self);
+        self.side.thumbs.cancel.connect_clicked(move |_| {
+            if let Some(app) = weak.upgrade() {
+                app.stop_disk_thumbs();
             }
         });
     }
@@ -172,7 +216,7 @@ impl App {
                 Location::Folder { volume_id, .. } => Some(*volume_id),
                 Location::Nothing => None,
             };
-            let scanning: Vec<i64> = st.scan.iter().map(|s| s.volume_id).collect();
+            let scanning: Vec<i64> = st.scan.iter().map(|s| s.volume_id).chain(st.disk_thumbs.iter().map(|d| d.volume_id)).collect();
             (st.volumes.clone(), sel, scanning)
         };
         self.state.borrow_mut().rebuilding = true;
@@ -211,6 +255,8 @@ impl App {
             };
             let s1 = gio::Menu::new();
             s1.append_item(&item("Scan Disk", "win.volume-scan"));
+            // An action that is never enabled greys the entry out for a disk that is away.
+            s1.append_item(&item("Make All Thumbnails", if v.root.is_some() { "win.volume-thumbs" } else { "win.unavailable" }));
             s1.append_item(&item("Properties", "win.volume-properties"));
             menu.append_section(None, &s1);
             let s2 = gio::Menu::new();
@@ -232,6 +278,17 @@ impl App {
             if v.root.is_none() {
                 row.add_css_class("offline");
             }
+            let volume_id = v.vol.id;
+            self.attach_drop(
+                &row,
+                Rc::new(move |app: &Rc<App>| {
+                    let root = app.volume(volume_id)?.root?;
+                    Some((
+                        crate::ops::Item { volume_id, root, rel: String::new() },
+                        Some(Location::Folder { volume_id, rel: String::new() }),
+                    ))
+                }),
+            );
             list.append(&row);
             if Some(v.vol.id) == selected {
                 list.select_row(Some(&row));

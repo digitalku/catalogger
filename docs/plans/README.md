@@ -1,19 +1,36 @@
 # Plans
 
 Features agreed with the owner but **not built**. Build one only when the
-owner says so; then move what is built into the main docs and delete or mark
-the plan.
+owner says so; then move what is built into the main docs and delete the plan.
 
-| Plan | What | Open questions |
-| --- | --- | --- |
-| [thumbnails-on-browse.md](thumbnails-on-browse.md) | Scans stop making thumbnails; the folder on screen gets them gradually; **Make All Thumbnails** per disk (agreed) | none |
-| [tags.md](tags.md) | Coloured tags in the catalog, sidebar section, `tag:` search, tags kept across moves | none |
-| [back-forward.md](back-forward.md) | Back/Forward with history, Alt+Left/Right, mouse side buttons | Backspace: parent (today) or Back? |
-| [duplicates.md](duplicates.md) | Identical files by size → quick hash → BLAKE3, automatic, notice + Review window (keep one / ignore); cross-disk copies and copies made in Catalogger reported (agreed) | 1 MB minimum size OK? |
-| [drag-and-drop.md](drag-and-drop.md) | Drag inside, out to other apps, in from Files; move on the same disk, copy across (agreed); Ctrl copies, Shift moves | none |
-| [excluded-folder-look.md](excluded-folder-look.md) | Excluded folders get an emblem, the matching pattern in a tooltip and banner, and a shortcut to the setting | none (hide switch in Preferences, shown by default: agreed) |
-| [open-with.md](open-with.md) | **Open With…** in the item menu through the portal app chooser (host and Flatpak alike) | Key Ctrl+Enter? Single-click-to-open preference? |
-| [overlapping-disks.md](overlapping-disks.md) | Adding a disk replaces folders of it already in the catalog (agreed), carrying rows and thumbnails | Adding a folder of a disk already there: just open it there? |
+| Plan | Summary |
+| --- | --- |
+| [tabs.md](tabs.md) | Tabs as in Files: one file view shared by all tabs, each with its own place and Back/Forward history |
 
-Shared groundwork worth doing once: a background job runner with pause/stop
-used by thumbnails, Make All Thumbnails and duplicate hashing.
+Everything planned before that was built on 2026-12-10 (see `../STATUS.md`),
+including identical files found as the last phase of a scan, and flat view
+with the file type filter.
+
+## Open questions left from the built plans
+
+Each was built with the default shown; the owner may still decide otherwise.
+
+| Question | Built as |
+| --- | --- |
+| Backspace: parent folder or Back? | Parent folder (as before); Back is Alt+Left |
+| Duplicates: 1 MB smallest file checked? | 1 MB, adjustable in Preferences |
+| Duplicates: keep "Hash Every File"? | Dropped (it would make every scan read every file) |
+| Adding a folder of a disk already in the catalog | Nothing is added; a toast, and the folder opens inside that disk |
+| Open With: a key (Ctrl+Enter)? | No key; item menu only |
+| Single click to open (Preferences)? | Not built; double click only |
+| Flat view: key, folders listed, row cap | Ctrl+B; files only; 50,000 with a banner |
+| Flat view and filter after leaving the folder | Stay on, saved per history place; reset when a catalog opens |
+| Thumbnails of long lists | First 300, then the rows in view (+200) when scrolling stops |
+| A `type:` search term | No; the filter button applies to search |
+
+## Ideas mentioned, not planned
+
+- Identical folders (same set of file hashes); verifying a disk against stored
+  hashes; similar pictures (perceptual hashes).
+- Tags written to the disk as extended attributes (`user.xdg.tags`).
+- Bookmarks in the sidebar for quick access to folders.

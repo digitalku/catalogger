@@ -4,14 +4,19 @@
 mod actions;
 mod browser;
 mod dialogs;
+mod dnd;
+mod flat;
 mod jobs;
+mod review;
 mod sidebar;
+mod tags;
 mod test_hook;
 mod welcome;
 
 use crate::catalog::CatalogDir;
 use crate::config::Config;
 use crate::db;
+use crate::filetype::TypeFilter;
 use crate::ops;
 use adw::prelude::*;
 use gtk::{gdk, glib};
@@ -61,14 +66,42 @@ pub enum Listing {
 
 pub struct ActiveScan {
     pub volume_id: i64,
-    pub sub: Option<String>,
+    pub sub: String,
     pub cancel: Arc<AtomicBool>,
 }
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct QueuedScan {
     pub volume_id: i64,
-    pub sub: Option<String>,
+    /// The folder to scan; `""` is the whole disk.
+    pub sub: String,
+}
+
+/// A place in the Back/Forward history.
+#[derive(Clone, Debug, PartialEq)]
+pub enum PlaceKind {
+    Folder(Location),
+    /// A search: its text and scope (0 every disk, 1 this disk).
+    Search { query: String, scope: u32 },
+}
+
+#[derive(Clone, Debug)]
+pub struct Place {
+    pub kind: PlaceKind,
+    /// Flat view and the type filter, as they were there.
+    pub flat: bool,
+    pub filter: TypeFilter,
+    /// Saved when the place is left: scroll position and selected items.
+    pub scroll: f64,
+    pub selected: Vec<(i64, String)>,
+}
+
+/// Make All Thumbnails for one disk.
+pub struct DiskThumbs {
+    pub volume_id: i64,
+    pub cancel: Arc<AtomicBool>,
+    /// Set while the folder on screen gets its thumbnails first.
+    pub pause: Arc<AtomicBool>,
 }
 
 pub struct State {
@@ -83,6 +116,22 @@ pub struct State {
     pub queue: VecDeque<QueuedScan>,
     pub clipboard: Option<(Vec<ops::Item>, bool)>,
     pub thumbs: HashMap<i64, gdk::Texture>,
+    /// Where each catalog row sits in the list store, by entry id.
+    pub positions: HashMap<i64, u32>,
+    /// The thumbnail job of the folder or search results on screen.
+    pub folder_thumbs: Option<Arc<AtomicBool>>,
+    pub disk_thumbs: Option<DiskThumbs>,
+    /// Where the pattern excluding the folder on screen is set: `Some(None)`
+    /// in Preferences, `Some(Some(disk))` in that disk's properties.
+    pub exclude_settings: Option<Option<i64>>,
+    pub tag_list: Vec<db::Tag>,
+    pub history: Vec<Place>,
+    pub history_pos: usize,
+    /// Flat view: every file below the folder, in one list.
+    pub flat: bool,
+    pub filter: TypeFilter,
+    /// The most rows flat view lists.
+    pub flat_limit: usize,
     pub busy: bool,
     /// Set while the sidebar is rebuilt, so its selection signal is ignored.
     pub rebuilding: bool,
@@ -119,6 +168,16 @@ pub fn run() -> glib::ExitCode {
         }
         gtk::Window::set_default_icon_name(APP_ID);
     });
+    // From the desktop notification about identical files.
+    let review = gtk::gio::SimpleAction::new("review-dupes", None);
+    review.connect_activate(|_, _| {
+        let ui = WINDOWS.with(|w| w.borrow().first().cloned());
+        if let Some(ui) = ui {
+            ui.window.present();
+            ui.show_review(None);
+        }
+    });
+    app.add_action(&review);
     app.connect_activate(|app| {
         if let Some(w) = app.active_window() {
             w.present();
@@ -190,20 +249,34 @@ impl App {
                 queue: VecDeque::new(),
                 clipboard: None,
                 thumbs: HashMap::new(),
+                positions: HashMap::new(),
+                folder_thumbs: None,
+                disk_thumbs: None,
+                exclude_settings: None,
+                tag_list: Vec::new(),
+                history: Vec::new(),
+                history_pos: 0,
+                flat: false,
+                filter: TypeFilter::All,
+                flat_limit: 50_000,
                 busy: false,
                 rebuilding: false,
             }),
         });
+        app.setup_flat();
         app.setup_actions();
         app.setup_welcome();
         app.setup_sidebar();
         app.setup_browser();
+        app.setup_dnd();
+        app.setup_tags();
         app.start_mount_watch();
 
         let weak = Rc::downgrade(&app);
         app.window.connect_close_request(move |w| {
             if let Some(app) = weak.upgrade() {
                 app.cancel_scans();
+                app.stop_all_thumbs();
                 let mut st = app.state.borrow_mut();
                 st.config.width = w.default_width();
                 st.config.height = w.default_height();
@@ -264,6 +337,7 @@ impl App {
             }
         };
         self.cancel_scans();
+        self.stop_all_thumbs();
         {
             let mut st = self.state.borrow_mut();
             st.catalog = Some(Catalog { dir, conn });
@@ -273,7 +347,12 @@ impl App {
             st.thumbs.clear();
             st.clipboard = None;
             st.mountinfo.clear();
+            st.history.clear();
+            st.history_pos = 0;
+            st.flat = false;
+            st.filter = TypeFilter::All;
         }
+        self.sync_view_actions();
         let name = path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
         self.window.set_title(Some(&format!("{name} — Catalogger")));
         self.side.title.set_subtitle(&name);
@@ -281,6 +360,8 @@ impl App {
         self.br.search_bar.set_search_mode(false);
         self.top.set_visible_child_name("catalog");
         self.refresh_volumes();
+        self.refresh_tags();
+        self.refresh_dupe_count();
         let first = self.state.borrow().volumes.first().map(|v| v.vol.id);
         match first {
             Some(id) => self.navigate(Location::Folder { volume_id: id, rel: String::new() }),
@@ -302,6 +383,7 @@ impl App {
 
     pub fn close_catalog(self: &Rc<Self>) {
         self.cancel_scans();
+        self.stop_all_thumbs();
         {
             let mut st = self.state.borrow_mut();
             st.catalog = None;
@@ -309,8 +391,15 @@ impl App {
             st.location = Location::Nothing;
             st.thumbs.clear();
             st.clipboard = None;
+            st.history.clear();
+            st.history_pos = 0;
+            st.flat = false;
+            st.filter = TypeFilter::All;
         }
+        self.sync_view_actions();
         self.br.store.remove_all();
+        self.refresh_tags();
+        self.refresh_dupe_count();
         self.window.set_title(Some("Catalogger"));
         self.show_welcome();
     }

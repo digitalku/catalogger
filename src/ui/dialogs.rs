@@ -5,6 +5,7 @@ use super::{App, Location, APP_ID};
 use crate::db;
 use crate::exclude;
 use crate::mounts;
+use crate::ops;
 use adw::prelude::*;
 use gtk::{gio, glib};
 use std::cell::RefCell;
@@ -48,6 +49,7 @@ fn fill_excludes(app: &Rc<App>, group: &adw::PreferencesGroup, rows: &Rc<RefCell
             glib::idle_add_local_once(move || {
                 if let Some(app) = weak.upgrade() {
                     fill_excludes(&app, &group, &rows2, volume_id);
+                    app.reload_view();
                 }
             });
         });
@@ -95,6 +97,18 @@ impl App {
             self.navigate(Location::Folder { volume_id: v, rel: String::new() });
             return;
         }
+        let (below, above) = {
+            let st = self.state.borrow();
+            let Some(cat) = &st.catalog else { return };
+            db::overlapping_volumes(&cat.conn, id.info.uuid.as_deref(), &id.root_rel, &id.path.to_string_lossy()).unwrap_or_default()
+        };
+        // A folder of a disk already here is opened there instead.
+        if let Some((v, rel)) = above {
+            let folder = rel.rsplit('/').next().unwrap_or(&rel).to_string();
+            self.toast(&format!("“{folder}” is already in the catalog, as part of “{}”", v.name));
+            self.navigate(Location::Folder { volume_id: v.id, rel });
+            return;
+        }
         let whole_disk = id.path == id.mount_point;
         let default_name = if whole_disk {
             id.info.label.clone().or_else(|| id.path.file_name().map(|n| n.to_string_lossy().into_owned()))
@@ -113,6 +127,23 @@ impl App {
         let mut body = facts.join(" · ");
         if id.info.uuid.is_none() {
             body.push_str("\n\nThis disk has no UUID that Catalogger can read, so it is recognised by its path instead.");
+        }
+        if !below.is_empty() {
+            let patterns: Vec<String> = {
+                let st = self.state.borrow();
+                let conn = &st.catalog.as_ref().unwrap().conn;
+                below
+                    .iter()
+                    .flat_map(|(v, p)| db::excludes(conn, Some(v.id)).unwrap_or_default().into_iter().map(move |(_, x)| db::absorbed_pattern(p, &x)))
+                    .collect()
+            };
+            body.push('\n');
+            for (v, p) in &below {
+                body.push_str(&format!("\n“{}” is already in the catalog. It becomes the folder {p} of this disk, keeping its thumbnails.", v.name));
+            }
+            if !patterns.is_empty() {
+                body.push_str(&format!("\nIts excluded folders carry over as {}.", patterns.join(", ")));
+            }
         }
 
         let name_row = adw::EntryRow::builder().title("Name").text(&default_name).build();
@@ -183,9 +214,47 @@ impl App {
                 }
             }
         };
+        // Disks already here that are folders of this one become those folders.
+        let mut open_rel = String::new();
+        let below = {
+            let st = self.state.borrow();
+            let cat = st.catalog.as_ref().unwrap();
+            db::overlapping_volumes(&cat.conn, id.info.uuid.as_deref(), &id.root_rel, &id.path.to_string_lossy())
+                .map(|(b, _)| b)
+                .unwrap_or_default()
+        };
+        if !below.is_empty()
+            && let Some(c) = self.state.borrow_mut().folder_thumbs.take()
+        {
+            c.store(true, std::sync::atomic::Ordering::Relaxed);
+        }
+        for (old, prefix) in below {
+            let busy = self.state.borrow().scan.as_ref().is_some_and(|s| s.volume_id == old.id)
+                || self.state.borrow().disk_thumbs.as_ref().is_some_and(|d| d.volume_id == old.id);
+            if busy {
+                self.toast(&format!("“{}” is busy, so it stays a disk of its own for now", old.name));
+                continue;
+            }
+            let r = {
+                let st = self.state.borrow();
+                let cat = st.catalog.as_ref().unwrap();
+                db::absorb_volume(&cat.conn, new_id, old.id, &prefix).map(|_| cat.dir.move_volume_thumbs(old.id, new_id))
+            };
+            if let Err(e) = r {
+                self.error("Could Not Take Over a Folder", &format!("“{}”: {e}", old.name));
+                continue;
+            }
+            let mut st = self.state.borrow_mut();
+            st.queue.retain(|q| q.volume_id != old.id);
+            if let Location::Folder { volume_id, rel } = &st.location
+                && *volume_id == old.id
+            {
+                open_rel = ops::join_rel(&prefix, rel);
+            }
+        }
         self.refresh_volumes();
-        self.navigate(Location::Folder { volume_id: new_id, rel: String::new() });
-        self.queue_scan(new_id, Some(String::new()));
+        self.navigate(Location::Folder { volume_id: new_id, rel: open_rel });
+        self.queue_scan(new_id, String::new());
     }
 
     // ---- removing a disk ----------------------------------------------------
@@ -210,6 +279,9 @@ impl App {
                 return;
             }
             app.state.borrow_mut().queue.retain(|q| q.volume_id != volume_id);
+            if app.state.borrow().disk_thumbs.as_ref().is_some_and(|d| d.volume_id == volume_id) {
+                app.stop_disk_thumbs();
+            }
             let Some(cat) = app.catalog_dir() else { return };
             let weak = Rc::downgrade(&app);
             app.toast("Removing…");
@@ -240,8 +312,18 @@ impl App {
 
     /// A group listing the patterns of one disk (or, with `None`, of all),
     /// with a row to add one.
-    fn exclude_group(self: &Rc<Self>, volume_id: Option<i64>, title: &str, description: &str) -> adw::PreferencesGroup {
+    /// The patterns of one scope, with `first` (if any) above them.
+    fn exclude_group(
+        self: &Rc<Self>,
+        volume_id: Option<i64>,
+        title: &str,
+        description: &str,
+        first: Option<&gtk::Widget>,
+    ) -> adw::PreferencesGroup {
         let group = adw::PreferencesGroup::builder().title(title).description(description).build();
+        if let Some(w) = first {
+            group.add(w);
+        }
         let add = adw::EntryRow::builder().title("Add a pattern, e.g. *.roost").show_apply_button(true).build();
         group.add(&add);
         let rows: Rc<RefCell<Vec<adw::ActionRow>>> = Rc::default();
@@ -269,6 +351,7 @@ impl App {
                 app.toast(&bad.join("; "));
             }
             fill_excludes(&app, &group, &rows, volume_id);
+            app.reload_view();
         });
         group
     }
@@ -357,6 +440,7 @@ impl App {
             Some(volume_id),
             "Excluded Folders on This Disk",
             "Folders matching these are listed but not indexed. A pattern with / matches a path from the disk's root, e.g. Videos/raw. Applies at the next scan, or when the folder is opened.",
+            None,
         ));
 
         let actions = adw::PreferencesGroup::new();
@@ -366,13 +450,27 @@ impl App {
         let dlg = dialog.downgrade();
         scan.connect_activated(move |_| {
             if let Some(app) = weak.upgrade() {
-                app.queue_scan(volume_id, Some(String::new()));
+                app.queue_scan(volume_id, String::new());
             }
             if let Some(d) = dlg.upgrade() {
                 d.close();
             }
         });
         actions.add(&scan);
+        let thumbs = adw::ButtonRow::builder().title("Make All Thumbnails").start_icon_name("image-x-generic-symbolic").build();
+        thumbs.set_tooltip_text(Some("Thumbnails for every folder, so the disk can be browsed with pictures when it is away"));
+        thumbs.set_sensitive(vs.root.is_some());
+        let weak = Rc::downgrade(self);
+        let dlg = dialog.downgrade();
+        thumbs.connect_activated(move |_| {
+            if let Some(app) = weak.upgrade() {
+                app.make_all_thumbs(volume_id);
+            }
+            if let Some(d) = dlg.upgrade() {
+                d.close();
+            }
+        });
+        actions.add(&thumbs);
         let remove = adw::ButtonRow::builder().title("Remove from Catalog…").css_classes(["destructive-action"]).build();
         let weak = Rc::downgrade(self);
         let dlg = dialog.downgrade();
@@ -428,10 +526,24 @@ impl App {
         cat_group.add(&row);
         page.add(&cat_group);
 
+        let show = adw::SwitchRow::builder()
+            .title("Show Excluded Folders")
+            .subtitle("List them in folders and search results, marked as not indexed")
+            .active(self.state.borrow().catalog.as_ref().is_some_and(|c| db::meta_bool(&c.conn, "show_excluded", true)))
+            .build();
+        let weak = Rc::downgrade(self);
+        show.connect_active_notify(move |row| {
+            let Some(app) = weak.upgrade() else { return };
+            if let Some(cat) = &app.state.borrow().catalog {
+                let _ = db::meta_set(&cat.conn, "show_excluded", if row.is_active() { "1" } else { "0" });
+            }
+            app.reload_view();
+        });
         page.add(&self.exclude_group(
             None,
             "Excluded Folders on Every Disk",
             "Folders whose name matches are listed but what is inside them is not indexed. * matches anything: *.roost, node_modules, .cache. Each disk can add its own in its properties.",
+            Some(show.upcast_ref()),
         ));
 
         let thumbs = adw::PreferencesGroup::builder().title("Thumbnails").build();
@@ -461,6 +573,30 @@ impl App {
         thumbs.add(&pic_row);
         thumbs.add(&vid_row);
         page.add(&thumbs);
+
+        let dupes = adw::PreferencesGroup::builder()
+            .title("Identical Files")
+            .description("At the end of each scan, files that share a size are compared by their contents. Copies on other disks count, attached or not.")
+            .build();
+        let mb = {
+            let st = self.state.borrow();
+            let conn = &st.catalog.as_ref().unwrap().conn;
+            db::meta_get(conn, "dupes_min_mb").and_then(|v| v.parse::<f64>().ok()).unwrap_or(1.0)
+        };
+        let min = adw::SpinRow::builder()
+            .title("Smallest File Checked")
+            .subtitle("In MB; smaller files are left out")
+            .adjustment(&gtk::Adjustment::new(mb, 0.0, 100_000.0, 1.0, 10.0, 0.0))
+            .build();
+        let weak = Rc::downgrade(self);
+        min.connect_value_notify(move |r| {
+            let Some(app) = weak.upgrade() else { return };
+            if let Some(c) = &app.state.borrow().catalog {
+                let _ = db::meta_set(&c.conn, "dupes_min_mb", &(r.value() as i64).to_string());
+            }
+        });
+        dupes.add(&min);
+        page.add(&dupes);
 
         dialog.add(&page);
         dialog.present(Some(&self.window));

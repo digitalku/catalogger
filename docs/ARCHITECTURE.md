@@ -9,23 +9,30 @@ binary, no build script, no GObject subclasses, no `.ui` files.
 | File | Role | Depends on GTK? |
 | --- | --- | --- |
 | `catalog.rs` | `CatalogDir`: paths inside a catalog folder; thumbnail files (write, remove) | no |
-| `db.rs` | Schema + migrations, all SQL: volumes, excludes, entries, search, subtree ops | no |
+| `db.rs` | Schema + migrations, all SQL: volumes (overlaps, absorb), excludes, entries, search (`tag:`), subtree ops, tags, hashes and duplicate sets | no |
 | `exclude.rs` | `Excluder` (glob patterns), `validate` | no |
+| `filetype.rs` | `TypeFilter` (all, a `Category` of extensions, typed extensions): `matches(name)`, `sql(col)`, `id`/`from_id` (the `win.filter` state) | no |
 | `thumbs.rs` | `kind_for(name)`, `make(path, kind)`: `image` for pictures, `ffmpeg` CLI for video/HEIC/AVIF | no |
 | `mounts.rs` | mountinfo parsing, `Probe` (UUID/label via `/dev/disk/by-*` or UDisks2 D-Bus), `identify`, `locate` | gio only |
-| `scanner.rs` | `ScanJob` on its own thread: walk + upsert, then the thumbnail phase | no |
-| `ops.rs` | File ops that update disk and catalog together; `sync_folder` | gio (trash) |
+| `scanner.rs` | `ScanJob` on its own thread: walk + upsert (no thumbnails), then the duplicate phase (`dupes::hash_files`) | no |
+| `thumbjob.rs` | `ThumbJob` on its own thread: make thumbnails for a list of `ThumbItem`s, up to 4 readers, cancel + pause flags, batches to the UI every 250 ms | no |
+| `dupes.rs` | `hash_files` (run by the scanner): quick hash then BLAKE3 of the files `db::hash_todo` picks, `update_dupe_sets`; `same_bytes`, `full_hash` | no |
+| `ops.rs` | File ops that update disk and catalog together (copies scanned at once and given the originals' tags), `paste_external` (drops from other apps), `sync_folder` (follows outside renames) | gio (trash) |
 | `config.rs` | Per-machine settings JSON (recent catalogs, view, window size) | glib dir |
 | `ui/mod.rs` | `App`, `State`, `run()`, open/create/close catalog | yes |
 | `ui/welcome.rs` | Catalog chooser page | yes |
-| `ui/sidebar.rs` | Disk list, scan progress box, `refresh_volumes` | yes |
-| `ui/browser.rs` | `Row`, grid/list factories, `navigate`, `load_location`, path bar, search, open | yes |
+| `ui/sidebar.rs` | Disk list, Identical Files row, Tags section, progress boxes (scan, thumbnails), `refresh_volumes` | yes |
+| `ui/browser.rs` | `Row`, grid/list factories, `navigate`/history (Back/Forward), `load_location`, exclude reasons, path bar, search, open/Open With | yes |
+| `ui/flat.rs` | Flat view (`load_flat`, `db::subtree_files`), the type filter (`set_filter`), chips, `win.flat`/`win.filter` state, thumbnails of long lists by scroll position | yes |
+| `ui/dnd.rs` | Drag sources on cells, drop targets (folder cells, view background, crumbs, disks), move/copy rule, spring-loaded folders | yes |
+| `ui/tags.rs` | Tag dots, Tags… dialog, sidebar Tags section, tag rename/colour/delete | yes |
+| `ui/review.rs` | Identical Files review window: keep one (byte check, trash or delete), ignore | yes |
 | `ui/actions.rs` | All `win.*` actions, shortcuts, `update_actions` (enabled states) | yes |
-| `ui/jobs.rs` | Scan queue, mount watch, folder sync, `run_op`/`run_paste`, `apply_outcome` | yes |
+| `ui/jobs.rs` | Scan queue (with the duplicate phase's progress and notice), thumbnail jobs, mount watch, folder sync, `run_op`/`run_paste`, `apply_outcome` | yes |
 | `ui/dialogs.rs` | Add disk, remove disk, disk properties, preferences, name prompt, confirm, about | yes |
 | `ui/test_hook.rs` | `CATALOGGER_TEST` script runner + window snapshots | yes |
 
-The non-GTK modules carry the unit tests (`cargo test`, 9 tests, temp dirs).
+The non-GTK modules carry the unit tests (`cargo test`, 18 tests, temp dirs).
 
 ## UI structure
 
@@ -44,7 +51,10 @@ The non-GTK modules carry the unit tests (`cargo test`, 9 tests, temp dirs).
   = where attached now), `location: Location::{Nothing, Folder{volume_id, rel}}`,
   `listing: Listing::{Catalog, Live, None}`, `mode: Mode::{Browse, Search}`,
   `scan` + `queue` (scans), `clipboard`, `thumbs` (texture cache, cleared at
-  4000), `busy` (one file op at a time), `rebuilding` (ignore sidebar
+  4000), `positions` (entry id → list store position, set in `set_rows`),
+  `folder_thumbs` / `disk_thumbs` (thumbnail jobs), `flat` + `filter` +
+  `flat_limit` (also saved in each history `Place`, restored by Back/Forward;
+  reset when a catalog opens), `busy` (one file op at a time), `rebuilding` (ignore sidebar
   selection signal while rebuilding).
 - Views: one `gio::ListStore<BoxedAnyObject(Row)>` → `MultiSelection`, shown
   by a `GridView` or a `ColumnView` (stack pages `grid`/`list`/`status`).
@@ -65,14 +75,31 @@ The non-GTK modules carry the unit tests (`cargo test`, 9 tests, temp dirs).
   `read_dir` listing when attached, "Not Indexed" status page when not. Root
   with no entry → "Not Scanned Yet" / "Scanning…". Missing folder → nearest
   parent.
-- **Scans**: `queue_scan(volume, Some(rel))` (`""` = whole disk, `None` = only
-  thumbnails). One at a time (`pump_scans`); progress over `async_channel` to
+- **Scans**: `queue_scan(volume, rel)` (`""` = whole disk). One at a time (`pump_scans`); progress over `async_channel` to
   the sidebar box; on finish: refresh volumes, reload current folder, next.
   A whole-disk scan supersedes queued folder scans of that disk.
+- **Thumbnails**: `set_rows` (every folder listing and search) cancels the
+  previous folder job and starts one for its rows lacking a thumbnail. Long
+  lists (search, flat view: `long_list`) start with the first 300; when
+  scrolling stops (300 ms) a job starts for the rows in view plus 200
+  (`thumbs_in_view`, index from the scrolled fraction). Batches replace the finished rows in the store (by `positions`,
+  keeping selection). Make All Thumbnails (`make_all_thumbs`) is one disk job
+  at a time, paused while a folder job runs, progress in the sidebar's second
+  progress box. Neither blocks scans.
 - **File ops**: `run_op(closure)` runs `ops::*` in `gio::spawn_blocking`; the
-  `ops::Outcome` says which folders to rescan, which volumes need thumbnails,
-  whether anything changed, and per-item errors. `apply_outcome` acts on it.
+  `ops::Outcome` says which folders to rescan, whether anything changed, and per-item errors. `apply_outcome` acts on it.
   Paste has its own runner with byte progress.
+- **History**: `navigate` and entering/leaving a search record a `Place`
+  (`State::history`, max 100); `go_history` restores without recording and
+  skips places of removed disks; scroll and selection are saved per place.
+- **Identical files**: the last phase of every scan from the UI
+  (`ScanJob::dupes` = roots of the attached disks; `None` in `ops`, whose
+  copies get `db::copy_hashes`). `db::hash_todo` picks unhashed files whose
+  size is shared and is the size of a file in the scanned folder, on any
+  attached disk, so a pair across disks is found in one scan. Progress is
+  `ScanMsg::Hashing` in the scan box; new sets join the scan's toast with
+  Review (and a desktop notification when unfocused). Changed operations only
+  rerun `update_dupe_sets` (no reading).
 - **Disk presence**: a 2 s timer compares `/proc/self/mountinfo`; on change,
   `refresh_volumes` (new `Probe`, `locate` every volume, update `last_path`)
   and toasts attach/remove. Path-identified volumes are rechecked on navigate.
@@ -80,7 +107,8 @@ The non-GTK modules carry the unit tests (`cargo test`, 9 tests, temp dirs).
 ## Invariants
 
 - Every thread opens its own SQLite connection (`db::open`); WAL, busy timeout
-  10 s. The scanner commits every 2000 rows.
+  10 s. The scanner commits every 2000 rows or every second, whichever first,
+  so thumbnail jobs writing meanwhile never wait long.
 - A folder's `size` is the total of everything indexed below it; any change of
   a file's size must go through `db::adjust_ancestors`. `refresh_volume_stats`
   recounts a volume afterwards.
@@ -100,5 +128,3 @@ The non-GTK modules carry the unit tests (`cargo test`, 9 tests, temp dirs).
 - Scans do not cross into other filesystems mounted inside a volume.
 - `sync_folder` is one level deep; deeper outside changes are found when those
   folders are opened (changed subfolder mtimes queue a rescan) or by a scan.
-- Scans currently make every missing thumbnail afterwards; slow on large
-  disks. Replacement planned: `plans/thumbnails-on-browse.md`.

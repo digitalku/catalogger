@@ -1,0 +1,197 @@
+//! Making thumbnails apart from scans: for the folder (or search results) on
+//! screen, and for a whole disk when asked (Make All Thumbnails). Runs on its
+//! own thread with its own connection and reports finished items in batches.
+
+use crate::catalog::{CatalogDir, THUMB_FAILED};
+use crate::db;
+use crate::thumbs::{self, Kind};
+use rayon::prelude::*;
+use std::path::PathBuf;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::time::{Duration, Instant};
+
+#[derive(Clone, Debug)]
+pub struct ThumbItem {
+    pub volume_id: i64,
+    pub entry_id: i64,
+    /// Where the file is now.
+    pub path: PathBuf,
+    pub kind: Kind,
+}
+
+pub struct ThumbJob {
+    pub catalog: CatalogDir,
+    pub items: Vec<ThumbItem>,
+    pub cancel: Arc<AtomicBool>,
+    /// While set, the job waits between items (a disk job yields to the
+    /// folder on screen).
+    pub pause: Arc<AtomicBool>,
+}
+
+pub enum ThumbMsg {
+    /// Finished items: `(entry_id, has_thumb)`, plus how many are done of all.
+    Batch { done: Vec<(i64, i64)>, count: usize, total: usize },
+    Done { made: usize, cancelled: bool },
+}
+
+/// Whether a file of this name gets a thumbnail under the catalog's settings.
+pub fn wanted(name: &str, pictures: bool, videos: bool) -> Option<Kind> {
+    let k = thumbs::kind_for(name)?;
+    let ok = match k {
+        Kind::Picture => pictures,
+        Kind::FfmpegPicture => pictures && thumbs::ffmpeg_available(),
+        Kind::Video => videos && thumbs::ffmpeg_available(),
+    };
+    ok.then_some(k)
+}
+
+pub fn spawn(job: ThumbJob, tx: async_channel::Sender<ThumbMsg>) {
+    std::thread::Builder::new()
+        .name("catalogger-thumbs".into())
+        .spawn(move || {
+            let msg = match run(&job, &tx) {
+                Ok(m) => m,
+                Err(_) => ThumbMsg::Done { made: 0, cancelled: true },
+            };
+            let _ = tx.send_blocking(msg);
+        })
+        .expect("spawn thumbnail thread");
+}
+
+pub fn run(job: &ThumbJob, tx: &async_channel::Sender<ThumbMsg>) -> rusqlite::Result<ThumbMsg> {
+    let total = job.items.len();
+    if total == 0 {
+        return Ok(ThumbMsg::Done { made: 0, cancelled: false });
+    }
+    let conn = db::open(&job.catalog.db_path())?;
+    // External disks are often spinning ones: a few readers at a time, one
+    // item each, so that a cancel or a pause takes effect quickly.
+    let threads = std::thread::available_parallelism().map(|n| n.get()).unwrap_or(2).clamp(1, 4);
+    let pool = rayon::ThreadPoolBuilder::new().num_threads(threads).build().expect("thread pool");
+    let mut made = 0;
+    let mut count = 0;
+    let mut pending: Vec<(i64, i64)> = Vec::new();
+    let mut last_send = Instant::now();
+    for chunk in job.items.chunks(threads) {
+        while job.pause.load(Ordering::Relaxed) && !job.cancel.load(Ordering::Relaxed) {
+            std::thread::sleep(Duration::from_millis(100));
+        }
+        if job.cancel.load(Ordering::Relaxed) {
+            break;
+        }
+        let results: Vec<(&ThumbItem, Option<thumbs::Thumb>)> =
+            pool.install(|| chunk.par_iter().map(|it| (it, thumbs::make(&it.path, it.kind))).collect());
+        conn.execute_batch("BEGIN")?;
+        for (it, thumb) in results {
+            let has = match thumb {
+                Some(t) => match job.catalog.write_thumb(it.volume_id, it.entry_id, t.png, &t.data) {
+                    Ok(k) => {
+                        made += 1;
+                        k
+                    }
+                    Err(_) => THUMB_FAILED,
+                },
+                None => THUMB_FAILED,
+            };
+            db::set_thumb(&conn, it.entry_id, has)?;
+            if conn.changes() == 0 {
+                // Gone from the catalog meanwhile.
+                job.catalog.remove_thumb(it.volume_id, it.entry_id);
+                continue;
+            }
+            pending.push((it.entry_id, has));
+        }
+        conn.execute_batch("COMMIT")?;
+        count += chunk.len();
+        if last_send.elapsed() > Duration::from_millis(250) || count == total {
+            last_send = Instant::now();
+            let _ = tx.send_blocking(ThumbMsg::Batch { done: std::mem::take(&mut pending), count, total });
+        }
+    }
+    if !pending.is_empty() {
+        let _ = tx.send_blocking(ThumbMsg::Batch { done: pending, count, total });
+    }
+    Ok(ThumbMsg::Done { made, cancelled: job.cancel.load(Ordering::Relaxed) })
+}
+
+/// Every file of a disk still without a thumbnail, for Make All Thumbnails.
+pub fn disk_items(conn: &rusqlite::Connection, volume_id: i64, root: &std::path::Path, pictures: bool, videos: bool) -> Vec<ThumbItem> {
+    db::thumb_todo(conn, volume_id)
+        .unwrap_or_default()
+        .into_iter()
+        .filter_map(|(entry_id, path, name)| {
+            let kind = wanted(&name, pictures, videos)?;
+            Some(ThumbItem { volume_id, entry_id, path: crate::ops::abs_path(root, &path), kind })
+        })
+        .collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::catalog::THUMB_JPEG;
+    use crate::db::KIND_FILE;
+    use std::fs;
+
+    fn setup() -> (tempfile::TempDir, CatalogDir, rusqlite::Connection, i64, PathBuf) {
+        let tmp = tempfile::tempdir().unwrap();
+        let disk = tmp.path().join("disk");
+        fs::create_dir_all(&disk).unwrap();
+        image::RgbImage::from_pixel(40, 30, image::Rgb([1, 2, 3])).save(disk.join("a.jpg")).unwrap();
+        fs::write(disk.join("broken.png"), "not a picture").unwrap();
+        let cat = CatalogDir::create(&tmp.path().join("cat")).unwrap();
+        let conn = db::open(&cat.db_path()).unwrap();
+        let v = db::add_volume(
+            &conn,
+            &db::NewVolume {
+                name: "D".into(),
+                fs_uuid: None,
+                fs_label: None,
+                fs_type: None,
+                capacity: 0,
+                root_rel: "/".into(),
+                last_path: disk.to_string_lossy().into(),
+            },
+        )
+        .unwrap();
+        let root = db::upsert_entry(&conn, v, None, "", "", db::KIND_DIR, 0, None, 1).unwrap();
+        for n in ["a.jpg", "broken.png", "notes.txt"] {
+            db::upsert_entry(&conn, v, Some(root), n, n, KIND_FILE, 1, None, 1).unwrap();
+        }
+        (tmp, cat, conn, v, disk)
+    }
+
+    #[test]
+    fn makes_and_stores_failures() {
+        let (_tmp, cat, conn, v, disk) = setup();
+        let items = disk_items(&conn, v, &disk, true, true);
+        assert_eq!(items.len(), 2, "the text file is not wanted");
+        let (tx, rx) = async_channel::unbounded();
+        let job = ThumbJob { catalog: cat.clone(), items, cancel: Arc::default(), pause: Arc::default() };
+        let ThumbMsg::Done { made, cancelled } = run(&job, &tx).unwrap() else { panic!() };
+        assert_eq!((made, cancelled), (1, false));
+        let a = db::entry_by_path(&conn, v, "a.jpg").unwrap().unwrap();
+        assert_eq!(a.has_thumb, THUMB_JPEG);
+        assert!(cat.thumb_path(v, a.id, a.has_thumb).unwrap().is_file());
+        assert_eq!(db::entry_by_path(&conn, v, "broken.png").unwrap().unwrap().has_thumb, THUMB_FAILED);
+        let mut seen = 0;
+        while let Ok(ThumbMsg::Batch { done, .. }) = rx.try_recv() {
+            seen += done.len();
+        }
+        assert_eq!(seen, 2);
+        // Nothing left to do on the next visit.
+        assert!(disk_items(&conn, v, &disk, true, true).is_empty());
+    }
+
+    #[test]
+    fn cancel_is_honoured() {
+        let (_tmp, cat, conn, v, disk) = setup();
+        let items = disk_items(&conn, v, &disk, true, true);
+        let (tx, _rx) = async_channel::unbounded();
+        let job = ThumbJob { catalog: cat, items, cancel: Arc::new(AtomicBool::new(true)), pause: Arc::default() };
+        let ThumbMsg::Done { made, cancelled } = run(&job, &tx).unwrap() else { panic!() };
+        assert_eq!((made, cancelled), (0, true));
+        assert_eq!(db::entry_by_path(&conn, v, "a.jpg").unwrap().unwrap().has_thumb, 0);
+    }
+}

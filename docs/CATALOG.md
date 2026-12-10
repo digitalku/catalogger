@@ -13,14 +13,18 @@ start; the last ones opened are listed (`config.rs`, per machine).
 `CatalogDir::is_catalog` = `catalog.db` exists. A new catalog folder must be
 empty or new. Thumbnails are written via a `.tmp` file and renamed.
 
-## Schema (`PRAGMA user_version = 1`)
+## Schema (`PRAGMA user_version = 3`)
 
 | Table | Columns that matter |
 | --- | --- |
-| `meta` | `key`, `value`: `created_at`, `thumbs_pictures`, `thumbs_videos` (`"1"`/`"0"`, default on) |
+| `meta` | `key`, `value`: `created_at`, `thumbs_pictures`, `thumbs_videos`, `show_excluded` (`"1"`/`"0"`, default on) |
 | `volumes` | `id`, `name`, `fs_uuid` (NULL = known by path), `fs_label`, `fs_type`, `capacity`, `root_rel`, `last_path`, `added_at`, `scanned_at` (last complete whole-disk scan), `file_count`, `dir_count`, `total_size`, `scan_gen` |
 | `excludes` | `id`, `volume_id` (NULL = every disk), `pattern` |
 | `entries` | `id`, `volume_id`, `parent_id` (NULL for root), `name`, `path` (relative, `""` root), `kind`, `size`, `mtime` (unix s), `generation`, `has_thumb`; `UNIQUE(volume_id, path)` |
+| `tags` (v2) | `id`, `name` (UNIQUE, NOCASE), `color` (one of `db::TAG_COLORS`, a CSS class `tag-<color>`) |
+| `entry_tags` (v2) | `entry_id` → entries ON DELETE CASCADE, `tag_id` → tags ON DELETE CASCADE; PK both; index on `tag_id` |
+| `entries` (v3) | adds `quick_hash` (BLAKE3 of first/middle/last 64 KiB + size), `content_hash` (BLAKE3 of the file), `inode` (set when hashed, to tell hard links); the upsert clears both hashes when kind, size or mtime change |
+| `dupe_sets` (v3) | `content_hash` PK, `found_at`, `state` (`open`/`ignored`), `copies` (distinct volume+inode); an ignored set reopens when `copies` grows; rows below 2 copies are deleted (`db::update_dupe_sets`) |
 | `entries_fts` | FTS5 external content on `entries.name`, `tokenize='trigram'`, kept by triggers (insert, delete, update of name) |
 
 - `kind`: 0 file, 1 folder, 2 excluded folder (listed, contents never
@@ -30,7 +34,16 @@ empty or new. Thumbnails are written via a `.tmp` file and renamed.
   mtime are unchanged; otherwise resets it to 0.
 - New catalogs get global excludes `.Trash-*`, `$RECYCLE.BIN`,
   `System Volume Information`, `lost+found`.
-- Indexes: `(volume_id, parent_id)`, partial `(volume_id, has_thumb) WHERE kind = 0`.
+- More `meta` keys: `dupes_min_mb` (default 1). `hash_all` may exist in
+  catalogs from before 2026-12-10 (night); it is no longer read.
+- Indexes: `(volume_id, parent_id)`, partial `(volume_id, has_thumb) WHERE kind = 0`,
+  `(size) WHERE kind = 0`, `(content_hash) WHERE content_hash IS NOT NULL`.
+- Tags hang on entry ids, so they survive rescans and moves on one disk.
+  Copies through Catalogger get the originals' tags (`db::copy_tags`, after
+  the copied folder is scanned at once). Outside renames: a scan moves the
+  tags of a vanished entry to its single new look-alike (kind, size, mtime;
+  `db::carry_tags`); folder sync goes further and gives a vanished entry the
+  new name in place (`move_subtree`), keeping ids, thumbnails and tags.
 
 **Migrations:** `db::migrate` applies steps by `user_version`. A schema change is
 a new step with a higher version; never edit an earlier step. A catalog newer
@@ -49,7 +62,12 @@ bottom-up; a folder scan adjusts its ancestors by the size difference.
 Words are ANDed. A word of 3+ characters without wildcards goes to FTS5
 trigram (substring, case-insensitive). Shorter words use `LIKE '%w%'`; words
 with `*`/`?` are whole-name patterns via `LIKE`. Roots are excluded; limit 2000
-in the UI.
+in the UI. The type filter adds `kind IN (0, 3)` and `lower(name) LIKE '%.ext'`
+terms (`filetype::TypeFilter::sql`).
+
+Flat view (`db::subtree_files`) reads files and links below a folder as a range
+of the `(volume_id, path)` index (`path > 'rel/' AND path < 'rel0'`), ordered
+by path, capped (50,000 in the UI); only a capped list costs a `COUNT(*)`.
 
 ## Exclude patterns
 
@@ -79,5 +97,9 @@ has that UUID (the mount containing `last_path` first), strip the mount's
 wins. No UUID → `last_path` if it is a directory.
 
 Duplicate check on add (`db::find_volume`): same UUID and same `root_rel`, or
-same path for NULL UUID. Overlapping volumes (a disk and a folder of it) are
-not detected yet: `plans/overlapping-disks.md`.
+same path for NULL UUID. Overlaps (`db::overlapping_volumes`, same UUID with
+one `root_rel` below the other, or `last_path` for NULL UUID): adding a folder
+inside a known volume opens it there; adding a volume that contains known ones
+folds each in with `db::absorb_volume` (entries move with their ids under the
+folder's path, own patterns become `prefix/**/p` or `prefix/p`, the volume row
+goes) and `CatalogDir::move_volume_thumbs`, before its first scan.

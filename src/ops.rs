@@ -6,7 +6,6 @@
 use crate::catalog::CatalogDir;
 use crate::db::{self, KIND_DIR, KIND_EXCLUDED, KIND_FILE, KIND_LINK};
 use crate::exclude::Excluder;
-use crate::thumbs;
 use gtk::gio;
 use gtk::prelude::*;
 use rusqlite::Connection;
@@ -20,8 +19,6 @@ use std::path::{Path, PathBuf};
 pub struct Outcome {
     /// Folders to scan again, per volume, because their contents are new.
     pub rescan: Vec<(i64, String)>,
-    /// Volumes that gained pictures or videos without thumbnails.
-    pub thumbs: Vec<i64>,
     /// Whether anything in the catalog changed.
     pub changed: bool,
     /// Items that failed, with why.
@@ -29,9 +26,8 @@ pub struct Outcome {
 }
 
 impl Outcome {
-    fn merge(&mut self, o: Outcome) {
+    pub fn merge(&mut self, o: Outcome) {
         self.rescan.extend(o.rescan);
-        self.thumbs.extend(o.thumbs);
         self.changed |= o.changed;
         self.errors.extend(o.errors);
     }
@@ -95,12 +91,31 @@ fn record_new(conn: &Connection, volume_id: i64, root: &Path, rel: &str, exclude
         let size = md.len() as i64;
         db::upsert_entry(conn, volume_id, Some(parent_entry.id), name, rel, KIND_FILE, size, mtime_of(&md), generation)?;
         db::adjust_ancestors(conn, volume_id, rel, size)?;
-        if thumbs::kind_for(name).is_some() {
-            out.thumbs.push(volume_id);
-        }
     }
     out.changed = true;
     Ok(())
+}
+
+/// Records what was just copied from `src` to `new_rel` of `dest`, a folder
+/// scanned at once, and gives the copies the tags of their originals.
+fn record_copy(conn: &Connection, cat: &CatalogDir, src: &Item, dest: &Item, new_rel: &str, ex: &Excluder, out: &mut Outcome) -> Result<(), String> {
+    record_new(conn, dest.volume_id, &dest.root, new_rel, ex, out).map_err(|e| e.to_string())?;
+    if let Some(i) = out.rescan.iter().position(|(v, r)| *v == dest.volume_id && r == new_rel) {
+        out.rescan.remove(i);
+        let (tx, _) = async_channel::unbounded();
+        let job = crate::scanner::ScanJob {
+            catalog: cat.clone(),
+            volume_id: dest.volume_id,
+            root: dest.root.clone(),
+            sub: new_rel.to_string(),
+            cancel: Default::default(),
+            // The copies take their originals' hashes below instead.
+            dupes: None,
+        };
+        crate::scanner::run(&job, &tx)?;
+    }
+    db::copy_tags(conn, (src.volume_id, &src.rel), (dest.volume_id, new_rel)).map_err(|e| e.to_string())?;
+    db::copy_hashes(conn, (src.volume_id, &src.rel), (dest.volume_id, new_rel)).map_err(|e| e.to_string())
 }
 
 /// Forgets `rel` and everything below it, and its thumbnails.
@@ -177,8 +192,6 @@ pub fn rename(cat: &CatalogDir, volume_id: i64, root: &Path, rel: &str, new_name
                 conn.execute("UPDATE entries SET kind = 1 WHERE id = ?1", [e.id])?;
                 out.rescan.push((volume_id, new_rel.clone()));
             }
-        } else if thumbs::kind_for(new_name).is_some() && e.has_thumb == 0 {
-            out.thumbs.push(volume_id);
         }
         Ok(())
     })();
@@ -334,9 +347,9 @@ pub fn paste(
                         }
                     }
                 } else {
-                    forget(&conn, cat, item.volume_id, &item.rel).map_err(|e| e.to_string())?;
                     let ex = excluder(&conn, dest.volume_id).map_err(|e| e.to_string())?;
-                    record_new(&conn, dest.volume_id, &dest.root, &new_rel, &ex, &mut o).map_err(|e| e.to_string())?;
+                    record_copy(&conn, cat, item, dest, &new_rel, &ex, &mut o)?;
+                    forget(&conn, cat, item.volume_id, &item.rel).map_err(|e| e.to_string())?;
                 }
                 return Ok(o);
             }
@@ -346,7 +359,7 @@ pub fn paste(
                 e.to_string()
             })?;
             let ex = excluder(&conn, dest.volume_id).map_err(|e| e.to_string())?;
-            record_new(&conn, dest.volume_id, &dest.root, &new_rel, &ex, &mut o).map_err(|e| e.to_string())?;
+            record_copy(&conn, cat, item, dest, &new_rel, &ex, &mut o)?;
             if cut {
                 remove_tree(&src).map_err(|e| format!("copied, but the original could not be removed: {e}"))?;
                 forget(&conn, cat, item.volume_id, &item.rel).map_err(|e| e.to_string())?;
@@ -359,6 +372,63 @@ pub fn paste(
         }
     }
     finish(&conn, volumes);
+    out
+}
+
+/// Copies (or, with `cut`, moves) files from outside the catalog, dropped
+/// in from another app, into a folder of an attached disk, and records them.
+pub fn paste_external(
+    cat: &CatalogDir,
+    paths: &[PathBuf],
+    dest: &Item,
+    cut: bool,
+    progress: &mut dyn FnMut(&str, u64),
+) -> Outcome {
+    let mut out = Outcome::default();
+    let conn = match db::open(&cat.db_path()) {
+        Ok(c) => c,
+        Err(e) => {
+            out.errors.push(e.to_string());
+            return out;
+        }
+    };
+    let dest_dir = abs_path(&dest.root, &dest.rel);
+    for src in paths {
+        let name = src.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+        if name.is_empty() {
+            continue;
+        }
+        if dest_dir.starts_with(src) {
+            out.errors.push(format!("{name}: cannot be put inside itself"));
+            continue;
+        }
+        if cut && src.parent() == Some(dest_dir.as_path()) {
+            continue;
+        }
+        let new_name = free_name(&dest_dir, &name);
+        let new_rel = join_rel(&dest.rel, &new_name);
+        let dst = dest_dir.join(&new_name);
+        let r: Result<Outcome, String> = (|| {
+            let mut o = Outcome { changed: true, ..Default::default() };
+            if !(cut && fs::rename(src, &dst).is_ok()) {
+                copy_tree(src, &dst, &mut |n| progress(&name, n)).map_err(|e| {
+                    let _ = remove_tree(&dst);
+                    e.to_string()
+                })?;
+            }
+            let ex = excluder(&conn, dest.volume_id).map_err(|e| e.to_string())?;
+            record_new(&conn, dest.volume_id, &dest.root, &new_rel, &ex, &mut o).map_err(|e| e.to_string())?;
+            if cut && src.exists() {
+                remove_tree(src).map_err(|e| format!("copied, but the original could not be removed: {e}"))?;
+            }
+            Ok(o)
+        })();
+        match r {
+            Ok(o) => out.merge(o),
+            Err(e) => out.errors.push(format!("{name}: {e}")),
+        }
+    }
+    finish(&conn, [dest.volume_id]);
     out
 }
 
@@ -385,6 +455,7 @@ fn sync_folder_with(conn: &Connection, cat: &CatalogDir, volume_id: i64, root: &
     let mut known: HashMap<String, db::Entry> =
         db::children(conn, volume_id, dir.id)?.into_iter().map(|e| (e.name.clone(), e)).collect();
     let tx = conn.unchecked_transaction()?;
+    let max_before = db::max_entry_id(&tx)?;
     let mut delta = 0i64;
     for ent in rd.flatten() {
         let name = ent.file_name().to_string_lossy().into_owned();
@@ -406,9 +477,6 @@ fn sync_folder_with(conn: &Connection, cat: &CatalogDir, volume_id: i64, root: &
                     let size = md.len() as i64;
                     db::upsert_entry(&tx, volume_id, Some(dir.id), &name, &child_rel, kind, size, mtime, generation)?;
                     delta += size - e.size;
-                    if thumbs::kind_for(&name).is_some() {
-                        out.thumbs.push(volume_id);
-                    }
                     out.changed = true;
                 }
                 KIND_DIR if e.mtime != mtime => {
@@ -427,20 +495,36 @@ fn sync_folder_with(conn: &Connection, cat: &CatalogDir, volume_id: i64, root: &
                 let size = if kind == KIND_FILE { md.len() as i64 } else { 0 };
                 db::upsert_entry(&tx, volume_id, Some(dir.id), &name, &child_rel, kind, size, mtime, generation)?;
                 delta += size;
-                match kind {
-                    KIND_DIR => out.rescan.push((volume_id, child_rel)),
-                    KIND_FILE if thumbs::kind_for(&name).is_some() => out.thumbs.push(volume_id),
-                    _ => {}
+                if kind == KIND_DIR {
+                    out.rescan.push((volume_id, child_rel));
                 }
                 out.changed = true;
             }
         }
     }
-    for (_, e) in known {
-        for id in db::delete_subtree(&tx, volume_id, &e.path)? {
-            cat.remove_thumb(volume_id, id);
+    // Gone entries that reappear under another name in this folder (renamed
+    // outside Catalogger) take the new name, keeping ids, thumbnails and tags.
+    let added: Vec<db::Entry> = db::children(&tx, volume_id, dir.id)?.into_iter().filter(|e| e.id > max_before).collect();
+    let looks_like = |old: &db::Entry, new: &db::Entry| {
+        old.kind == new.kind && old.mtime == new.mtime && (old.kind != KIND_FILE || old.size == new.size)
+    };
+    let gone: Vec<db::Entry> = known.into_values().collect();
+    for e in &gone {
+        let matches: Vec<&db::Entry> = added.iter().filter(|n| looks_like(e, n)).collect();
+        let renamed = match matches.as_slice() {
+            [n] if gone.iter().filter(|g| looks_like(g, n)).count() == 1 => Some(*n),
+            _ => None,
+        };
+        if let Some(n) = renamed {
+            tx.execute("DELETE FROM entries WHERE id = ?1", [n.id])?;
+            db::move_subtree(&tx, volume_id, &e.path, &n.path, dir.id)?;
+            delta -= n.size;
+        } else {
+            for id in db::delete_subtree(&tx, volume_id, &e.path)? {
+                cat.remove_thumb(volume_id, id);
+            }
+            delta -= e.size;
         }
-        delta -= e.size;
         out.changed = true;
     }
     if delta != 0 {
@@ -491,10 +575,9 @@ mod tests {
                 catalog: cat.clone(),
                 volume_id: v,
                 root: disk.clone(),
-                sub: Some(String::new()),
-                pictures: false,
-                videos: false,
+                sub: String::new(),
                 cancel: Arc::new(AtomicBool::new(false)),
+                dupes: None,
             },
             &tx,
         )
@@ -541,11 +624,43 @@ mod tests {
         // A folder copied into itself is refused.
         let o = paste(&cat, &[item("B")], &item("B"), false, &mut |_, _| {});
         assert_eq!(o.errors.len(), 1);
+        // A copied folder is indexed at once and keeps the tags of what is inside.
+        let c = db::open(&cat.db_path()).unwrap();
+        let g = db::entry_by_path(&c, v, "B/g.txt").unwrap().unwrap();
+        let tag = db::create_tag(&c, "t", "blue").unwrap();
+        db::set_tag(&c, &[g.id], tag, true).unwrap();
+        // ... and the hashes, so the copies need no reading.
+        db::set_content_hash(&c, g.id, b"hash-of-g", 1).unwrap();
+        let o = paste(&cat, &[item("B")], &item("New"), false, &mut |_, _| {});
+        assert!(o.rescan.is_empty(), "{:?}", o.rescan);
+        let g2 = db::entry_by_path(&c, v, "New/B/g.txt").unwrap().unwrap();
+        assert_eq!(db::tags_of(&c, &[g2.id]).unwrap()[&g2.id], vec![tag]);
+        let hash: Option<Vec<u8>> = c.query_row("SELECT content_hash FROM entries WHERE id = ?1", [g2.id], |r| r.get(0)).unwrap();
+        assert_eq!(hash.as_deref(), Some(&b"hash-of-g"[..]));
 
         let o = trash(&cat, v, &disk, &["B/g (2).txt".into()], true);
         assert!(o.errors.is_empty());
         assert_eq!(size_of(&cat, v, "B"), Some(3));
         assert!(!disk.join("B/g (2).txt").exists());
+    }
+
+    #[test]
+    fn paste_from_outside() {
+        let (t, cat, disk, v) = setup();
+        let outside = t.path().join("outside");
+        fs::create_dir_all(outside.join("Folder")).unwrap();
+        fs::write(outside.join("one.txt"), "1234").unwrap();
+        fs::write(outside.join("Folder/two.txt"), "22").unwrap();
+        let dest = Item { volume_id: v, root: disk.clone(), rel: "B".into() };
+        let o = paste_external(&cat, &[outside.join("one.txt"), outside.join("Folder")], &dest, false, &mut |_, _| {});
+        assert!(o.errors.is_empty(), "{:?}", o.errors);
+        assert_eq!(size_of(&cat, v, "B/one.txt"), Some(4));
+        assert_eq!(o.rescan, vec![(v, "B/Folder".to_string())], "a folder is scanned afterwards");
+        assert!(outside.join("one.txt").exists(), "a copy leaves the original");
+        let o = paste_external(&cat, &[outside.join("one.txt")], &dest, true, &mut |_, _| {});
+        assert!(o.errors.is_empty());
+        assert!(!outside.join("one.txt").exists(), "a move takes it away");
+        assert_eq!(size_of(&cat, v, "B/one (2).txt"), Some(4));
     }
 
     #[test]
@@ -564,5 +679,22 @@ mod tests {
         // Nothing changed: nothing to do.
         let o = sync_folder(&cat, v, &disk, "A").unwrap();
         assert!(!o.changed);
+    }
+
+    #[test]
+    fn sync_follows_outside_renames() {
+        let (_t, cat, disk, v) = setup();
+        let c = db::open(&cat.db_path()).unwrap();
+        let f = db::entry_by_path(&c, v, "A/sub/f.txt").unwrap().unwrap();
+        let tag = db::create_tag(&c, "keep", "blue").unwrap();
+        db::set_tag(&c, &[f.id], tag, true).unwrap();
+        fs::rename(disk.join("A/sub"), disk.join("A/renamed")).unwrap();
+        let o = sync_folder(&cat, v, &disk, "A").unwrap();
+        assert!(o.changed);
+        let moved = db::entry_by_path(&c, v, "A/renamed/f.txt").unwrap().unwrap();
+        assert_eq!(moved.id, f.id, "the folder's contents keep their ids");
+        assert_eq!(db::tags_of(&c, &[f.id]).unwrap()[&f.id], vec![tag]);
+        assert_eq!(size_of(&cat, v, "A"), Some(8));
+        assert_eq!(size_of(&cat, v, ""), Some(8));
     }
 }

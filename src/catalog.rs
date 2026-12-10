@@ -81,6 +81,27 @@ impl CatalogDir {
         }
     }
 
+    /// Gives a volume's thumbnails to another that took over its entries
+    /// (same entry ids, so the same file names).
+    pub fn move_volume_thumbs(&self, from: i64, to: i64) {
+        let src = self.volume_thumbs(from);
+        let dst = self.volume_thumbs(to);
+        if !src.is_dir() {
+            return;
+        }
+        if !dst.exists() && fs::rename(&src, &dst).is_ok() {
+            return;
+        }
+        for bucket in fs::read_dir(&src).into_iter().flatten().flatten() {
+            let target = dst.join(bucket.file_name());
+            let _ = fs::create_dir_all(&target);
+            for f in fs::read_dir(bucket.path()).into_iter().flatten().flatten() {
+                let _ = fs::rename(f.path(), target.join(f.file_name()));
+            }
+        }
+        let _ = fs::remove_dir_all(&src);
+    }
+
     pub fn remove_volume_thumbs(&self, volume_id: i64) {
         let _ = fs::remove_dir_all(self.volume_thumbs(volume_id));
     }

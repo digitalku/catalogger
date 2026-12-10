@@ -44,6 +44,7 @@ modules:
       - install -Dm644 packaging/flatpak/com.digitalku.catalogger.metainfo.xml /app/share/metainfo/com.digitalku.catalogger.metainfo.xml
       - install -Dm644 data/icons/hicolor/scalable/apps/com.digitalku.catalogger.svg /app/share/icons/hicolor/scalable/apps/com.digitalku.catalogger.svg
       - install -Dm644 data/icons/hicolor/symbolic/apps/com.digitalku.catalogger-symbolic.svg /app/share/icons/hicolor/symbolic/apps/com.digitalku.catalogger-symbolic.svg
+      - install -Dm644 -t /app/share/icons/hicolor/scalable/actions data/icons/hicolor/scalable/actions/*.svg
       - for png in data/icons/hicolor/*x*/apps/com.digitalku.catalogger.png; do install -Dm644 "$png" "/app/share/icons/${png#data/icons/}"; done
     sources:
       - type: dir

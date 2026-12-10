@@ -4,13 +4,13 @@
 
 Ubuntu 26.04, GNOME on Wayland, Rust 1.93 (apt), GTK 4.22, libadwaita 1.9.
 System packages: give the owner `sudo apt install …` to run; never run sudo.
-`ffmpeg` is installed on the host (video thumbnails); `rsvg-convert` is not.
+`ffmpeg` is installed on the host (video thumbnails); `rsvg-convert` is not. No `sqlite3` CLI: query catalogs with Python `sqlite3`.
 
 ## Build and test
 
 ```bash
 cargo build
-cargo test            # 9 unit tests: db, exclude, mounts, thumbs, scanner, ops
+cargo test            # 18 unit tests: db, exclude, filetype, mounts, thumbs, thumbjob, scanner, ops, dupes
 cargo clippy          # kept warning-free
 cargo run             # the owner's way of trying the app
 ```
@@ -37,14 +37,20 @@ cargo build && TMPDIR=<scratch> WAIT=40 scripts/headless.sh \
 ```
 
 Steps (full list in `src/ui/test_hook.rs`): `open:` `new:` `add:PATH|NAME|PATS`
-`adddialog:` `disk:N` `go:REL` `search:TEXT` `view` `select:N` `action:NAME`
-`vaction:NAME:N` `close` `wait:S` `idle` `snap:NAME` `run:SHELL` `quit`.
+`adddialog:` `disk:N` `go:REL` `meta:KEY=VALUE` `search:TEXT` `view`
+`drop:PATHS>REL` `tag:NAME` `showtag:NAME` `keep:N` `flat:1|0`
+`filter:KIND|.EXT,.EXT` `cap:N` (flat view's row cap) `scroll:FRACTION`
+`select:N` `action:NAME`
+`vaction:NAME:N` `close` `respond:ID` `wait:S` `idle` (also waits for
+thumbnail jobs) `snap:NAME` `run:SHELL` `quit`. Steps are split
+on `;`, so `run:` cannot contain one; put such commands in a script file.
 `run:mv disk disk-away` simulates detaching a path-identified disk.
 `FLATPAK=1` runs the installed Flatpak instead (snapshots go to
 `~/.var/app/com.digitalku.catalogger/cache/tmp`; delete afterwards).
 
-Limits: no keyboard or pointer input (no drag and drop, no clipboard), no
-portal dialogs (file choosers); `add:` bypasses the folder chooser. Trash on
+Limits: no keyboard or pointer input (no real drag and drop: `drop:` calls
+the drop handling directly; no clipboard), no portal dialogs (file choosers,
+Open With); `add:` bypasses the folder chooser. Trash on
 tmpfs fails ("not supported"), which exercises the Delete Permanently offer.
 ptrace is blocked (`gdb -p` fails); run under `gdb -batch -ex run` instead.
 

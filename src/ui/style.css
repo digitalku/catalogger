@@ -10,6 +10,16 @@
   opacity: 0.55;
 }
 
+.exclude-emblem {
+  background: @window_bg_color;
+  border-radius: 999px;
+  padding: 2px;
+}
+
+.not-indexed {
+  font-style: italic;
+}
+
 .thumb {
   border-radius: 6px;
 }
@@ -43,4 +53,44 @@
 
 gridview {
   padding: 8px;
+}
+
+.grid-cell:drop(active),
+.path-bar button:drop(active),
+.navigation-sidebar row:drop(active) {
+  background: alpha(@accent_bg_color, 0.25);
+  box-shadow: inset 0 0 0 2px @accent_bg_color;
+  border-radius: 8px;
+}
+
+.tag-dot {
+  min-width: 10px;
+  min-height: 10px;
+  border-radius: 999px;
+}
+.tag-blue { background: #3584e4; }
+.tag-green { background: #33d17a; }
+.tag-yellow { background: #f6d32d; }
+.tag-orange { background: #ff7800; }
+.tag-red { background: #e01b24; }
+.tag-purple { background: #9141ac; }
+.tag-brown { background: #986a44; }
+.tag-gray { background: #9a9996; }
+
+.side-header {
+  margin: 14px 18px 4px;
+  font-size: 0.85em;
+}
+
+.chip {
+  padding: 0 8px;
+  min-height: 22px;
+  border-radius: 999px;
+  font-size: 0.9em;
+  background: alpha(@accent_bg_color, 0.18);
+}
+
+menubutton.filter-on > button {
+  color: @accent_color;
+  background: alpha(@accent_bg_color, 0.18);
 }

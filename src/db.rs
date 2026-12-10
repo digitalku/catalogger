@@ -16,7 +16,7 @@ pub fn is_dir_kind(kind: i64) -> bool {
     kind == KIND_DIR || kind == KIND_EXCLUDED
 }
 
-const SCHEMA_VERSION: i64 = 1;
+const SCHEMA_VERSION: i64 = 3;
 
 /// Folders listed but never indexed in a new catalog. The owner can remove them.
 pub const DEFAULT_EXCLUDES: &[&str] = &[
@@ -200,6 +200,42 @@ fn migrate(conn: &Connection) -> Result<()> {
             [now().to_string()],
         )?;
     }
+    if version < 2 {
+        conn.execute_batch(
+            "BEGIN;
+             CREATE TABLE tags (
+               id INTEGER PRIMARY KEY,
+               name TEXT NOT NULL UNIQUE COLLATE NOCASE,
+               color TEXT NOT NULL
+             );
+             CREATE TABLE entry_tags (
+               entry_id INTEGER NOT NULL REFERENCES entries(id) ON DELETE CASCADE,
+               tag_id INTEGER NOT NULL REFERENCES tags(id) ON DELETE CASCADE,
+               PRIMARY KEY (entry_id, tag_id)
+             );
+             CREATE INDEX entry_tags_tag ON entry_tags (tag_id);
+             PRAGMA user_version = 2;
+             COMMIT;",
+        )?;
+    }
+    if version < 3 {
+        conn.execute_batch(
+            "BEGIN;
+             ALTER TABLE entries ADD COLUMN quick_hash BLOB;
+             ALTER TABLE entries ADD COLUMN content_hash BLOB;
+             ALTER TABLE entries ADD COLUMN inode INTEGER;
+             CREATE INDEX entries_size ON entries (size) WHERE kind = 0;
+             CREATE INDEX entries_hash ON entries (content_hash) WHERE content_hash IS NOT NULL;
+             CREATE TABLE dupe_sets (
+               content_hash BLOB PRIMARY KEY,
+               found_at INTEGER NOT NULL,
+               state TEXT NOT NULL DEFAULT 'open',
+               copies INTEGER NOT NULL
+             );
+             PRAGMA user_version = 3;
+             COMMIT;",
+        )?;
+    }
     Ok(())
 }
 
@@ -265,6 +301,97 @@ pub fn find_volume(conn: &Connection, fs_uuid: Option<&str>, root_rel: &str, las
             )
             .optional(),
     }
+}
+
+/// `child` relative to `parent` when it is `parent` or lies below it
+/// (`""` for the same folder). Both are `/`-separated absolute paths.
+fn rel_below(parent: &str, child: &str) -> Option<String> {
+    let p = parent.trim_end_matches('/');
+    let c = child.trim_end_matches('/');
+    if p == c {
+        return Some(String::new());
+    }
+    c.strip_prefix(p)?.strip_prefix('/').map(str::to_string)
+}
+
+/// A volume and a folder path relative to some other volume.
+pub type VolumeAt = (Volume, String);
+
+/// Volumes overlapping a folder about to be added: those inside it, each
+/// with its path in the new one, and one that already contains it, with the
+/// folder's path in that one. The same folder counts as neither (see
+/// `find_volume`).
+pub fn overlapping_volumes(
+    conn: &Connection,
+    fs_uuid: Option<&str>,
+    root_rel: &str,
+    last_path: &str,
+) -> Result<(Vec<VolumeAt>, Option<VolumeAt>)> {
+    let mut below = Vec::new();
+    let mut above = None;
+    for v in volumes(conn)? {
+        let (theirs, ours) = match (fs_uuid, v.fs_uuid.as_deref()) {
+            (Some(a), Some(b)) if a == b => (v.root_rel.clone(), root_rel),
+            (None, None) => (v.last_path.clone(), last_path),
+            _ => continue,
+        };
+        if let Some(p) = rel_below(ours, &theirs).filter(|p| !p.is_empty()) {
+            below.push((v, p));
+        } else if let Some(p) = rel_below(&theirs, ours).filter(|p| !p.is_empty()) {
+            above = Some((v, p));
+        }
+    }
+    Ok((below, above))
+}
+
+/// An exclude pattern of a volume absorbed at `prefix`, as a pattern of the
+/// volume that absorbs it, limited to that folder.
+pub fn absorbed_pattern(prefix: &str, pattern: &str) -> String {
+    let p = pattern.trim().trim_matches('/');
+    if p.contains('/') { format!("{prefix}/{p}") } else { format!("{prefix}/**/{p}") }
+}
+
+/// Folds volume `old` into `new` as the folder `prefix`: its entries move
+/// over with their ids (so thumbnails stay theirs), its own exclude patterns
+/// are limited to that folder, and the volume row goes. `new` must not have
+/// entries at or below `prefix`. The thumbnail files are the caller's to move.
+pub fn absorb_volume(conn: &Connection, new: i64, old: i64, prefix: &str) -> Result<()> {
+    let tx = conn.unchecked_transaction()?;
+    let generation: i64 = tx.query_row("SELECT scan_gen FROM volumes WHERE id = ?1", [new], |r| r.get(0))?;
+    // The folders down to `prefix`, which the old root becomes.
+    let mut parent = upsert_entry(&tx, new, None, "", "", KIND_DIR, 0, None, generation)?;
+    let parts: Vec<&str> = prefix.split('/').collect();
+    let mut path = String::new();
+    for part in &parts[..parts.len() - 1] {
+        path = if path.is_empty() { part.to_string() } else { format!("{path}/{part}") };
+        parent = match entry_by_path(&tx, new, &path)? {
+            Some(e) => e.id,
+            None => upsert_entry(&tx, new, Some(parent), part, &path, KIND_DIR, 0, None, generation)?,
+        };
+    }
+    let old_size: i64 = tx
+        .query_row("SELECT size FROM entries WHERE volume_id = ?1 AND path = ''", [old], |r| r.get(0))
+        .optional()?
+        .unwrap_or(0);
+    tx.execute(
+        "UPDATE entries SET volume_id = ?1,
+           path = CASE WHEN path = '' THEN ?2 ELSE ?2 || '/' || path END
+         WHERE volume_id = ?3",
+        params![new, prefix, old],
+    )?;
+    tx.execute(
+        "UPDATE entries SET parent_id = ?3, name = ?4 WHERE volume_id = ?1 AND path = ?2",
+        params![new, prefix, parent, parts[parts.len() - 1]],
+    )?;
+    adjust_ancestors(&tx, new, prefix, old_size)?;
+    for (id, p) in excludes(&tx, Some(old))? {
+        let np = absorbed_pattern(prefix, &p);
+        tx.execute("DELETE FROM excludes WHERE id = ?1", [id])?;
+        add_exclude(&tx, Some(new), &np)?;
+    }
+    tx.execute("DELETE FROM volumes WHERE id = ?1", [old])?;
+    refresh_volume_stats(&tx, new)?;
+    tx.commit()
 }
 
 pub fn rename_volume(conn: &Connection, id: i64, name: &str) -> Result<()> {
@@ -392,6 +519,12 @@ pub fn upsert_entry(
            has_thumb = CASE WHEN entries.kind = excluded.kind AND entries.size = excluded.size
                              AND entries.mtime IS excluded.mtime
                             THEN entries.has_thumb ELSE 0 END,
+           quick_hash = CASE WHEN entries.kind = excluded.kind AND entries.size = excluded.size
+                             AND entries.mtime IS excluded.mtime
+                            THEN entries.quick_hash ELSE NULL END,
+           content_hash = CASE WHEN entries.kind = excluded.kind AND entries.size = excluded.size
+                             AND entries.mtime IS excluded.mtime
+                            THEN entries.content_hash ELSE NULL END,
            kind = excluded.kind,
            size = excluded.size,
            mtime = excluded.mtime,
@@ -456,22 +589,332 @@ pub fn delete_stale(conn: &Connection, volume_id: i64, path: &str, generation: i
 }
 
 /// Moves `old` (and everything below it) to `new` within one volume.
+/// Runs `f` in a transaction of its own, or in the caller's if one is open.
+fn in_tx<T>(conn: &Connection, f: impl FnOnce(&Connection) -> Result<T>) -> Result<T> {
+    if !conn.is_autocommit() {
+        return f(conn);
+    }
+    let tx = conn.unchecked_transaction()?;
+    let r = f(&tx)?;
+    tx.commit()?;
+    Ok(r)
+}
+
 pub fn move_subtree(conn: &Connection, volume_id: i64, old: &str, new: &str, new_parent: i64) -> Result<()> {
     let name = new.rsplit('/').next().unwrap_or(new);
-    let tx = conn.unchecked_transaction()?;
-    tx.execute(
+    in_tx(conn, |tx| {
+        tx.execute(
+            &format!(
+                "UPDATE entries SET path = ?3 || substr(path, length(?2) + 1)
+                 WHERE volume_id = ?1 AND path <> ?2 AND {}",
+                subtree_cond(2)
+            ),
+            params![volume_id, old, new],
+        )?;
+        tx.execute(
+            "UPDATE entries SET path = ?3, name = ?4, parent_id = ?5 WHERE volume_id = ?1 AND path = ?2",
+            params![volume_id, old, new, name, new_parent],
+        )?;
+        Ok(())
+    })
+}
+
+/// The highest entry id so far: entries added afterwards have higher ones.
+pub fn max_entry_id(conn: &Connection) -> Result<i64> {
+    conn.query_row("SELECT COALESCE(MAX(id), 0) FROM entries", [], |r| r.get(0))
+}
+
+/// Before the entries of `path` not seen in this scan (`generation`) are
+/// forgotten: the tags of each that has exactly one look-alike (kind, size,
+/// mtime) among the entries added since `max_before` move to it, so a file
+/// renamed or moved outside Catalogger keeps its tags. Ambiguous matches
+/// carry nothing.
+pub fn carry_tags(conn: &Connection, volume_id: i64, path: &str, generation: i64, max_before: i64) -> Result<usize> {
+    let mut st = conn.prepare(&format!(
+        "SELECT s.id, n.id FROM entries s
+         JOIN entries n ON n.volume_id = s.volume_id AND n.id > ?4 AND n.kind = s.kind
+                       AND n.size = s.size AND n.mtime IS s.mtime
+         WHERE s.volume_id = ?1 AND s.generation < ?3 AND {}
+           AND EXISTS (SELECT 1 FROM entry_tags WHERE entry_id = s.id)",
+        subtree_cond(2).replace("path", "s.path")
+    ))?;
+    let pairs: Vec<(i64, i64)> = st.query_map(params![volume_id, path, generation, max_before], |r| Ok((r.get(0)?, r.get(1)?)))?.collect::<Result<_>>()?;
+    let count = |f: &dyn Fn(&(i64, i64)) -> i64, v: i64| pairs.iter().filter(|p| f(p) == v).count();
+    let mut moved = 0;
+    for &(s, n) in &pairs {
+        if count(&|p| p.0, s) == 1 && count(&|p| p.1, n) == 1 {
+            conn.execute("UPDATE OR IGNORE entry_tags SET entry_id = ?2 WHERE entry_id = ?1", params![s, n])?;
+            moved += 1;
+        }
+    }
+    Ok(moved)
+}
+
+/// Gives the entries copied from `from` (volume, path) to `to` the tags of
+/// their originals, matched by their path below the copied item.
+pub fn copy_tags(conn: &Connection, from: (i64, &str), to: (i64, &str)) -> Result<()> {
+    conn.execute(
         &format!(
-            "UPDATE entries SET path = ?3 || substr(path, length(?2) + 1)
-             WHERE volume_id = ?1 AND path <> ?2 AND {}",
-            subtree_cond(2)
+            "INSERT OR IGNORE INTO entry_tags (entry_id, tag_id)
+             SELECT d.id, t.tag_id FROM entry_tags t
+             JOIN entries s ON s.id = t.entry_id
+             JOIN entries d ON d.volume_id = ?3 AND d.path = ?4 || substr(s.path, length(?2) + 1)
+             WHERE s.volume_id = ?1 AND {}",
+            subtree_cond(2).replace("path", "s.path")
         ),
-        params![volume_id, old, new],
+        params![from.0, from.1, to.0, to.1],
     )?;
-    tx.execute(
-        "UPDATE entries SET path = ?3, name = ?4, parent_id = ?5 WHERE volume_id = ?1 AND path = ?2",
-        params![volume_id, old, new, name, new_parent],
+    Ok(())
+}
+
+// ---- duplicates -------------------------------------------------------------
+
+/// Names never reported as duplicates.
+const DUPE_SKIP_NAMES: &str = "'Thumbs.db', '.DS_Store', 'desktop.ini'";
+
+/// A file that may have identical copies and is not hashed yet.
+#[derive(Clone, Debug)]
+pub struct HashTodo {
+    pub id: i64,
+    pub volume_id: i64,
+    pub path: String,
+    pub size: i64,
+    pub quick: Option<Vec<u8>>,
+}
+
+/// The files a scan of `path` on `volume_id` should hash: every file without a
+/// full hash, on any disk, whose size (at least `min_size`) is shared with
+/// another file and is the size of a file below `path`. Biggest first.
+pub fn hash_todo(conn: &Connection, volume_id: i64, path: &str, min_size: i64) -> Result<Vec<HashTodo>> {
+    let mut st = conn.prepare(&format!(
+        "WITH here AS (SELECT DISTINCT size FROM entries
+                       WHERE volume_id = ?1 AND kind = 0 AND size >= ?3 AND size > 0
+                         AND name NOT IN ({DUPE_SKIP_NAMES}) AND {})
+         SELECT e.id, e.volume_id, e.path, e.size, e.quick_hash FROM entries e
+         WHERE e.kind = 0 AND e.content_hash IS NULL AND e.size IN (SELECT size FROM here)
+           AND e.name NOT IN ({DUPE_SKIP_NAMES})
+           AND EXISTS (SELECT 1 FROM entries o WHERE o.kind = 0 AND o.size = e.size AND o.id <> e.id)
+         ORDER BY e.size DESC",
+        subtree_cond(2)
+    ))?;
+    let rows = st.query_map(params![volume_id, path, min_size], |r| {
+        Ok(HashTodo { id: r.get(0)?, volume_id: r.get(1)?, path: r.get(2)?, size: r.get(3)?, quick: r.get(4)? })
+    })?;
+    rows.collect()
+}
+
+/// Gives the files of a copy made by Catalogger the hashes of their
+/// originals, so they need no reading. Only where the size matches.
+pub fn copy_hashes(conn: &Connection, from: (i64, &str), to: (i64, &str)) -> Result<()> {
+    conn.execute(
+        &format!(
+            "UPDATE entries AS d SET quick_hash = s.quick_hash, content_hash = s.content_hash, inode = NULL
+             FROM entries AS s
+             WHERE s.volume_id = ?1 AND {} AND s.kind = 0 AND s.content_hash IS NOT NULL
+               AND d.volume_id = ?3 AND d.path = ?4 || substr(s.path, length(?2) + 1)
+               AND d.kind = 0 AND d.size = s.size AND d.content_hash IS NULL",
+            subtree_cond(2).replace("path", "s.path")
+        ),
+        params![from.0, from.1, to.0, to.1],
     )?;
-    tx.commit()
+    Ok(())
+}
+
+pub fn set_quick_hash(conn: &Connection, id: i64, hash: &[u8]) -> Result<()> {
+    conn.prepare_cached("UPDATE entries SET quick_hash = ?2 WHERE id = ?1")?.execute(params![id, hash])?;
+    Ok(())
+}
+
+pub fn set_content_hash(conn: &Connection, id: i64, hash: &[u8], inode: i64) -> Result<()> {
+    conn.prepare_cached("UPDATE entries SET content_hash = ?2, inode = ?3 WHERE id = ?1")?.execute(params![id, hash, inode])?;
+    Ok(())
+}
+
+/// Whether another file has the same size and quick hash, so a full hash is
+/// worth reading for.
+pub fn quick_hash_shared(conn: &Connection, id: i64, size: i64, quick: &[u8]) -> Result<bool> {
+    conn.prepare_cached("SELECT EXISTS (SELECT 1 FROM entries WHERE kind = 0 AND size = ?2 AND quick_hash = ?3 AND id <> ?1)")?
+        .query_row(params![id, size, quick], |r| r.get(0))
+}
+
+/// Brings `dupe_sets` in line with the hashes: new sets open, an ignored set
+/// reopens when it gains a copy, sets down to one copy go. Hard links (same
+/// disk and inode) count once. Returns how many sets were opened.
+pub fn update_dupe_sets(conn: &Connection) -> Result<usize> {
+    in_tx(conn, |tx| {
+        let mut st = tx.prepare(
+            "SELECT content_hash, COUNT(DISTINCT volume_id || ':' || COALESCE(inode, -id)) AS n FROM entries
+             WHERE kind = 0 AND content_hash IS NOT NULL
+             GROUP BY content_hash HAVING n > 1",
+        )?;
+        let found: Vec<(Vec<u8>, i64)> = st.query_map([], |r| Ok((r.get(0)?, r.get(1)?)))?.collect::<Result<_>>()?;
+        let mut opened = 0;
+        for (hash, n) in &found {
+            let old: Option<(String, i64)> = tx
+                .query_row("SELECT state, copies FROM dupe_sets WHERE content_hash = ?1", [hash], |r| Ok((r.get(0)?, r.get(1)?)))
+                .optional()?;
+            match old {
+                None => {
+                    tx.execute("INSERT INTO dupe_sets (content_hash, found_at, state, copies) VALUES (?1, ?2, 'open', ?3)", params![hash, now(), n])?;
+                    opened += 1;
+                }
+                Some((state, copies)) if state == "ignored" && *n > copies => {
+                    tx.execute("UPDATE dupe_sets SET state = 'open', copies = ?2, found_at = ?3 WHERE content_hash = ?1", params![hash, n, now()])?;
+                    opened += 1;
+                }
+                Some(_) => {
+                    tx.execute("UPDATE dupe_sets SET copies = ?2 WHERE content_hash = ?1", params![hash, n])?;
+                }
+            }
+        }
+        let keep: std::collections::HashSet<Vec<u8>> = found.into_iter().map(|(h, _)| h).collect();
+        let all: Vec<Vec<u8>> = tx.prepare("SELECT content_hash FROM dupe_sets")?.query_map([], |r| r.get(0))?.collect::<Result<_>>()?;
+        for h in all.iter().filter(|h| !keep.contains(*h)) {
+            tx.execute("DELETE FROM dupe_sets WHERE content_hash = ?1", [h])?;
+        }
+        Ok(opened)
+    })
+}
+
+#[derive(Clone, Debug)]
+pub struct DupeSet {
+    pub hash: Vec<u8>,
+    pub copies: Vec<Entry>,
+}
+
+/// The open sets (or the one of `hash`), biggest waste first, each with its
+/// copies, oldest first.
+pub fn dupe_sets(conn: &Connection, hash: Option<&[u8]>) -> Result<Vec<DupeSet>> {
+    let hashes: Vec<Vec<u8>> = match hash {
+        Some(h) => vec![h.to_vec()],
+        None => conn
+            .prepare(
+                "SELECT d.content_hash FROM dupe_sets d WHERE d.state = 'open'
+                 ORDER BY (SELECT MAX(size) FROM entries WHERE content_hash = d.content_hash) * (d.copies - 1) DESC",
+            )?
+            .query_map([], |r| r.get(0))?
+            .collect::<Result<_>>()?,
+    };
+    let mut st = conn.prepare(&format!("SELECT {ENTRY_COLS} FROM entries e WHERE e.kind = 0 AND e.content_hash = ?1 ORDER BY e.mtime, e.id"))?;
+    let mut out = Vec::new();
+    for h in hashes {
+        let copies: Vec<Entry> = st.query_map([&h], entry_from_row)?.collect::<Result<_>>()?;
+        if copies.len() > 1 {
+            out.push(DupeSet { hash: h, copies });
+        }
+    }
+    Ok(out)
+}
+
+pub fn open_dupe_count(conn: &Connection) -> i64 {
+    conn.query_row("SELECT COUNT(*) FROM dupe_sets WHERE state = 'open'", [], |r| r.get(0)).unwrap_or(0)
+}
+
+pub fn ignore_dupe_set(conn: &Connection, hash: &[u8]) -> Result<()> {
+    conn.execute("UPDATE dupe_sets SET state = 'ignored' WHERE content_hash = ?1", [hash])?;
+    Ok(())
+}
+
+/// The content hash of an entry that has identical copies, if it has.
+pub fn dupe_hash_of(conn: &Connection, id: i64) -> Option<Vec<u8>> {
+    conn.query_row(
+        "SELECT e.content_hash FROM entries e JOIN dupe_sets d ON d.content_hash = e.content_hash WHERE e.id = ?1",
+        [id],
+        |r| r.get(0),
+    )
+    .optional()
+    .ok()
+    .flatten()
+}
+
+/// Which of `ids` have identical copies somewhere in the catalog.
+pub fn with_copies(conn: &Connection, ids: &[i64]) -> Result<std::collections::HashSet<i64>> {
+    let mut st = conn.prepare_cached(
+        "SELECT 1 FROM entries e JOIN dupe_sets d ON d.content_hash = e.content_hash WHERE e.id = ?1",
+    )?;
+    let mut out = std::collections::HashSet::new();
+    for id in ids {
+        if st.exists([id])? {
+            out.insert(*id);
+        }
+    }
+    Ok(out)
+}
+
+// ---- tags -------------------------------------------------------------------
+
+/// The colours a tag can have, as CSS class suffixes.
+pub const TAG_COLORS: &[&str] = &["blue", "green", "yellow", "orange", "red", "purple", "brown", "gray"];
+
+#[derive(Clone, Debug)]
+pub struct Tag {
+    pub id: i64,
+    pub name: String,
+    pub color: String,
+    /// How many entries carry it.
+    pub count: i64,
+}
+
+pub fn tags(conn: &Connection) -> Result<Vec<Tag>> {
+    let mut st = conn.prepare(
+        "SELECT t.id, t.name, t.color, (SELECT COUNT(*) FROM entry_tags et WHERE et.tag_id = t.id)
+         FROM tags t ORDER BY t.name COLLATE NOCASE",
+    )?;
+    let rows = st.query_map([], |r| Ok(Tag { id: r.get(0)?, name: r.get(1)?, color: r.get(2)?, count: r.get(3)? }))?;
+    rows.collect()
+}
+
+/// Makes a tag, or finds the one of that name (case ignored).
+pub fn create_tag(conn: &Connection, name: &str, color: &str) -> Result<i64> {
+    conn.execute("INSERT OR IGNORE INTO tags (name, color) VALUES (?1, ?2)", params![name, color])?;
+    conn.query_row("SELECT id FROM tags WHERE name = ?1", [name], |r| r.get(0))
+}
+
+pub fn rename_tag(conn: &Connection, id: i64, name: &str) -> Result<()> {
+    conn.execute("UPDATE tags SET name = ?2 WHERE id = ?1", params![id, name])?;
+    Ok(())
+}
+
+pub fn set_tag_color(conn: &Connection, id: i64, color: &str) -> Result<()> {
+    conn.execute("UPDATE tags SET color = ?2 WHERE id = ?1", params![id, color])?;
+    Ok(())
+}
+
+pub fn delete_tag(conn: &Connection, id: i64) -> Result<()> {
+    conn.execute("DELETE FROM tags WHERE id = ?1", [id])?;
+    Ok(())
+}
+
+/// Puts a tag on entries, or takes it off.
+pub fn set_tag(conn: &Connection, entry_ids: &[i64], tag_id: i64, on: bool) -> Result<()> {
+    in_tx(conn, |tx| {
+        let sql = if on {
+            "INSERT OR IGNORE INTO entry_tags (entry_id, tag_id) VALUES (?1, ?2)"
+        } else {
+            "DELETE FROM entry_tags WHERE entry_id = ?1 AND tag_id = ?2"
+        };
+        let mut st = tx.prepare_cached(sql)?;
+        for id in entry_ids {
+            st.execute(params![id, tag_id])?;
+        }
+        Ok(())
+    })
+}
+
+/// The tag ids of each of `entry_ids` that has any.
+pub fn tags_of(conn: &Connection, entry_ids: &[i64]) -> Result<std::collections::HashMap<i64, Vec<i64>>> {
+    let mut out: std::collections::HashMap<i64, Vec<i64>> = std::collections::HashMap::new();
+    let mut st = conn.prepare_cached(
+        "SELECT et.entry_id, et.tag_id FROM entry_tags et JOIN tags t ON t.id = et.tag_id
+         WHERE et.entry_id = ?1 ORDER BY t.name COLLATE NOCASE",
+    )?;
+    for id in entry_ids {
+        for r in st.query_map([id], |r| Ok((r.get::<_, i64>(0)?, r.get::<_, i64>(1)?)))? {
+            let (e, t) = r?;
+            out.entry(e).or_default().push(t);
+        }
+    }
+    Ok(out)
 }
 
 /// Adds `delta` bytes to every folder above `path` (not `path` itself).
@@ -524,11 +967,77 @@ fn like_escape(s: &str) -> String {
 /// Searches names. Every word must match. Words of three or more characters
 /// use the trigram index; shorter ones, and words with `*` or `?` (matched
 /// against the whole name, as in `*.mkv`), fall back to `LIKE`.
-pub fn search(conn: &Connection, query: &str, volume_id: Option<i64>, limit: usize) -> Result<Vec<Entry>> {
+/// Splits a query into words; double quotes keep spaces in one
+/// (`tag:"summer 2024"`).
+fn query_words(query: &str) -> Vec<String> {
+    let mut words = Vec::new();
+    let mut cur = String::new();
+    let mut quoted = false;
+    for c in query.chars() {
+        match c {
+            '"' => quoted = !quoted,
+            c if c.is_whitespace() && !quoted => {
+                if !cur.is_empty() {
+                    words.push(std::mem::take(&mut cur));
+                }
+            }
+            c => cur.push(c),
+        }
+    }
+    if !cur.is_empty() {
+        words.push(cur);
+    }
+    words
+}
+
+/// Searches names; `tag:NAME` terms keep only entries with that tag.
+/// What flat view lists below a folder.
+pub struct Flat {
+    /// Files and links below the folder, by path, at most `limit`.
+    pub entries: Vec<Entry>,
+    /// How many match in all, and their size (more than `entries` when capped).
+    pub total: i64,
+    pub bytes: i64,
+    /// Excluded folders below, whose contents are not in the catalog.
+    pub excluded: i64,
+}
+
+/// Everything below `path` as a range of the `(volume_id, path)` index:
+/// after `path/`, before `path0` (`'0'` is the character after `/`).
+fn below_range(path: &str) -> (String, String) {
+    if path.is_empty() { (String::new(), "\u{10FFFF}".into()) } else { (format!("{path}/"), format!("{path}0")) }
+}
+
+/// Every file and link below `path` (flat view), passing `filter` (an SQL
+/// condition on `e.name`, see `filetype`).
+pub fn subtree_files(conn: &Connection, volume_id: i64, path: &str, filter: Option<&str>, limit: usize) -> Result<Flat> {
+    let (lo, hi) = below_range(path);
+    let range = "e.volume_id = ?1 AND e.path > ?2 AND e.path < ?3";
+    let cond = format!("{range} AND e.kind IN (0, 3) AND {}", filter.unwrap_or("1"));
+    let mut st = conn.prepare(&format!("SELECT {ENTRY_COLS} FROM entries e WHERE {cond} ORDER BY e.path LIMIT ?4"))?;
+    let entries: Vec<Entry> = st.query_map(params![volume_id, lo, hi, limit as i64], entry_from_row)?.collect::<Result<_>>()?;
+    let (total, bytes) = if entries.len() < limit {
+        (entries.len() as i64, entries.iter().map(|e| e.size).sum())
+    } else {
+        conn.query_row(&format!("SELECT COUNT(*), COALESCE(SUM(e.size), 0) FROM entries e WHERE {cond}"), params![volume_id, lo, hi], |r| {
+            Ok((r.get(0)?, r.get(1)?))
+        })?
+    };
+    let excluded = conn.query_row(&format!("SELECT COUNT(*) FROM entries e WHERE {range} AND e.kind = 2"), params![volume_id, lo, hi], |r| r.get(0))?;
+    Ok(Flat { entries, total, bytes, excluded })
+}
+
+/// Search by name; `filter` (an SQL condition on `e.name`) keeps only files
+/// of those types.
+pub fn search(conn: &Connection, query: &str, volume_id: Option<i64>, filter: Option<&str>, limit: usize) -> Result<Vec<Entry>> {
     let mut fts = Vec::new();
     let mut likes = Vec::new();
-    for word in query.split_whitespace() {
-        if word.contains(['*', '?']) {
+    let mut tags = Vec::new();
+    for word in query_words(query) {
+        let word = word.as_str();
+        if let Some(t) = word.strip_prefix("tag:").filter(|t| !t.is_empty()) {
+            tags.push(t.to_string());
+        } else if word.contains(['*', '?']) {
             likes.push(like_escape(word));
         } else if word.chars().count() < 3 {
             likes.push(format!("%{}%", like_escape(word)));
@@ -536,7 +1045,7 @@ pub fn search(conn: &Connection, query: &str, volume_id: Option<i64>, limit: usi
             fts.push(format!("\"{}\"", word.replace('"', "\"\"")));
         }
     }
-    if fts.is_empty() && likes.is_empty() {
+    if fts.is_empty() && likes.is_empty() && tags.is_empty() {
         return Ok(Vec::new());
     }
     let mut sql = format!("SELECT {ENTRY_COLS} FROM entries e");
@@ -551,7 +1060,14 @@ pub fn search(conn: &Connection, query: &str, volume_id: Option<i64>, limit: usi
         sql.push_str(" AND e.name LIKE ? ESCAPE '\\'");
         args.push(l.into());
     }
+    for t in tags {
+        sql.push_str(" AND e.id IN (SELECT et.entry_id FROM entry_tags et JOIN tags t ON t.id = et.tag_id WHERE t.name = ?)");
+        args.push(t.into());
+    }
     sql.push_str(" AND e.path <> ''");
+    if let Some(f) = filter {
+        sql.push_str(&format!(" AND e.kind IN (0, 3) AND {f}"));
+    }
     if let Some(v) = volume_id {
         sql.push_str(" AND e.volume_id = ?");
         args.push(v.into());
@@ -601,14 +1117,14 @@ mod tests {
         upsert_entry(&c, v, Some(photos), "Holiday.JPG", "Photos 100%/Holiday.JPG", KIND_FILE, 11, Some(5), 2).unwrap();
         assert_eq!(entry(&c, a).unwrap().unwrap().has_thumb, 0);
 
-        assert_eq!(search(&c, "holi", None, 10).unwrap().len(), 1);
-        assert_eq!(search(&c, "*.mkv", None, 10).unwrap().len(), 1);
-        assert_eq!(search(&c, "mo", Some(v), 10).unwrap().len(), 1);
-        assert_eq!(search(&c, "day jpg", None, 10).unwrap().len(), 1);
+        assert_eq!(search(&c, "holi", None, None, 10).unwrap().len(), 1);
+        assert_eq!(search(&c, "*.mkv", None, None, 10).unwrap().len(), 1);
+        assert_eq!(search(&c, "mo", Some(v), None, 10).unwrap().len(), 1);
+        assert_eq!(search(&c, "day jpg", None, None, 10).unwrap().len(), 1);
 
         move_subtree(&c, v, "Photos 100%", "Pics", root).unwrap();
         assert_eq!(entry(&c, a).unwrap().unwrap().path, "Pics/Holiday.JPG");
-        assert_eq!(search(&c, "pics", None, 10).unwrap().len(), 1);
+        assert_eq!(search(&c, "pics", None, None, 10).unwrap().len(), 1);
 
         adjust_ancestors(&c, v, "Pics/Holiday.JPG", 7).unwrap();
         assert_eq!(entry(&c, photos).unwrap().unwrap().size, 7);
@@ -619,8 +1135,82 @@ mod tests {
         assert!(gone.is_empty());
         assert!(entry(&c, a).unwrap().is_some());
         assert!(entry(&c, root).unwrap().is_none());
-        assert_eq!(search(&c, "movie", None, 10).unwrap().len(), 0);
+        assert_eq!(search(&c, "movie", None, None, 10).unwrap().len(), 0);
         delete_subtree(&c, v, "Pics/Holiday.JPG").unwrap();
         assert!(entry(&c, a).unwrap().is_none());
+    }
+
+    #[test]
+    fn flat_listing_and_filter() {
+        let (_d, c, v) = setup();
+        let root = upsert_entry(&c, v, None, "", "", KIND_DIR, 0, None, 1).unwrap();
+        let p = upsert_entry(&c, v, Some(root), "P", "P", KIND_DIR, 0, None, 1).unwrap();
+        let deep = upsert_entry(&c, v, Some(p), "2024", "P/2024", KIND_DIR, 0, None, 1).unwrap();
+        upsert_entry(&c, v, Some(p), "a.JPG", "P/a.JPG", KIND_FILE, 1, None, 1).unwrap();
+        upsert_entry(&c, v, Some(deep), "b.jpg", "P/2024/b.jpg", KIND_FILE, 2, None, 1).unwrap();
+        upsert_entry(&c, v, Some(deep), "c.pdf", "P/2024/c.pdf", KIND_FILE, 4, None, 1).unwrap();
+        upsert_entry(&c, v, Some(deep), "Lib.roost", "P/2024/Lib.roost", KIND_EXCLUDED, 0, None, 1).unwrap();
+        // A sibling whose name starts like the folder is not below it.
+        let p2 = upsert_entry(&c, v, Some(root), "P2", "P2", KIND_DIR, 0, None, 1).unwrap();
+        upsert_entry(&c, v, Some(p2), "d.jpg", "P2/d.jpg", KIND_FILE, 8, None, 1).unwrap();
+        upsert_entry(&c, v, Some(root), "P.txt", "P.txt", KIND_FILE, 16, None, 1).unwrap();
+
+        let paths = |f: &Flat| f.entries.iter().map(|e| e.path.clone()).collect::<Vec<_>>();
+        let f = subtree_files(&c, v, "P", None, 100).unwrap();
+        assert_eq!(paths(&f), vec!["P/2024/b.jpg", "P/2024/c.pdf", "P/a.JPG"]);
+        assert_eq!((f.total, f.bytes, f.excluded), (3, 7, 1));
+        let jpg = crate::filetype::TypeFilter::extensions("jpg").sql("e.name");
+        let f = subtree_files(&c, v, "P", jpg.as_deref(), 100).unwrap();
+        assert_eq!(paths(&f), vec!["P/2024/b.jpg", "P/a.JPG"]);
+        // The whole disk, capped: the total still counts everything.
+        let f = subtree_files(&c, v, "", None, 2).unwrap();
+        assert_eq!((f.entries.len(), f.total, f.bytes), (2, 5, 31));
+        // Search with a filter leaves out other files and folders.
+        assert_eq!(search(&c, "P", None, None, 10).unwrap().len(), 7);
+        let docs = crate::filetype::TypeFilter::from_id("documents").sql("e.name");
+        let r = search(&c, "P", None, docs.as_deref(), 10).unwrap();
+        assert_eq!(r.iter().map(|e| e.name.as_str()).collect::<Vec<_>>(), vec!["c.pdf", "P.txt"]);
+    }
+
+    #[test]
+    fn tags_search_carry_copy() {
+        let (_d, c, v) = setup();
+        let root = upsert_entry(&c, v, None, "", "", KIND_DIR, 0, None, 1).unwrap();
+        let trip = upsert_entry(&c, v, Some(root), "Trip", "Trip", KIND_DIR, 0, None, 1).unwrap();
+        let a = upsert_entry(&c, v, Some(trip), "a.jpg", "Trip/a.jpg", KIND_FILE, 10, Some(5), 1).unwrap();
+        let b = upsert_entry(&c, v, Some(root), "b.jpg", "b.jpg", KIND_FILE, 20, Some(6), 1).unwrap();
+        let summer = create_tag(&c, "Summer 2024", "yellow").unwrap();
+        assert_eq!(create_tag(&c, "summer 2024", "red").unwrap(), summer, "names are case-insensitive");
+        let fav = create_tag(&c, "fav", "red").unwrap();
+        set_tag(&c, &[a, b], summer, true).unwrap();
+        set_tag(&c, &[a], fav, true).unwrap();
+        assert_eq!(search(&c, "tag:\"summer 2024\"", None, None, 10).unwrap().len(), 2);
+        assert_eq!(search(&c, "tag:fav tag:\"Summer 2024\"", None, None, 10).unwrap().len(), 1);
+        assert_eq!(search(&c, "tag:fav b.jpg", None, None, 10).unwrap().len(), 0);
+        assert_eq!(search(&c, "tag:nope", None, None, 10).unwrap().len(), 0);
+        assert_eq!(tags_of(&c, &[a, b]).unwrap()[&a], vec![fav, summer]);
+        assert_eq!(tags(&c).unwrap().iter().map(|t| t.count).collect::<Vec<_>>(), vec![1, 2]);
+
+        // Copied: the copy of Trip gets the tags of what is inside.
+        let trip2 = upsert_entry(&c, v, Some(root), "Trip 2", "Trip 2", KIND_DIR, 0, None, 1).unwrap();
+        let a2 = upsert_entry(&c, v, Some(trip2), "a.jpg", "Trip 2/a.jpg", KIND_FILE, 10, Some(5), 1).unwrap();
+        copy_tags(&c, (v, "Trip"), (v, "Trip 2")).unwrap();
+        assert_eq!(tags_of(&c, &[a2]).unwrap()[&a2], vec![fav, summer]);
+
+        // Renamed outside: b.jpg gone (old generation), c.jpg new with the same size and time.
+        let before = max_entry_id(&c).unwrap();
+        for (id, p) in [(root, ""), (trip, "Trip"), (a, "Trip/a.jpg"), (trip2, "Trip 2"), (a2, "Trip 2/a.jpg")] {
+            c.execute("UPDATE entries SET generation = 2 WHERE id = ?1", [id]).unwrap();
+            let _ = p;
+        }
+        let new_c = upsert_entry(&c, v, Some(root), "c.jpg", "c.jpg", KIND_FILE, 20, Some(6), 2).unwrap();
+        assert_eq!(carry_tags(&c, v, "", 2, before).unwrap(), 1);
+        delete_stale(&c, v, "", 2).unwrap();
+        assert_eq!(tags_of(&c, &[new_c]).unwrap()[&new_c], vec![summer]);
+        // Deleting an entry takes its tags along.
+        delete_subtree(&c, v, "Trip").unwrap();
+        assert_eq!(tags(&c).unwrap().iter().map(|t| t.count).collect::<Vec<_>>(), vec![1, 2]);
+        delete_tag(&c, summer).unwrap();
+        assert!(tags_of(&c, &[new_c]).unwrap().is_empty());
     }
 }

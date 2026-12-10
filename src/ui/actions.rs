@@ -19,7 +19,7 @@ impl App {
         self.window.add_action(&a);
     }
 
-    fn volume_action(self: &Rc<Self>, name: &str, f: impl Fn(&Rc<App>, i64) + 'static) {
+    fn int_action(self: &Rc<Self>, name: &str, f: impl Fn(&Rc<App>, i64) + 'static) {
         let a = gio::SimpleAction::new(name, Some(glib::VariantTy::INT64));
         let weak = Rc::downgrade(self);
         a.connect_activate(move |_, p| {
@@ -42,6 +42,13 @@ impl App {
         self.action("open-catalog", |app| app.choose_catalog());
         self.action("close-catalog", |app| app.close_catalog());
         self.action("preferences", |app| app.show_preferences());
+        self.action("exclude-settings", |app| {
+            let target = app.state.borrow().exclude_settings;
+            match target {
+                Some(Some(v)) => app.show_volume_properties(v),
+                _ => app.show_preferences(),
+            }
+        });
         self.action("add-disk", |app| app.choose_disk());
         self.action("scan-all", |app| {
             let ids: Vec<i64> = app.state.borrow().volumes.iter().filter(|v| v.root.is_some()).map(|v| v.vol.id).collect();
@@ -49,31 +56,36 @@ impl App {
                 app.toast("No disk of this catalog is attached");
             }
             for id in ids {
-                app.queue_scan(id, Some(String::new()));
+                app.queue_scan(id, String::new());
             }
         });
-        self.volume_action("volume-scan", |app, id| app.queue_scan(id, Some(String::new())));
-        self.volume_action("volume-properties", |app, id| app.show_volume_properties(id));
-        self.volume_action("volume-remove", |app, id| app.confirm_remove_volume(id));
+        self.int_action("volume-scan", |app, id| app.queue_scan(id, String::new()));
+        self.int_action("volume-thumbs", |app, id| app.make_all_thumbs(id));
+        self.int_action("unavailable", |_, _| {});
+        self.int_action("volume-properties", |app, id| app.show_volume_properties(id));
+        self.int_action("volume-remove", |app, id| app.confirm_remove_volume(id));
         self.action("scan-current", |app| {
             if let Some(v) = app.current_volume() {
-                app.queue_scan(v.vol.id, Some(String::new()));
+                app.queue_scan(v.vol.id, String::new());
             }
         });
         self.action("scan-folder", |app| {
             let loc = app.state.borrow().location.clone();
             if let Location::Folder { volume_id, rel } = loc {
-                app.queue_scan(volume_id, Some(rel));
+                app.queue_scan(volume_id, rel);
             }
         });
         self.action("scan-selected", |app| {
             for r in app.selected_rows() {
                 if r.kind == crate::db::KIND_DIR && r.id.is_some() {
-                    app.queue_scan(r.volume_id, Some(r.rel.clone()));
+                    app.queue_scan(r.volume_id, r.rel.clone());
                 }
             }
         });
         self.action("go-up", |app| app.go_up());
+        self.action("go-back", |app| app.go_history(-1));
+        self.action("go-forward", |app| app.go_history(1));
+        self.int_action("go-history", |app, i| app.go_history_to(i.max(0) as usize));
         self.action("toggle-view", |app| app.toggle_view());
         self.action("search", |app| {
             let on = !app.br.search_bar.is_search_mode();
@@ -93,10 +105,53 @@ impl App {
                 }
             }
         });
+        self.action("tags", |app| app.show_tags_dialog());
+        self.action("review-dupes", |app| app.show_review(None));
+        self.action("show-copies", |app| {
+            let hash = app.selected_rows().first().and_then(|r| r.id).and_then(|id| {
+                app.state.borrow().catalog.as_ref().and_then(|c| crate::db::dupe_hash_of(&c.conn, id))
+            });
+            if let Some(h) = hash {
+                app.show_review(Some(h));
+            }
+        });
+        self.int_action("tag-rename", |app, id| app.rename_tag(id));
+        self.int_action("tag-delete", |app, id| app.confirm_delete_tag(id));
+        {
+            let a = gio::SimpleAction::new("tag-color", Some(glib::VariantTy::STRING));
+            let weak = Rc::downgrade(self);
+            a.connect_activate(move |_, p| {
+                let (Some(app), Some(s)) = (weak.upgrade(), p.and_then(|p| p.get::<String>())) else { return };
+                if let Some((id, color)) = s.split_once(':')
+                    && let Ok(id) = id.parse()
+                {
+                    app.set_tag_color(id, color);
+                }
+            });
+            self.window.add_action(&a);
+        }
+        self.action("open-with", |app| {
+            if let [r] = app.selected_rows().as_slice() {
+                app.launch_row(r, true);
+            }
+        });
         self.action("reveal", |app| {
             if let Some(r) = app.selected_rows().first() {
                 let rel = ops::parent_rel(&r.rel).to_string();
+                // The folder itself, not its flat view (Back returns to that).
+                app.state.borrow_mut().flat = false;
+                app.sync_view_actions();
                 app.navigate(Location::Folder { volume_id: r.volume_id, rel });
+                // The item shown, selected and in view.
+                let pos = r.id.and_then(|id| app.state.borrow().positions.get(&id).copied());
+                if let Some(pos) = pos {
+                    app.br.selection.select_item(pos, true);
+                    if app.state.borrow().config.view == "list" {
+                        app.br.list.scroll_to(pos, None::<&gtk::ColumnViewColumn>, gtk::ListScrollFlags::FOCUS, None);
+                    } else {
+                        app.br.grid.scroll_to(pos, gtk::ListScrollFlags::FOCUS, None);
+                    }
+                }
             }
         });
         self.action("show-in-files", |app| {
@@ -133,7 +188,7 @@ impl App {
                 return;
             };
             let Some((items, cut)) = app.state.borrow().clipboard.clone() else { return };
-            app.run_paste(items, dest, cut);
+            app.run_paste(items, Vec::new(), dest, cut);
         });
         self.action("new-folder", |app| {
             let Some(dest) = app.current_target() else { return };
@@ -191,12 +246,15 @@ impl App {
             for (action, accels) in [
                 ("win.search", &["<Control>f"][..]),
                 ("win.go-up", &["<Alt>Up"]),
+                ("win.go-back", &["<Alt>Left"]),
+                ("win.go-forward", &["<Alt>Right"]),
                 ("win.new-folder", &["<Control><Shift>n"]),
                 ("win.scan-folder", &["F5"]),
                 ("win.open-catalog", &["<Control>o"]),
                 ("win.preferences", &["<Control>comma"]),
                 ("win.add-disk", &["<Control>d"]),
                 ("win.toggle-view", &["<Control>1"]),
+                ("win.flat", &["<Control>b"]),
             ] {
                 app.set_accels_for_action(action, accels);
             }
@@ -310,15 +368,35 @@ impl App {
             self.set_enabled(a, has_catalog);
         }
         self.set_enabled("scan-all", has_catalog && has_volumes);
+        self.set_enabled("unavailable", false);
         self.set_enabled("go-up", browse && !at_root && matches!(self.state.borrow().location, Location::Folder { .. }));
         self.set_enabled("search", has_catalog);
+        let (back, forward) = {
+            let st = self.state.borrow();
+            (st.history_pos > 0, st.history_pos + 1 < st.history.len())
+        };
+        self.set_enabled("go-back", has_catalog && back);
+        self.set_enabled("go-forward", has_catalog && forward);
         self.set_enabled("scan-current", has_catalog && loc_online);
         self.set_enabled("scan-folder", browse && loc_online && listing == Listing::Catalog);
         self.set_enabled("show-folder-in-files", browse && loc_online);
         self.set_enabled("open", !rows.is_empty());
-        self.set_enabled("reveal", rows.len() == 1 && mode == Mode::Search);
+        // One file: the portal's chooser handles one file per dialog.
+        self.set_enabled("open-with", online_rows && rows.len() == 1 && !rows[0].is_dir());
+        self.set_enabled("reveal", rows.len() == 1 && self.long_list());
+        // Flat view lists from the catalog: not in a folder read from the disk.
+        self.set_enabled("flat", browse && listing == Listing::Catalog);
+        self.br.flat_button.set_tooltip_text(Some(if listing == Listing::Live {
+            "Flat View lists the catalog: not for a folder that is not indexed"
+        } else {
+            "Flat View: every file below this folder (Ctrl+B)"
+        }));
+        self.set_enabled("filter", has_catalog);
+        self.set_enabled("filter-all", has_catalog);
         self.set_enabled("show-in-files", rows.len() == 1 && online_rows);
         self.set_enabled("copy-path", !rows.is_empty());
+        self.set_enabled("tags", !rows.is_empty() && rows.iter().all(|r| r.id.is_some()));
+        self.set_enabled("show-copies", rows.len() == 1 && rows[0].dupes);
         self.set_enabled("copy", online_rows && !busy);
         self.set_enabled("cut", online_rows && !busy);
         self.set_enabled("paste", target && clip && !busy);

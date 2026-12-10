@@ -1,0 +1,334 @@
+//! The window's actions (`win.*`), their keyboard shortcuts, and when each is
+//! available.
+
+use super::{App, Listing, Location, Mode};
+use crate::ops;
+use adw::prelude::*;
+use gtk::{gio, glib};
+use std::rc::Rc;
+
+impl App {
+    fn action(self: &Rc<Self>, name: &str, f: impl Fn(&Rc<App>) + 'static) {
+        let a = gio::SimpleAction::new(name, None);
+        let weak = Rc::downgrade(self);
+        a.connect_activate(move |_, _| {
+            if let Some(app) = weak.upgrade() {
+                f(&app);
+            }
+        });
+        self.window.add_action(&a);
+    }
+
+    fn volume_action(self: &Rc<Self>, name: &str, f: impl Fn(&Rc<App>, i64) + 'static) {
+        let a = gio::SimpleAction::new(name, Some(glib::VariantTy::INT64));
+        let weak = Rc::downgrade(self);
+        a.connect_activate(move |_, p| {
+            if let (Some(app), Some(id)) = (weak.upgrade(), p.and_then(|p| p.get::<i64>())) {
+                f(&app, id);
+            }
+        });
+        self.window.add_action(&a);
+    }
+
+    fn set_enabled(&self, name: &str, on: bool) {
+        if let Some(a) = self.window.lookup_action(name).and_downcast::<gio::SimpleAction>() {
+            a.set_enabled(on);
+        }
+    }
+
+    pub(super) fn setup_actions(self: &Rc<Self>) {
+        self.action("about", |app| app.show_about());
+        self.action("new-catalog", |app| app.choose_new_catalog());
+        self.action("open-catalog", |app| app.choose_catalog());
+        self.action("close-catalog", |app| app.close_catalog());
+        self.action("preferences", |app| app.show_preferences());
+        self.action("add-disk", |app| app.choose_disk());
+        self.action("scan-all", |app| {
+            let ids: Vec<i64> = app.state.borrow().volumes.iter().filter(|v| v.root.is_some()).map(|v| v.vol.id).collect();
+            if ids.is_empty() {
+                app.toast("No disk of this catalog is attached");
+            }
+            for id in ids {
+                app.queue_scan(id, Some(String::new()));
+            }
+        });
+        self.volume_action("volume-scan", |app, id| app.queue_scan(id, Some(String::new())));
+        self.volume_action("volume-properties", |app, id| app.show_volume_properties(id));
+        self.volume_action("volume-remove", |app, id| app.confirm_remove_volume(id));
+        self.action("scan-current", |app| {
+            if let Some(v) = app.current_volume() {
+                app.queue_scan(v.vol.id, Some(String::new()));
+            }
+        });
+        self.action("scan-folder", |app| {
+            let loc = app.state.borrow().location.clone();
+            if let Location::Folder { volume_id, rel } = loc {
+                app.queue_scan(volume_id, Some(rel));
+            }
+        });
+        self.action("scan-selected", |app| {
+            for r in app.selected_rows() {
+                if r.kind == crate::db::KIND_DIR && r.id.is_some() {
+                    app.queue_scan(r.volume_id, Some(r.rel.clone()));
+                }
+            }
+        });
+        self.action("go-up", |app| app.go_up());
+        self.action("toggle-view", |app| app.toggle_view());
+        self.action("search", |app| {
+            let on = !app.br.search_bar.is_search_mode();
+            app.br.search_bar.set_search_mode(on);
+            if on {
+                app.br.search_entry.grab_focus();
+            }
+        });
+        self.action("open", |app| {
+            let rows = app.selected_rows();
+            match rows.as_slice() {
+                [one] => app.activate_row(one),
+                many => {
+                    for r in many.iter().filter(|r| !r.is_dir()) {
+                        app.open_row(r);
+                    }
+                }
+            }
+        });
+        self.action("reveal", |app| {
+            if let Some(r) = app.selected_rows().first() {
+                let rel = ops::parent_rel(&r.rel).to_string();
+                app.navigate(Location::Folder { volume_id: r.volume_id, rel });
+            }
+        });
+        self.action("show-in-files", |app| {
+            if let Some(r) = app.selected_rows().first() {
+                app.show_in_files(r.volume_id, &r.rel, true);
+            }
+        });
+        self.action("show-folder-in-files", |app| {
+            let loc = app.state.borrow().location.clone();
+            if let Location::Folder { volume_id, rel } = loc {
+                app.show_in_files(volume_id, &rel, false);
+            }
+        });
+        self.action("copy-path", |app| {
+            let paths: Vec<String> = app
+                .selected_rows()
+                .iter()
+                .filter_map(|r| {
+                    let v = app.volume(r.volume_id)?;
+                    let root = v.root.clone().unwrap_or_else(|| v.vol.last_path.clone().into());
+                    Some(ops::abs_path(&root, &r.rel).to_string_lossy().into_owned())
+                })
+                .collect();
+            if !paths.is_empty() {
+                app.window.clipboard().set_text(&paths.join("\n"));
+                app.toast(if paths.len() == 1 { "Path copied" } else { "Paths copied" });
+            }
+        });
+        self.action("copy", |app| app.to_clipboard(false));
+        self.action("cut", |app| app.to_clipboard(true));
+        self.action("paste", |app| {
+            let Some(dest) = app.current_target() else {
+                app.toast("Open a folder on an attached disk to paste into");
+                return;
+            };
+            let Some((items, cut)) = app.state.borrow().clipboard.clone() else { return };
+            app.run_paste(items, dest, cut);
+        });
+        self.action("new-folder", |app| {
+            let Some(dest) = app.current_target() else { return };
+            app.ask_name("New Folder", "New Folder", "Create", move |app, name| {
+                let Some(cat) = app.catalog_dir() else { return };
+                let dest = dest.clone();
+                app.run_op(move || ops::create_folder(&cat, dest.volume_id, &dest.root, &dest.rel, &name));
+            });
+        });
+        self.action("rename", |app| {
+            let rows = app.selected_rows();
+            let [row] = rows.as_slice() else { return };
+            let Some(root) = app.volume(row.volume_id).and_then(|v| v.root) else { return };
+            let row = row.clone();
+            app.ask_name(&format!("Rename “{}”", row.name), &row.name.clone(), "Rename", move |app, name| {
+                let Some(cat) = app.catalog_dir() else { return };
+                let (root, row) = (root.clone(), row.clone());
+                app.run_op(move || ops::rename(&cat, row.volume_id, &root, &row.rel, &name));
+            });
+        });
+        self.action("trash", |app| app.remove_selected(false));
+        self.action("delete", |app| {
+            let n = app.selected_rows().len();
+            if n == 0 {
+                return;
+            }
+            let what = if n == 1 { format!("“{}”", app.selected_rows()[0].name) } else { format!("{n} items") };
+            app.confirm(
+                &format!("Delete {what} Permanently?"),
+                "They are deleted from the disk and the catalog, and cannot be brought back.",
+                "Delete",
+                |app| app.remove_selected(true),
+            );
+        });
+
+        // Keys that act on files only while the file view has the focus, so
+        // typing in the search entry keeps Ctrl+C or Delete for itself.
+        let local = gtk::ShortcutController::new();
+        for (accel, action) in [
+            ("<Control>c", "win.copy"),
+            ("<Control>x", "win.cut"),
+            ("<Control>v", "win.paste"),
+            ("Delete", "win.trash"),
+            ("KP_Delete", "win.trash"),
+            ("<Shift>Delete", "win.delete"),
+            ("F2", "win.rename"),
+            ("BackSpace", "win.go-up"),
+            ("<Control><Shift>c", "win.copy-path"),
+        ] {
+            local.add_shortcut(gtk::Shortcut::new(gtk::ShortcutTrigger::parse_string(accel), Some(gtk::NamedAction::new(action))));
+        }
+        self.br.stack.add_controller(local);
+
+        if let Some(app) = self.window.application() {
+            for (action, accels) in [
+                ("win.search", &["<Control>f"][..]),
+                ("win.go-up", &["<Alt>Up"]),
+                ("win.new-folder", &["<Control><Shift>n"]),
+                ("win.scan-folder", &["F5"]),
+                ("win.open-catalog", &["<Control>o"]),
+                ("win.preferences", &["<Control>comma"]),
+                ("win.add-disk", &["<Control>d"]),
+                ("win.toggle-view", &["<Control>1"]),
+            ] {
+                app.set_accels_for_action(action, accels);
+            }
+        }
+        self.update_actions();
+    }
+
+    fn to_clipboard(self: &Rc<Self>, cut: bool) {
+        let mut items = Vec::new();
+        for r in self.selected_rows() {
+            let Some(root) = self.volume(r.volume_id).and_then(|v| v.root) else {
+                self.toast("Only files on an attached disk can be copied or moved");
+                return;
+            };
+            items.push(ops::Item { volume_id: r.volume_id, root, rel: r.rel.clone() });
+        }
+        if items.is_empty() {
+            return;
+        }
+        let n = items.len();
+        self.state.borrow_mut().clipboard = Some((items, cut));
+        let what = if n == 1 { "1 item".to_string() } else { format!("{n} items") };
+        self.toast(&format!("{what} ready to {}. Open a folder and paste.", if cut { "move" } else { "copy" }));
+        self.update_actions();
+    }
+
+    fn remove_selected(self: &Rc<Self>, permanently: bool) {
+        let rows = self.selected_rows();
+        let Some(first) = rows.first() else { return };
+        let volume_id = first.volume_id;
+        let Some(root) = self.volume(volume_id).and_then(|v| v.root) else { return };
+        let rels: Vec<String> = rows.iter().filter(|r| r.volume_id == volume_id).map(|r| r.rel.clone()).collect();
+        let Some(cat) = self.catalog_dir() else { return };
+        let first_name = first.name.clone();
+        let all = rels.clone();
+        self.run_op_then(
+            move || Ok(ops::trash(&cat, volume_id, &root, &rels, permanently)),
+            move |app, mut out| {
+                let errors = std::mem::take(&mut out.errors);
+                let done = all.len() - errors.len();
+                app.apply_outcome(out, false);
+                if done > 0 {
+                    let verb = if permanently { "deleted" } else { "moved to the trash" };
+                    app.toast(&if all.len() == 1 { format!("“{first_name}” {verb}") } else { format!("{done} items {verb}") });
+                }
+                if errors.is_empty() {
+                    return;
+                }
+                if permanently {
+                    app.error("Some Items Could Not Be Deleted", &errors.join("\n"));
+                    return;
+                }
+                // Disks without a trash (some removable or network ones):
+                // offer to delete instead, for the items that stayed.
+                let left: Vec<String> = all.iter().filter(|r| ops::abs_path(&app.volume(volume_id).and_then(|v| v.root).unwrap_or_default(), r).exists()).cloned().collect();
+                if left.is_empty() {
+                    app.error("Some Items Could Not Be Moved to the Trash", &errors.join("\n"));
+                    return;
+                }
+                let body = format!("{}\n\nDelete them permanently instead? This cannot be undone.", errors.join("\n"));
+                app.confirm("Could Not Move to the Trash", &body, "Delete Permanently", move |app| {
+                    let (Some(cat), Some(root)) = (app.catalog_dir(), app.volume(volume_id).and_then(|v| v.root)) else { return };
+                    let left = left.clone();
+                    app.run_op(move || Ok(ops::trash(&cat, volume_id, &root, &left, true)));
+                });
+            },
+        );
+    }
+
+    fn show_in_files(self: &Rc<Self>, volume_id: i64, rel: &str, select: bool) {
+        let Some(vs) = self.volume(volume_id) else { return };
+        let Some(root) = vs.root else {
+            self.toast(&format!("Attach “{}” first", vs.vol.name));
+            return;
+        };
+        let file = gio::File::for_path(ops::abs_path(&root, rel));
+        let launcher = gtk::FileLauncher::new(Some(&file));
+        let weak = Rc::downgrade(self);
+        glib::spawn_future_local(async move {
+            let Some(app) = weak.upgrade() else { return };
+            let r = if select {
+                launcher.open_containing_folder_future(Some(&app.window)).await
+            } else {
+                launcher.launch_future(Some(&app.window)).await
+            };
+            if let Err(e) = r
+                && !e.matches(gtk::DialogError::Dismissed)
+            {
+                app.toast(&format!("Could not open Files: {}", e.message()));
+            }
+        });
+    }
+
+    /// Enables what makes sense for the folder on screen and the selection.
+    pub fn update_actions(&self) {
+        let rows = self.selected_rows();
+        let (has_catalog, busy, clip, mode, listing, loc_online, has_volumes) = {
+            let st = self.state.borrow();
+            let loc_online = match &st.location {
+                Location::Folder { volume_id, .. } => st.volumes.iter().any(|v| v.vol.id == *volume_id && v.root.is_some()),
+                Location::Nothing => false,
+            };
+            (st.catalog.is_some(), st.busy, st.clipboard.is_some(), st.mode, st.listing, loc_online, !st.volumes.is_empty())
+        };
+        let browse = mode == Mode::Browse;
+        let online_rows = !rows.is_empty() && rows.iter().all(|r| self.volume(r.volume_id).is_some_and(|v| v.root.is_some()));
+        let target = browse && loc_online && listing != Listing::None;
+        let at_root = matches!(&self.state.borrow().location, Location::Folder { rel, .. } if rel.is_empty());
+
+        for a in ["close-catalog", "preferences", "add-disk"] {
+            self.set_enabled(a, has_catalog);
+        }
+        self.set_enabled("scan-all", has_catalog && has_volumes);
+        self.set_enabled("go-up", browse && !at_root && matches!(self.state.borrow().location, Location::Folder { .. }));
+        self.set_enabled("search", has_catalog);
+        self.set_enabled("scan-current", has_catalog && loc_online);
+        self.set_enabled("scan-folder", browse && loc_online && listing == Listing::Catalog);
+        self.set_enabled("show-folder-in-files", browse && loc_online);
+        self.set_enabled("open", !rows.is_empty());
+        self.set_enabled("reveal", rows.len() == 1 && mode == Mode::Search);
+        self.set_enabled("show-in-files", rows.len() == 1 && online_rows);
+        self.set_enabled("copy-path", !rows.is_empty());
+        self.set_enabled("copy", online_rows && !busy);
+        self.set_enabled("cut", online_rows && !busy);
+        self.set_enabled("paste", target && clip && !busy);
+        self.set_enabled("new-folder", target && !busy);
+        self.set_enabled("rename", rows.len() == 1 && online_rows && !busy);
+        self.set_enabled("trash", online_rows && !busy);
+        self.set_enabled("delete", online_rows && !busy);
+        self.set_enabled(
+            "scan-selected",
+            online_rows && rows.iter().any(|r| r.kind == crate::db::KIND_DIR && r.id.is_some()),
+        );
+    }
+}

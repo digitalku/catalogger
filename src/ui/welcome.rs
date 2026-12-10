@@ -1,0 +1,150 @@
+//! The first screen: every start begins by choosing a catalog.
+
+use super::{App, APP_ID};
+use adw::prelude::*;
+use gtk::{gio, glib};
+use std::path::PathBuf;
+use std::rc::Rc;
+
+pub struct Widgets {
+    pub root: adw::ToolbarView,
+    pub new_button: gtk::Button,
+    pub open_button: gtk::Button,
+    pub recent_group: adw::PreferencesGroup,
+    pub recent_list: gtk::ListBox,
+}
+
+pub fn build() -> Widgets {
+    let header = adw::HeaderBar::new();
+    let menu = gio::Menu::new();
+    menu.append(Some("About Catalogger"), Some("win.about"));
+    header.pack_end(&gtk::MenuButton::builder().icon_name("open-menu-symbolic").menu_model(&menu).tooltip_text("Main Menu").build());
+
+    let new_button = gtk::Button::builder().label("New Catalog…").css_classes(["pill", "suggested-action"]).build();
+    let open_button = gtk::Button::builder().label("Open Catalog…").css_classes(["pill"]).build();
+    let buttons = gtk::Box::builder().spacing(12).halign(gtk::Align::Center).build();
+    buttons.append(&new_button);
+    buttons.append(&open_button);
+
+    let recent_list = gtk::ListBox::builder().selection_mode(gtk::SelectionMode::None).css_classes(["boxed-list"]).build();
+    let recent_group = adw::PreferencesGroup::builder().title("Recent Catalogs").css_classes(["welcome-recent"]).build();
+    recent_group.add(&recent_list);
+
+    let inner = gtk::Box::builder().orientation(gtk::Orientation::Vertical).spacing(30).build();
+    inner.append(&buttons);
+    inner.append(&recent_group);
+    let clamp = adw::Clamp::builder().maximum_size(560).child(&inner).build();
+
+    let status = adw::StatusPage::builder()
+        .icon_name(APP_ID)
+        .title("Catalogger")
+        .description(
+            "Choose a catalog, or make a new one. A catalog is a folder: keep it on any disk and copy it anywhere.",
+        )
+        .child(&clamp)
+        .vexpand(true)
+        .build();
+    let scroller = gtk::ScrolledWindow::builder().hscrollbar_policy(gtk::PolicyType::Never).child(&status).build();
+
+    let root = adw::ToolbarView::new();
+    root.add_top_bar(&header);
+    root.set_content(Some(&scroller));
+    Widgets { root, new_button, open_button, recent_group, recent_list }
+}
+
+impl App {
+    pub(super) fn setup_welcome(self: &Rc<Self>) {
+        let weak = Rc::downgrade(self);
+        self.welcome.new_button.connect_clicked(move |_| {
+            if let Some(app) = weak.upgrade() {
+                app.choose_new_catalog();
+            }
+        });
+        let weak = Rc::downgrade(self);
+        self.welcome.open_button.connect_clicked(move |_| {
+            if let Some(app) = weak.upgrade() {
+                app.choose_catalog();
+            }
+        });
+    }
+
+    pub fn show_welcome(self: &Rc<Self>) {
+        let list = &self.welcome.recent_list;
+        while let Some(child) = list.first_child() {
+            list.remove(&child);
+        }
+        let recent = self.state.borrow().config.recent.clone();
+        self.welcome.recent_group.set_visible(!recent.is_empty());
+        for path in recent {
+            let exists = super::CatalogDir::is_catalog(&path);
+            let title = path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_else(|| path.to_string_lossy().into_owned());
+            let subtitle = if exists {
+                path.to_string_lossy().into_owned()
+            } else {
+                format!("{} — not found (on a disk that is not attached?)", path.display())
+            };
+            let row = adw::ActionRow::builder()
+                .title(glib::markup_escape_text(&title))
+                .subtitle(glib::markup_escape_text(&subtitle))
+                .activatable(true)
+                .build();
+            row.add_prefix(&gtk::Image::from_icon_name(if exists { "folder-symbolic" } else { "action-unavailable-symbolic" }));
+            let forget = gtk::Button::builder()
+                .icon_name("window-close-symbolic")
+                .tooltip_text("Remove from This List")
+                .valign(gtk::Align::Center)
+                .css_classes(["flat", "circular"])
+                .build();
+            row.add_suffix(&forget);
+            let weak = Rc::downgrade(self);
+            let p = path.clone();
+            forget.connect_clicked(move |_| {
+                if let Some(app) = weak.upgrade() {
+                    app.state.borrow_mut().config.forget_recent(&p);
+                    app.show_welcome();
+                }
+            });
+            let weak = Rc::downgrade(self);
+            row.connect_activated(move |_| {
+                if let Some(app) = weak.upgrade() {
+                    app.open_catalog(path.clone());
+                }
+            });
+            list.append(&row);
+        }
+        self.top.set_visible_child_name("welcome");
+        self.welcome.new_button.grab_focus();
+    }
+
+    pub fn choose_new_catalog(self: &Rc<Self>) {
+        let dialog = gtk::FileDialog::builder()
+            .title("New Catalog")
+            .accept_label("Create")
+            .initial_name("My Catalog")
+            .modal(true)
+            .build();
+        let weak = Rc::downgrade(self);
+        glib::spawn_future_local(async move {
+            let Some(app) = weak.upgrade() else { return };
+            if let Ok(file) = dialog.save_future(Some(&app.window)).await
+                && let Some(path) = file.path()
+            {
+                app.create_catalog(path);
+            }
+        });
+    }
+
+    pub fn choose_catalog(self: &Rc<Self>) {
+        let dialog = gtk::FileDialog::builder().title("Open Catalog").accept_label("Open").modal(true).build();
+        let weak = Rc::downgrade(self);
+        glib::spawn_future_local(async move {
+            let Some(app) = weak.upgrade() else { return };
+            if let Ok(file) = dialog.select_folder_future(Some(&app.window)).await
+                && let Some(path) = file.path()
+            {
+                let path: PathBuf = path;
+                app.open_catalog(path);
+            }
+        });
+    }
+}

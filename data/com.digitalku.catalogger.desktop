@@ -1,0 +1,12 @@
+[Desktop Entry]
+Type=Application
+Name=Catalogger
+GenericName=Disk Catalog
+Comment=Browse and search the files of your disks, even when they are not attached
+Exec=catalogger
+Icon=com.digitalku.catalogger
+Terminal=false
+Categories=Utility;FileTools;Archiving;GTK;GNOME;
+Keywords=catalog;disk;drive;index;search;thumbnail;offline;files;explorer;backup;
+StartupNotify=true
+DBusActivatable=false

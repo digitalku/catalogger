@@ -1,0 +1,27 @@
+[package]
+name = "catalogger"
+version = "0.1.0"
+edition = "2024"
+license = "MIT"
+description = "Catalog your disks: browse and search their files, with thumbnails, even when they are not attached"
+repository = "https://github.com/digitalku/catalogger"
+
+[dependencies]
+adw = { version = "0.9", package = "libadwaita", features = ["v1_7"] }
+async-channel = "2.5.0"
+globset = { version = "0.4.22", default-features = false }
+gtk = { version = "0.11", package = "gtk4", features = ["v4_14"] }
+image = { version = "0.25", default-features = false, features = ["jpeg", "png", "gif", "webp", "bmp", "tiff", "rayon"] }
+rayon = "1.11"
+rusqlite = { version = "0.43.0", features = ["bundled"] }
+serde = { version = "1.0.230", features = ["derive"] }
+serde_json = "1.0.157"
+
+[dev-dependencies]
+tempfile = "3"
+
+[profile.release]
+lto = "thin"
+
+[profile.dev.package."*"]
+opt-level = 2

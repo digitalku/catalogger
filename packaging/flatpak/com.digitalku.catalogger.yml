@@ -1,0 +1,50 @@
+# The Flatpak of Catalogger, published on the Digitalku remote
+# (flatpak.digitalku.com). build-release.sh builds a tagged release from it,
+# build-local.sh the working tree. Both copy the tree to scratch/flatpak/src
+# with the crates vendored, so the build needs no network.
+#
+# Nothing is built besides Catalogger: SQLite is compiled into it (rusqlite's
+# bundled build, for FTS5 with the trigram tokenizer), and the GNOME runtime
+# carries ffmpeg for video thumbnails (H.264 and HEVC through the
+# codecs-extra extension it pulls in).
+app-id: com.digitalku.catalogger
+runtime: org.gnome.Platform
+runtime-version: '51'
+sdk: org.gnome.Sdk
+sdk-extensions:
+  - org.freedesktop.Sdk.Extension.rust-stable
+command: catalogger
+
+finish-args:
+  - --share=ipc
+  - --socket=wayland
+  - --socket=fallback-x11
+  - --device=dri
+  # A file explorer for every disk: it reads whatever disk or folder is
+  # added, copies, moves, renames and trashes files there, and keeps its
+  # catalog folder wherever the owner chooses (a catalog's SQLite database
+  # needs its -wal and -shm files beside it, which the document portal
+  # cannot give). Removable disks under /run/media and /media are included.
+  - --filesystem=host
+  # Disks are recognised by their filesystem UUID. /dev/disk is hidden in
+  # the sandbox, so the UUIDs and labels come from UDisks2.
+  - --system-talk-name=org.freedesktop.UDisks2
+
+modules:
+  - name: catalogger
+    buildsystem: simple
+    build-options:
+      append-path: /usr/lib/sdk/rust-stable/bin
+      env:
+        CARGO_HOME: /run/build/catalogger/cargo
+    build-commands:
+      - cargo --offline build --release --locked
+      - install -Dm755 target/release/catalogger /app/bin/catalogger
+      - install -Dm644 data/com.digitalku.catalogger.desktop /app/share/applications/com.digitalku.catalogger.desktop
+      - install -Dm644 packaging/flatpak/com.digitalku.catalogger.metainfo.xml /app/share/metainfo/com.digitalku.catalogger.metainfo.xml
+      - install -Dm644 data/icons/hicolor/scalable/apps/com.digitalku.catalogger.svg /app/share/icons/hicolor/scalable/apps/com.digitalku.catalogger.svg
+      - install -Dm644 data/icons/hicolor/symbolic/apps/com.digitalku.catalogger-symbolic.svg /app/share/icons/hicolor/symbolic/apps/com.digitalku.catalogger-symbolic.svg
+      - for png in data/icons/hicolor/*x*/apps/com.digitalku.catalogger.png; do install -Dm644 "$png" "/app/share/icons/${png#data/icons/}"; done
+    sources:
+      - type: dir
+        path: ../../scratch/flatpak/src

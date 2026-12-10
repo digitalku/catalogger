@@ -111,7 +111,11 @@ pub fn run() -> glib::ExitCode {
         css.load_from_string(include_str!("style.css"));
         gtk::style_context_add_provider_for_display(&display, &css, gtk::STYLE_PROVIDER_PRIORITY_APPLICATION);
         if cfg!(debug_assertions) {
-            gtk::IconTheme::for_display(&display).add_search_path(concat!(env!("CARGO_MANIFEST_DIR"), "/data/icons"));
+            // The working tree's icons go first, ahead of an installed copy's.
+            let theme = gtk::IconTheme::for_display(&display);
+            let mut paths = theme.search_path();
+            paths.insert(0, concat!(env!("CARGO_MANIFEST_DIR"), "/data/icons").into());
+            theme.set_search_path(&paths.iter().map(|p| p.as_path()).collect::<Vec<_>>());
         }
         gtk::Window::set_default_icon_name(APP_ID);
     });

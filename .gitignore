@@ -1,3 +1,6 @@
 /target/
 /scratch/
 /.flatpak-builder/
+# Design masters for every platform (iOS, Android, web, marketing); the app
+# installs what it needs from data/icons.
+/Catalogger-ikon/

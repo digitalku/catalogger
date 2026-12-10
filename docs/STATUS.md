@@ -19,6 +19,8 @@ Built and verified (unit tests + headless snapshots):
   (across disks), trash (with Delete Permanently offer when trash is not
   supported), delete; folder sync on open picks up outside changes.
 - Flatpak builds; in the sandbox UUIDs come from UDisks2 and match the host.
+- App icon: the owner's "stacked drawers" design (`Catalogger-ikon/`), installed
+  2026-12-10. The test Flatpak below still carries the earlier icon.
 
 Not verified: a real USB disk being plugged and unplugged (only simulated by
 moving a path-identified folder); very large disks; clipboard and keyboard

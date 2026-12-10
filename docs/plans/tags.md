@@ -79,4 +79,4 @@ To add:
    rename, colour and delete.
 5. `ui/sidebar.rs`: the Tags section; a tag listing mode next to Browse and
    Search in `ui/mod.rs`.
-6. README: the feature and the schema. Headless snapshots of each view.
+6. Docs: README (the feature), CATALOG.md (the schema), STATUS. Headless snapshots of each view.

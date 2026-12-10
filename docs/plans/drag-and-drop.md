@@ -67,5 +67,5 @@ As in GNOME Files:
    `ops::paste`.
 3. `ops::paste_external` and drops from outside, with tests.
 4. Highlighting and spring-loaded folders.
-5. README; a manual check with Files, on the host and in the Flatpak (drag and
+5. Docs (README, ARCHITECTURE, STATUS); a manual check with Files, on the host and in the Flatpak (drag and
    drop cannot be driven in the headless shell, which has no pointer input).

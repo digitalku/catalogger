@@ -62,66 +62,17 @@ even when the disk sits in a drawer. Files open once their disk is attached.
 The file keys only act while the file view has the focus, so they keep their
 usual meaning in the search entry.
 
-## The catalog folder
+## Documentation
 
-```
-My Catalog/
-  catalog.db                        the index (SQLite, WAL)
-  thumbs/<disk>/<n>/<entry>.jpg     thumbnails (.png when they have alpha)
-```
-
-`catalog.db` holds `volumes` (one per added disk or folder: name, UUID, label,
-filesystem, the folder's path inside its filesystem, where it was last
-mounted, counts), `excludes` (patterns; a NULL volume means every disk),
-`entries` (one row per file or folder: parent, name, path from the disk's
-root, kind, size, mtime, thumbnail state; a folder's size is the total below
-it) with an external-content FTS5 index `entries_fts`, and `meta` (thumbnail
-settings). `PRAGMA user_version` is the schema version; a newer catalog is
-refused rather than misread.
-
-An entry keeps its id across rescans, so its thumbnail survives as long as
-the file's size and mtime do. A scan marks every row it sees with a new
-generation and then deletes what it did not see, below the folder it scanned.
-
-## Source
-
-| Path | Holds |
+| Doc | For |
 | --- | --- |
-| `src/catalog.rs` | The catalog folder: paths, thumbnail files |
-| `src/db.rs` | Schema, queries, search |
-| `src/mounts.rs` | `/proc/self/mountinfo`, UUIDs from `/dev/disk/by-uuid` or UDisks2, finding where a disk is mounted now |
-| `src/exclude.rs` | Exclude patterns (globset) |
-| `src/thumbs.rs` | Thumbnails |
-| `src/scanner.rs` | Scanning a disk or a folder, then making missing thumbnails, on a thread |
-| `src/ops.rs` | File operations with the catalog kept in step, and the folder sync |
-| `src/config.rs` | Recent catalogs and the view, in `~/.config/catalogger/settings.json` |
-| `src/ui/` | The window: `welcome`, `sidebar`, `browser`, `dialogs`, `actions`, `jobs` (scans, operations, mount watch), `test_hook` |
-
-## Development
+| [docs/STATUS.md](docs/STATUS.md) | Where it stands, the owner's decisions, what is next |
+| [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) | Modules, UI structure, data flow, invariants |
+| [docs/CATALOG.md](docs/CATALOG.md) | The catalog folder, the schema, search, disk identity |
+| [docs/DEVELOPMENT.md](docs/DEVELOPMENT.md) | Build, tests, headless UI checks, Flatpak, releasing |
+| [docs/plans/](docs/plans/README.md) | Features agreed but not built yet |
 
 ```bash
 cargo test
 cargo run
 ```
-
-To see the window without touching the desktop, run a `CATALOGGER_TEST`
-script (its steps are listed in `src/ui/test_hook.rs`) in a headless GNOME
-Shell, then look at the PNGs it names:
-
-```bash
-cargo build && scripts/headless.sh 'new:/tmp/cat;add:/tmp/disk|Test|*.roost;idle;snap:main;quit'
-```
-
-## Flatpak
-
-`packaging/flatpak/build-local.sh` builds the working tree and installs it for
-the user from the local remote `catalogger-local`.
-`packaging/flatpak/build-release.sh` builds a tagged release (`v<version>` from
-`Cargo.toml`, with a matching `<release>` in the metainfo) into
-`scratch/flatpak/repo`, for `scripts/publish.sh` in `digitalku-flatpak`. Both
-vendor the crates first (`source.sh`), so the build has no network.
-
-The sandbox has `--filesystem=host` (it is a file explorer for any disk, and a
-catalog's SQLite database needs its `-wal` and `-shm` files beside it, which
-the document portal cannot give) and talks to UDisks2 on the system bus for
-UUIDs, since `/dev/disk` is hidden there. Trash goes through the portal.

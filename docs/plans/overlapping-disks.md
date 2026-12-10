@@ -76,4 +76,4 @@ that is a job for bookmarks in the sidebar, a separate idea.
    and patterns carried over; search shows each file once; sizes add up.
 2. The Add dialog's notice; moving the view; the toast and redirect for the
    other way round (once decided).
-3. README.
+3. Docs (README, CATALOG.md, STATUS).

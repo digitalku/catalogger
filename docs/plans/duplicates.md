@@ -132,4 +132,4 @@ A window of things to resolve, one set at a time or as a list:
 4. The Review window: sets, keep-one with the byte check and trash, ignore;
    Show Copies and the badge.
 5. Hash every file during scan (Preferences).
-6. README; headless snapshots.
+6. Docs (README, CATALOG.md, STATUS); headless snapshots.

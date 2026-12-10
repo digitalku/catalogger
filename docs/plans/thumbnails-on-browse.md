@@ -89,4 +89,4 @@ browsing:
    `run_search`; apply batches to the list store.
 5. **Make All Thumbnails**: the disk job, its pause while a folder job runs,
    the menu items, the sidebar progress and Stop.
-6. README; headless snapshots of a folder filling in.
+6. Docs (README, ARCHITECTURE, STATUS); headless snapshots of a folder filling in.

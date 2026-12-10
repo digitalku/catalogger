@@ -66,5 +66,5 @@ Back?
    step.
 2. Buttons, their place menus, keys and mouse side buttons; enabled states.
 3. Scroll and selection restore.
-4. README keys table; headless snapshots (folder → search → Show in Folder →
+4. Docs (README keys table, ARCHITECTURE, STATUS); headless snapshots (folder → search → Show in Folder →
    Back → Back → Forward).

@@ -18,6 +18,8 @@ pub struct Config {
     pub height: i32,
     /// The tabs left open in each catalog (by its folder), for next time.
     pub tabs: HashMap<String, SavedTabs>,
+    /// Whether the inspector (the right pane) is shown.
+    pub inspector: bool,
 }
 
 /// One tab as it is remembered: where it was, not its history.
@@ -43,7 +45,7 @@ pub struct SavedTabs {
 
 impl Default for Config {
     fn default() -> Self {
-        Self { recent: Vec::new(), view: "grid".into(), width: 1100, height: 720, tabs: HashMap::new() }
+        Self { recent: Vec::new(), view: "grid".into(), width: 1100, height: 720, tabs: HashMap::new(), inspector: false }
     }
 }
 

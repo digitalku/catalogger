@@ -129,6 +129,8 @@ pub struct Widgets {
     /// views) moves into the selected one.
     pub tab_view: adw::TabView,
     pub tab_bar: adw::TabBar,
+    /// The inspector on the right of the tabs (`ui/inspector.rs` fills it).
+    pub inspector_split: adw::OverlaySplitView,
     pub body: gtk::Box,
     pub title: adw::WindowTitle,
     pub view_button: gtk::Button,
@@ -178,6 +180,12 @@ pub fn build(config: &Config) -> Widgets {
     f2.append(Some("Update This Folder"), Some("win.scan-folder"));
     f2.append(Some("Show in Files"), Some("win.show-folder-in-files"));
     folder_menu.append_section(None, &f2);
+    let inspector_button = gtk::ToggleButton::builder()
+        .icon_name("sidebar-show-right-symbolic")
+        .tooltip_text("Inspector: details and tags (Ctrl+I)")
+        .action_name("win.inspector")
+        .build();
+    header.pack_end(&inspector_button);
     let folder_button = gtk::MenuButton::builder().icon_name("view-more-symbolic").menu_model(&folder_menu).tooltip_text("Folder Menu").build();
     header.pack_end(&folder_button);
     let view_button = gtk::Button::builder().action_name("win.toggle-view").build();
@@ -252,12 +260,22 @@ pub fn build(config: &Config) -> Widgets {
     root.add_top_bar(&header);
     root.add_top_bar(&tab_bar);
     root.add_top_bar(&search_bar);
-    root.set_content(Some(&tab_view));
+    let inspector_split = adw::OverlaySplitView::builder()
+        .sidebar_position(gtk::PackType::End)
+        .content(&tab_view)
+        .min_sidebar_width(260.0)
+        .max_sidebar_width(340.0)
+        .sidebar_width_fraction(0.28)
+        .pin_sidebar(true)
+        .show_sidebar(config.inspector)
+        .build();
+    root.set_content(Some(&inspector_split));
 
     let w = Widgets {
         root,
         tab_view,
         tab_bar,
+        inspector_split,
         body,
         title,
         view_button,
@@ -436,6 +454,7 @@ impl App {
         self.br.selection.connect_selection_changed(move |_, _, _| {
             if let Some(app) = weak.upgrade() {
                 app.update_actions();
+                app.refresh_inspector();
             }
         });
         for scroller in [&self.br.grid_scroller, &self.br.list_scroller] {
@@ -831,6 +850,7 @@ impl App {
         if self.br.store.n_items() > 0 {
             self.br.grid.scroll_to(0, gtk::ListScrollFlags::NONE, None);
         }
+        self.refresh_inspector();
     }
 
     pub(super) fn show_status(&self, icon: &str, title: &str, description: &str, button: Option<(&str, &str)>) {

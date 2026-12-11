@@ -26,7 +26,8 @@ binary, no build script, no GObject subclasses, no `.ui` files.
 | `ui/flat.rs` | Flat view (`load_flat`, `db::subtree_files`), the type filter (`set_filter`), chips, `win.flat`/`win.filter` state, thumbnails of long lists by scroll position | yes |
 | `ui/tabs.rs` | Tabs: `AdwTabView` pages with empty boxes, the one `body` moved into the selected page; per-tab history swapped in and out of `State::history`; new/close/reopen, drops on tabs, remembered tabs | yes |
 | `ui/dnd.rs` | Drag sources on cells, drop targets (folder cells, view background, crumbs, disks), move/copy rule, spring-loaded folders | yes |
-| `ui/tags.rs` | Tag dots, Tags… dialog, sidebar Tags section, tag rename/colour/delete | yes |
+| `ui/tags.rs` | Tag dots, sidebar Tags section, tag rename/colour/delete, `redraw_selected_tags` | yes |
+| `ui/inspector.rs` | The right pane (`AdwOverlaySplitView` around the tabs, `br.inspector_split`, collapsed below 900sp): the selection or the folder on screen, its details, tags set in place (`apply_tag`, `target` ids), identical copies; filled 80 ms after selection changes, only while shown | yes |
 | `ui/review.rs` | Identical Files review window: keep one (byte check, trash or delete), ignore | yes |
 | `ui/actions.rs` | All `win.*` actions, shortcuts, `update_actions` (enabled states) | yes |
 | `ui/jobs.rs` | Scan queue (with the duplicate phase's progress and notice), thumbnail jobs, mount watch, folder sync, `run_op`/`run_paste`, `apply_outcome` | yes |

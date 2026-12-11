@@ -110,7 +110,7 @@ impl App {
                 }
             }
         });
-        self.action("tags", |app| app.show_tags_dialog());
+        self.action("tags", |app| app.show_inspector());
         self.action("review-dupes", |app| app.show_review(None));
         self.action("show-copies", |app| {
             let hash = app.selected_rows().first().and_then(|r| r.id).and_then(|id| {
@@ -267,6 +267,7 @@ impl App {
                 ("win.add-disk", &["<Control>d"]),
                 ("win.toggle-view", &["<Control>1"]),
                 ("win.flat", &["<Control>b"]),
+                ("win.inspector", &["<Control>i"]),
                 ("win.new-tab", &["<Control>t"]),
                 ("win.close-tab", &["<Control>w"]),
                 ("win.reopen-tab", &["<Control><Shift>t"]),
@@ -407,6 +408,7 @@ impl App {
             "Flat View: every file below this folder (Ctrl+B)"
         }));
         self.set_enabled("filter", has_catalog);
+        self.set_enabled("inspector", has_catalog);
         self.set_enabled("filter-all", has_catalog);
         self.set_enabled("new-tab", has_catalog);
         self.set_enabled("volume-new-tab", has_catalog);

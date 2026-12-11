@@ -1,6 +1,6 @@
 # Status
 
-Last updated 2026-12-10 (night). Update this file at the end of every session that
+Last updated 2026-12-11. Update this file at the end of every session that
 changes something.
 
 ## Where it stands
@@ -26,6 +26,8 @@ Built and verified (unit tests + headless snapshots):
   folder sync on open picks up outside changes and follows outside renames.
 - Tags (catalog schema v2): dialog, dots, sidebar section, `tag:` search, kept
   across moves, copies and recognisable outside renames.
+- Inspector (Ctrl+I): right pane with details, tags set in place (the Tags…
+  dialog is gone), identical copies; follows the selection or the folder.
 - Tabs: own history per tab, open in new tab (middle click, Ctrl+Enter,
   menus), drops on tabs, reopen closed, remembered per catalog.
 - Flat view (Ctrl+B) and the file type filter (folders, flat view, search),
@@ -40,7 +42,7 @@ Not verified: a real USB disk being plugged and unplugged (only simulated by
 moving a path-identified folder); very large disks; clipboard and keyboard
 shortcuts; real mouse drag and drop (only the drop handling, via the test
 hook); Open With's chooser and the desktop notification (headless has no
-portal); none of 2026-12-10's features in the Flatpak (not rebuilt).
+portal); none of 2026-12-10's or 2026-12-11's features in the Flatpak (not rebuilt).
 
 Machine state: a test Flatpak of 0.1.0 is installed for the user from local
 remote `catalogger-local` (`flatpak --user uninstall com.digitalku.catalogger`;
@@ -63,8 +65,8 @@ said whether to keep it).
 
 ## Next
 
-Everything planned up to 2026-12-10 is built and committed. No plan is
-waiting.
+Everything planned is built and committed; the inspector (2026-12-11) last,
+tried by the owner with `cargo run`. No plan is waiting.
 Defaults taken for open questions are listed in `plans/README.md`; the owner
 should try them with `cargo run` (drag and drop, Open With, Back/Forward
 keys and mouse buttons need a real desktop).

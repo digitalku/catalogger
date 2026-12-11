@@ -1,0 +1,600 @@
+//! The inspector: a pane on the right of the files showing the selection (or
+//! the folder on screen) with its details, its tags, set right there, and its
+//! identical copies.
+
+use super::browser::Row;
+use super::tags::dot;
+use super::{App, Location, Mode};
+use crate::db::{self, KIND_DIR, KIND_EXCLUDED, KIND_FILE, KIND_LINK, TAG_COLORS};
+use crate::ops;
+use adw::prelude::*;
+use gtk::{gdk, gio, glib};
+use std::cell::RefCell;
+use std::collections::HashMap;
+use std::rc::Rc;
+use std::time::Duration;
+
+/// Copies listed by name; the rest are counted.
+const COPIES_SHOWN: usize = 5;
+
+pub struct Widgets {
+    pub root: gtk::ScrolledWindow,
+    preview: gtk::Image,
+    name: gtk::Label,
+    kind: gtk::Label,
+    details: adw::PreferencesGroup,
+    size_row: adw::ActionRow,
+    items_row: adw::ActionRow,
+    modified_row: adw::ActionRow,
+    location_row: adw::ActionRow,
+    reveal_button: gtk::Button,
+    disk_row: adw::ActionRow,
+    excluded_row: adw::ActionRow,
+    tags_group: adw::PreferencesGroup,
+    tag_chips: gtk::FlowBox,
+    pub tag_entry: gtk::Entry,
+    suggestions: gtk::FlowBox,
+    tags_note: gtk::Label,
+    copies_group: adw::PreferencesGroup,
+    copies_list: gtk::ListBox,
+    pending: RefCell<Option<glib::SourceId>>,
+    /// The entry ids the tags are set on: the selection, or the folder.
+    target: RefCell<Vec<i64>>,
+}
+
+fn row(title: &str) -> adw::ActionRow {
+    adw::ActionRow::builder().title(title).css_classes(["property"]).subtitle_selectable(true).build()
+}
+
+fn flow() -> gtk::FlowBox {
+    gtk::FlowBox::builder()
+        .selection_mode(gtk::SelectionMode::None)
+        .row_spacing(6)
+        .column_spacing(6)
+        .max_children_per_line(20)
+        .homogeneous(false)
+        .build()
+}
+
+pub fn build() -> Widgets {
+    let preview = gtk::Image::builder().pixel_size(128).css_classes(["inspector-preview"]).margin_top(6).build();
+    let name = gtk::Label::builder()
+        .wrap(true)
+        .wrap_mode(gtk::pango::WrapMode::WordChar)
+        .justify(gtk::Justification::Center)
+        .selectable(true)
+        .css_classes(["title-4"])
+        .build();
+    let kind = gtk::Label::builder().wrap(true).justify(gtk::Justification::Center).css_classes(["dim-label"]).build();
+    let head = gtk::Box::builder().orientation(gtk::Orientation::Vertical).spacing(6).build();
+    head.append(&preview);
+    head.append(&name);
+    head.append(&kind);
+
+    let details = adw::PreferencesGroup::new();
+    let size_row = row("Size");
+    let items_row = row("Contains");
+    let modified_row = row("Modified");
+    let location_row = row("Location");
+    let reveal_button = gtk::Button::builder()
+        .icon_name("folder-open-symbolic")
+        .tooltip_text("Show in Folder")
+        .action_name("win.reveal")
+        .valign(gtk::Align::Center)
+        .css_classes(["flat"])
+        .build();
+    location_row.add_suffix(&reveal_button);
+    let disk_row = row("Disk");
+    let excluded_row = row("Not Indexed");
+    for r in [&size_row, &items_row, &modified_row, &location_row, &disk_row, &excluded_row] {
+        details.add(r);
+    }
+
+    let tags_group = adw::PreferencesGroup::builder().title("Tags").build();
+    let tag_chips = flow();
+    let tag_entry = gtk::Entry::builder().placeholder_text("Add a tag").secondary_icon_name("list-add-symbolic").build();
+    tag_entry.set_secondary_icon_tooltip_text(Some("Add (Enter)"));
+    let suggestions = flow();
+    let tags_note = gtk::Label::builder().wrap(true).xalign(0.0).css_classes(["dim-label"]).build();
+    let tbox = gtk::Box::builder().orientation(gtk::Orientation::Vertical).spacing(10).build();
+    tbox.append(&tag_chips);
+    tbox.append(&tag_entry);
+    tbox.append(&suggestions);
+    tbox.append(&tags_note);
+    tags_group.add(&tbox);
+
+    let copies_group = adw::PreferencesGroup::builder().title("Identical Copies").build();
+    copies_group.set_header_suffix(Some(
+        &gtk::Button::builder().label("Review…").action_name("win.show-copies").valign(gtk::Align::Center).css_classes(["flat"]).build(),
+    ));
+    let copies_list = gtk::ListBox::builder().css_classes(["boxed-list"]).selection_mode(gtk::SelectionMode::None).build();
+    copies_group.add(&copies_list);
+
+    let body = gtk::Box::builder()
+        .orientation(gtk::Orientation::Vertical)
+        .spacing(18)
+        .margin_top(12)
+        .margin_bottom(18)
+        .margin_start(12)
+        .margin_end(12)
+        .build();
+    body.append(&head);
+    body.append(&details);
+    body.append(&tags_group);
+    body.append(&copies_group);
+    let root = gtk::ScrolledWindow::builder().hscrollbar_policy(gtk::PolicyType::Never).child(&body).css_classes(["inspector"]).build();
+
+    Widgets {
+        root,
+        preview,
+        name,
+        kind,
+        details,
+        size_row,
+        items_row,
+        modified_row,
+        location_row,
+        reveal_button,
+        disk_row,
+        excluded_row,
+        tags_group,
+        tag_chips,
+        tag_entry,
+        suggestions,
+        tags_note,
+        copies_group,
+        copies_list,
+        pending: RefCell::new(None),
+        target: RefCell::new(Vec::new()),
+    }
+}
+
+fn kind_text(row: &Row) -> String {
+    match row.kind {
+        KIND_DIR => "Folder".into(),
+        KIND_EXCLUDED => "Folder, not indexed".into(),
+        KIND_LINK => "Link".into(),
+        _ => {
+            let (ct, _) = gio::content_type_guess(Some(&row.name), None);
+            gio::content_type_get_description(&ct).to_string()
+        }
+    }
+}
+
+fn plural(n: i64, one: &str, many: &str) -> String {
+    if n == 1 { format!("1 {one}") } else { format!("{} {many}", super::sidebar::group_digits(n)) }
+}
+
+fn set_row(r: &adw::ActionRow, text: Option<String>) {
+    match text.filter(|t| !t.is_empty()) {
+        Some(t) => {
+            r.set_subtitle(&glib::markup_escape_text(&t));
+            r.set_visible(true);
+        }
+        None => r.set_visible(false),
+    }
+}
+
+impl App {
+    pub(super) fn setup_inspector(self: &Rc<Self>) {
+        let shown = gio::SimpleAction::new_stateful("inspector", None, &self.br.inspector_split.shows_sidebar().to_variant());
+        let weak = Rc::downgrade(self);
+        shown.connect_activate(move |_, _| {
+            let Some(app) = weak.upgrade() else { return };
+            if app.br.inspector_split.shows_sidebar() {
+                app.br.inspector_split.set_show_sidebar(false);
+            } else {
+                app.show_inspector();
+            }
+        });
+        self.window.add_action(&shown);
+        let weak = Rc::downgrade(self);
+        self.br.inspector_split.connect_show_sidebar_notify(move |s| {
+            let Some(app) = weak.upgrade() else { return };
+            let on = s.shows_sidebar();
+            if let Some(a) = app.window.lookup_action("inspector").and_downcast::<gio::SimpleAction>() {
+                a.set_state(&on.to_variant());
+            }
+            let mut st = app.state.borrow_mut();
+            if st.config.inspector != on {
+                st.config.inspector = on;
+                st.config.save();
+            }
+        });
+
+        let weak = Rc::downgrade(self);
+        self.insp.tag_entry.connect_activate(move |e| {
+            if let Some(app) = weak.upgrade() {
+                app.add_typed_tag(&e.text());
+            }
+        });
+        let weak = Rc::downgrade(self);
+        self.insp.tag_entry.connect_icon_release(move |e, _| {
+            if let Some(app) = weak.upgrade() {
+                app.add_typed_tag(&e.text());
+            }
+        });
+        // Typing narrows the tags offered below.
+        let entry = self.insp.tag_entry.downgrade();
+        self.insp.suggestions.set_filter_func(move |child| {
+            let Some(e) = entry.upgrade() else { return true };
+            let typed = e.text().trim().to_lowercase();
+            typed.is_empty() || child.child().is_some_and(|w| w.widget_name().to_lowercase().contains(&typed))
+        });
+        let sugg = self.insp.suggestions.downgrade();
+        self.insp.tag_entry.connect_changed(move |_| {
+            if let Some(s) = sugg.upgrade() {
+                s.invalidate_filter();
+            }
+        });
+        // Escape goes back to the files.
+        let keys = gtk::EventControllerKey::new();
+        let weak = Rc::downgrade(self);
+        keys.connect_key_pressed(move |_, key, _, _| {
+            let Some(app) = weak.upgrade() else { return glib::Propagation::Proceed };
+            if key != gdk::Key::Escape {
+                return glib::Propagation::Proceed;
+            }
+            app.insp.tag_entry.set_text("");
+            if app.state.borrow().config.view == "list" {
+                app.br.list.grab_focus();
+            } else {
+                app.br.grid.grab_focus();
+            }
+            glib::Propagation::Stop
+        });
+        self.insp.tag_entry.add_controller(keys);
+    }
+
+    /// Shows the inspector, filled, with the tag field focused.
+    pub fn show_inspector(self: &Rc<Self>) {
+        self.br.inspector_split.set_show_sidebar(true);
+        self.fill_inspector();
+        if WidgetExt::is_visible(&self.insp.tag_entry) && self.insp.tag_entry.is_sensitive() {
+            self.insp.tag_entry.grab_focus();
+        }
+    }
+
+    /// Fills the inspector once things settle (a rubber band selection
+    /// changes it many times in a row).
+    pub fn refresh_inspector(self: &Rc<Self>) {
+        if !self.br.inspector_split.shows_sidebar() {
+            return;
+        }
+        if let Some(id) = self.insp.pending.borrow_mut().take() {
+            id.remove();
+        }
+        let weak = Rc::downgrade(self);
+        let id = glib::timeout_add_local_once(Duration::from_millis(80), move || {
+            if let Some(app) = weak.upgrade() {
+                app.insp.pending.borrow_mut().take();
+                app.fill_inspector();
+            }
+        });
+        *self.insp.pending.borrow_mut() = Some(id);
+    }
+
+    /// The folder on screen as a row: from the catalog when it is indexed.
+    fn folder_row(&self, volume_id: i64, rel: &str) -> Row {
+        let entry = self.state.borrow().catalog.as_ref().and_then(|c| db::entry_by_path(&c.conn, volume_id, rel).ok().flatten());
+        let mut row = match entry {
+            Some(e) => Row::from_entry(e),
+            None => Row {
+                id: None,
+                volume_id,
+                name: rel.rsplit('/').next().unwrap_or_default().to_string(),
+                rel: rel.to_string(),
+                kind: KIND_DIR,
+                size: 0,
+                mtime: None,
+                has_thumb: 0,
+                exclude_reason: None,
+                tags: Vec::new(),
+                dupes: false,
+            },
+        };
+        if rel.is_empty()
+            && let Some(v) = self.volume(volume_id)
+        {
+            row.name = v.vol.name;
+        }
+        if row.kind == KIND_EXCLUDED
+            && let Some(cat) = &self.state.borrow().catalog
+        {
+            row.exclude_reason = Some(super::browser::ExcludeRules::load(&cat.conn, volume_id).reason(&row.name, rel));
+        }
+        self.fill_row_tags(std::slice::from_mut(&mut row));
+        row
+    }
+
+    pub fn fill_inspector(self: &Rc<Self>) {
+        if !self.br.inspector_split.shows_sidebar() {
+            return;
+        }
+        let mut rows = self.selected_rows();
+        if rows.is_empty() {
+            let (mode, loc) = {
+                let st = self.state.borrow();
+                (st.mode, st.location.clone())
+            };
+            match (mode, loc) {
+                (Mode::Browse, Location::Folder { volume_id, rel }) => rows.push(self.folder_row(volume_id, &rel)),
+                (Mode::Search, _) => {
+                    let n = self.br.store.n_items() as i64;
+                    return self.inspect_nothing("system-search-symbolic", "Search Results", &plural(n, "item found", "items found"));
+                }
+                _ => return self.inspect_nothing("edit-select-all-symbolic", "Nothing Selected", ""),
+            }
+        }
+        let w = &self.insp;
+        if let [one] = rows.as_slice() {
+            match self.thumb_for(one) {
+                Some(t) => w.preview.set_paintable(Some(&t)),
+                None => w.preview.set_from_gicon(&one.icon()),
+            }
+            w.name.set_text(&one.name);
+            w.kind.set_text(&kind_text(one));
+            self.inspect_details(one);
+        } else {
+            w.preview.set_icon_name(Some("edit-select-all-symbolic"));
+            w.name.set_text(&plural(rows.len() as i64, "item", "items"));
+            let dirs = rows.iter().filter(|r| r.is_dir()).count() as i64;
+            let files = rows.len() as i64 - dirs;
+            w.kind.set_text(&match (files, dirs) {
+                (_, 0) => plural(files, "file", "files"),
+                (0, _) => plural(dirs, "folder", "folders"),
+                _ => format!("{}, {}", plural(files, "file", "files"), plural(dirs, "folder", "folders")),
+            });
+            let bytes: i64 = rows.iter().filter(|r| r.kind == KIND_FILE || (r.kind == KIND_DIR && r.id.is_some())).map(|r| r.size.max(0)).sum();
+            set_row(&w.size_row, Some(glib::format_size(bytes as u64).to_string()));
+            for r in [&w.items_row, &w.modified_row, &w.location_row, &w.disk_row, &w.excluded_row] {
+                r.set_visible(false);
+            }
+            let same: Option<i64> = rows.first().map(|r| r.volume_id).filter(|v| rows.iter().all(|r| r.volume_id == *v));
+            if let Some(v) = same.and_then(|v| self.volume(v)) {
+                set_row(&w.disk_row, Some(disk_text(&v)));
+            }
+        }
+        w.details.set_visible(true);
+        self.inspect_tags(&rows);
+        self.inspect_copies(&rows);
+    }
+
+    fn inspect_nothing(&self, icon: &str, title: &str, text: &str) {
+        let w = &self.insp;
+        w.preview.set_icon_name(Some(icon));
+        w.name.set_text(title);
+        w.kind.set_text(text);
+        w.details.set_visible(false);
+        w.tags_group.set_visible(false);
+        w.copies_group.set_visible(false);
+        w.target.borrow_mut().clear();
+    }
+
+    fn inspect_details(&self, row: &Row) {
+        let w = &self.insp;
+        let size = match row.kind {
+            KIND_FILE => Some(glib::format_size(row.size.max(0) as u64).to_string()),
+            KIND_DIR if row.id.is_some() => Some(format!("{} indexed", glib::format_size(row.size.max(0) as u64))),
+            _ => None,
+        };
+        set_row(&w.size_row, size);
+        let items = (row.kind == KIND_DIR && row.id.is_some())
+            .then(|| self.state.borrow().catalog.as_ref().and_then(|c| db::count_below(&c.conn, row.volume_id, &row.rel).ok()))
+            .flatten()
+            .map(|n| plural(n, "item", "items"));
+        set_row(&w.items_row, items);
+        let modified = row
+            .mtime
+            .and_then(|t| glib::DateTime::from_unix_local(t).ok())
+            .and_then(|d| d.format("%-d %B %Y, %H:%M").ok())
+            .map(|s| s.to_string());
+        set_row(&w.modified_row, modified);
+        let vol = self.volume(row.volume_id);
+        let location = (!row.rel.is_empty()).then(|| {
+            let parent = ops::parent_rel(&row.rel);
+            let disk = vol.as_ref().map(|v| v.vol.name.clone()).unwrap_or_default();
+            if parent.is_empty() { disk } else { format!("{disk} › {}", parent.replace('/', " › ")) }
+        });
+        set_row(&w.location_row, location);
+        w.reveal_button.set_visible(self.long_list() && !self.selected_rows().is_empty());
+        set_row(&w.disk_row, vol.as_ref().map(disk_text));
+        set_row(&w.excluded_row, row.exclude_reason.clone().map(|r| r.trim_start_matches("Not indexed: ").to_string()));
+    }
+
+    fn inspect_tags(self: &Rc<Self>, rows: &[Row]) {
+        let w = &self.insp;
+        w.tags_group.set_visible(true);
+        w.tag_chips.remove_all();
+        w.suggestions.remove_all();
+        let indexed = rows.iter().all(|r| r.id.is_some());
+        *w.target.borrow_mut() = if indexed { rows.iter().filter_map(|r| r.id).collect() } else { Vec::new() };
+        w.tag_entry.set_visible(indexed);
+        w.tags_note.set_visible(!indexed);
+        if !indexed {
+            w.tag_chips.set_visible(false);
+            w.suggestions.set_visible(false);
+            w.tags_note.set_text(if rows.len() == 1 {
+                "Tags need the item in the catalog, and this one is in a folder that is not indexed."
+            } else {
+                "Tags need the items in the catalog, and some of these are in a folder that is not indexed."
+            });
+            return;
+        }
+        let n = rows.len();
+        let mut count: HashMap<i64, usize> = HashMap::new();
+        for r in rows {
+            for t in &r.tags {
+                *count.entry(*t).or_default() += 1;
+            }
+        }
+        let tags = self.state.borrow().tag_list.clone();
+        let (mut on, mut offered) = (0, 0);
+        for t in &tags {
+            match count.get(&t.id).copied().unwrap_or(0) {
+                0 => {
+                    w.suggestions.append(&self.tag_button(t));
+                    offered += 1;
+                }
+                c => {
+                    w.tag_chips.append(&self.tag_chip(t, (c < n).then_some((c, n))));
+                    on += 1;
+                }
+            }
+        }
+        w.tag_chips.set_visible(on > 0);
+        w.suggestions.set_visible(offered > 0);
+        if tags.is_empty() {
+            w.tags_note.set_visible(true);
+            w.tags_note.set_text("Type a name and press Enter to make the first tag.");
+        }
+    }
+
+    /// A tag that is on the items: × takes it off; on only some of them
+    /// (`part`), + puts it on the rest.
+    fn tag_chip(self: &Rc<Self>, t: &db::Tag, part: Option<(usize, usize)>) -> gtk::Widget {
+        let b = gtk::Box::builder().spacing(6).css_classes(["tag-chip"]).build();
+        b.append(&dot(&t.color));
+        let label = match part {
+            Some((c, n)) => format!("{} · {c} of {n}", t.name),
+            None => t.name.clone(),
+        };
+        b.append(&gtk::Label::builder().label(&label).ellipsize(gtk::pango::EllipsizeMode::End).max_width_chars(24).build());
+        if part.is_some() {
+            b.add_css_class("partial");
+            b.set_tooltip_text(Some(&format!("“{}” is on some of the selected items", t.name)));
+            b.append(&self.tag_action_button(t.id, true, "list-add-symbolic", "Put on All"));
+        }
+        b.append(&self.tag_action_button(t.id, false, "window-close-symbolic", if part.is_some() { "Take off All" } else { "Take Off" }));
+        b.upcast()
+    }
+
+    fn tag_action_button(self: &Rc<Self>, id: i64, on: bool, icon: &str, tip: &str) -> gtk::Button {
+        let button = gtk::Button::builder().icon_name(icon).tooltip_text(tip).css_classes(["flat", "circular", "tag-chip-button"]).build();
+        let weak = Rc::downgrade(self);
+        button.connect_clicked(move |_| {
+            if let Some(app) = weak.upgrade() {
+                app.apply_tag(id, on);
+            }
+        });
+        button
+    }
+
+    /// A tag the items don't have, offered with a click.
+    fn tag_button(self: &Rc<Self>, t: &db::Tag) -> gtk::Widget {
+        let b = gtk::Box::builder().spacing(6).build();
+        b.append(&dot(&t.color));
+        b.append(&gtk::Label::builder().label(&t.name).ellipsize(gtk::pango::EllipsizeMode::End).max_width_chars(24).build());
+        let button = gtk::Button::builder().child(&b).css_classes(["tag-offer"]).tooltip_text(format!("Add “{}”", t.name)).build();
+        button.set_widget_name(&t.name);
+        let (weak, id) = (Rc::downgrade(self), t.id);
+        button.connect_clicked(move |_| {
+            if let Some(app) = weak.upgrade() {
+                app.apply_tag(id, true);
+            }
+        });
+        button.upcast()
+    }
+
+    /// Fills the inspector now if the selection changed meanwhile, so tags
+    /// go on what is selected, not on what was.
+    fn flush_inspector(self: &Rc<Self>) {
+        let pending = self.insp.pending.borrow_mut().take();
+        if let Some(id) = pending {
+            id.remove();
+            self.fill_inspector();
+        }
+    }
+
+    /// Puts a tag on what the inspector shows, or takes it off.
+    pub fn apply_tag(self: &Rc<Self>, tag: i64, on: bool) {
+        self.flush_inspector();
+        let ids = self.insp.target.borrow().clone();
+        if ids.is_empty() {
+            return;
+        }
+        let r = self.state.borrow().catalog.as_ref().map(|c| db::set_tag(&c.conn, &ids, tag, on));
+        if let Some(Err(e)) = r {
+            self.toast(&format!("Could not change the tags: {e}"));
+            return;
+        }
+        self.tags_set();
+    }
+
+    /// The tag field: an existing tag by name (case ignored), or a new one.
+    fn add_typed_tag(self: &Rc<Self>, text: &str) {
+        self.flush_inspector();
+        let name = text.trim();
+        let ids = self.insp.target.borrow().clone();
+        if name.is_empty() || ids.is_empty() {
+            return;
+        }
+        let r = {
+            let st = self.state.borrow();
+            let Some(cat) = &st.catalog else { return };
+            let color = TAG_COLORS[st.tag_list.len() % TAG_COLORS.len()];
+            db::create_tag(&cat.conn, name, color).and_then(|t| db::set_tag(&cat.conn, &ids, t, true))
+        };
+        if let Err(e) = r {
+            self.toast(&format!("Could not make the tag: {e}"));
+            return;
+        }
+        self.insp.tag_entry.set_text("");
+        self.tags_set();
+    }
+
+    /// After tags were set: the dots, the sidebar's counts and the pane.
+    fn tags_set(self: &Rc<Self>) {
+        self.refresh_tags();
+        self.redraw_selected_tags();
+        self.fill_inspector();
+    }
+
+    fn inspect_copies(&self, rows: &[Row]) {
+        let w = &self.insp;
+        w.copies_list.remove_all();
+        let set = match rows {
+            [one] if one.dupes => one.id.and_then(|id| {
+                let st = self.state.borrow();
+                let conn = &st.catalog.as_ref()?.conn;
+                let hash = db::dupe_hash_of(conn, id)?;
+                let set = db::dupe_sets(conn, Some(&hash)).ok()?.into_iter().next()?;
+                Some(set.copies.into_iter().filter(|e| e.id != id).collect::<Vec<_>>())
+            }),
+            _ => None,
+        };
+        let Some(copies) = set.filter(|c| !c.is_empty()) else {
+            w.copies_group.set_visible(false);
+            return;
+        };
+        w.copies_group.set_visible(true);
+        w.copies_group.set_description(Some(&plural(copies.len() as i64, "other copy in the catalog", "other copies in the catalog")));
+        for e in copies.iter().take(COPIES_SHOWN) {
+            let vol = self.volume(e.volume_id);
+            let parent = ops::parent_rel(&e.path);
+            let disk = vol.as_ref().map(|v| v.vol.name.clone()).unwrap_or_default();
+            let mut place = if parent.is_empty() { disk } else { format!("{disk} › {}", parent.replace('/', " › ")) };
+            if vol.is_some_and(|v| v.root.is_none()) {
+                place.push_str(" (not attached)");
+            }
+            let r = adw::ActionRow::builder()
+                .title(glib::markup_escape_text(&e.name))
+                .subtitle(glib::markup_escape_text(&place))
+                .title_lines(1)
+                .subtitle_lines(2)
+                .build();
+            w.copies_list.append(&r);
+        }
+        if copies.len() > COPIES_SHOWN {
+            let more = adw::ActionRow::builder().title(format!("And {} more", copies.len() - COPIES_SHOWN)).css_classes(["dim-label"]).build();
+            w.copies_list.append(&more);
+        }
+    }
+}
+
+fn disk_text(v: &super::VolumeState) -> String {
+    match &v.root {
+        Some(root) => format!("{}, attached at {}", v.vol.name, root.display()),
+        None => format!("{}, not attached", v.vol.name),
+    }
+}

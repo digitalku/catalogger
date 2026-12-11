@@ -1027,6 +1027,12 @@ pub fn subtree_files(conn: &Connection, volume_id: i64, path: &str, filter: Opti
     Ok(Flat { entries, total, bytes, excluded })
 }
 
+/// How many entries (files, folders, links) are indexed below `path`.
+pub fn count_below(conn: &Connection, volume_id: i64, path: &str) -> Result<i64> {
+    let (lo, hi) = below_range(path);
+    conn.query_row("SELECT COUNT(*) FROM entries WHERE volume_id = ?1 AND path > ?2 AND path < ?3", params![volume_id, lo, hi], |r| r.get(0))
+}
+
 /// Search by name; `filter` (an SQL condition on `e.name`) keeps only files
 /// of those types.
 pub fn search(conn: &Connection, query: &str, volume_id: Option<i64>, filter: Option<&str>, limit: usize) -> Result<Vec<Entry>> {
@@ -1165,6 +1171,8 @@ mod tests {
         // The whole disk, capped: the total still counts everything.
         let f = subtree_files(&c, v, "", None, 2).unwrap();
         assert_eq!((f.entries.len(), f.total, f.bytes), (2, 5, 31));
+        assert_eq!(count_below(&c, v, "P").unwrap(), 5);
+        assert_eq!(count_below(&c, v, "").unwrap(), 9);
         // Search with a filter leaves out other files and folders.
         assert_eq!(search(&c, "P", None, None, 10).unwrap().len(), 7);
         let docs = crate::filetype::TypeFilter::from_id("documents").sql("e.name");

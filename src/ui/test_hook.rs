@@ -13,10 +13,14 @@
 //! search:TEXT          search ("" ends the search)
 //! view                 switch between grid and list
 //! tag:NAME             tag the selection with NAME
+//! inspector:1|0        show or hide the inspector
+//! itag:NAME            type NAME in the inspector's tag field and press Enter
+//! untag:NAME           take tag NAME off what the inspector shows (its ×)
+//! unselect             clear the selection
 //! showtag:NAME         list what carries the tag NAME
 //! keep:N               keep copy N of the first set of identical files, trash the rest
 //! drop:PATH,…>REL      drop files on folder REL of the current disk
-//! select:N             select the N-th item
+//! select:N|all         select the N-th item, or every item
 //! action:NAME          activate win.NAME
 //! vaction:NAME:N       activate win.NAME for the N-th disk
 //! close                close the dialog on top
@@ -82,7 +86,7 @@ pub fn start(app: &Rc<App>) {
                 }
                 "view" => app.toggle_view(),
                 "tag" => {
-                    // Tags the selection with NAME (made if new), as the Tags… dialog does.
+                    // Tags the selection with NAME (made if new), straight in the catalog.
                     let ids: Vec<i64> = app.selected_rows().iter().filter_map(|r| r.id).collect();
                     if let Some(cat) = &app.state.borrow().catalog
                         && let Ok(t) = crate::db::create_tag(&cat.conn, arg, crate::db::TAG_COLORS[ids.len() % 8])
@@ -93,6 +97,26 @@ pub fn start(app: &Rc<App>) {
                     app.reload_view();
                 }
                 "showtag" => app.show_tag(arg),
+                "inspector" => {
+                    if arg == "1" {
+                        app.show_inspector();
+                    } else {
+                        app.br.inspector_split.set_show_sidebar(false);
+                    }
+                }
+                "itag" => {
+                    app.insp.tag_entry.set_text(arg);
+                    app.insp.tag_entry.emit_activate();
+                }
+                "untag" => {
+                    let id = app.state.borrow().tag_list.iter().find(|t| t.name.eq_ignore_ascii_case(arg)).map(|t| t.id);
+                    if let Some(id) = id {
+                        app.apply_tag(id, false);
+                    }
+                }
+                "unselect" => {
+                    app.br.selection.unselect_all();
+                }
                 "keep" => {
                     // Keep copy N of the first open set of identical files, trash the others.
                     let set = app.state.borrow().catalog.as_ref().and_then(|c| crate::db::dupe_sets(&c.conn, None).ok()).and_then(|s| s.into_iter().next());
@@ -153,7 +177,11 @@ pub fn start(app: &Rc<App>) {
                     }
                 }
                 "select" => {
-                    app.br.selection.select_item(arg.parse().unwrap_or(0), true);
+                    if arg == "all" {
+                        app.br.selection.select_all();
+                    } else {
+                        app.br.selection.select_item(arg.parse().unwrap_or(0), true);
+                    }
                 }
                 "action" => {
                     let _ = WidgetExt::activate_action(&app.window, &format!("win.{arg}"), None);

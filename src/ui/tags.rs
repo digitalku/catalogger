@@ -1,5 +1,5 @@
 //! Tags: coloured labels on files and folders, kept in the catalog. The
-//! Tags… dialog sets them on the selection; the sidebar lists them, and a
+//! inspector sets them (`inspector.rs`); the sidebar lists them, and a
 //! click lists what carries one (a `tag:` search).
 
 use super::browser::{Row, row_of};
@@ -93,6 +93,8 @@ impl App {
             row.set_tooltip_text(Some(&format!("Everything tagged “{}”", t.name)));
             list.append(&row);
         }
+        // A renamed, recoloured or deleted tag shows there too.
+        self.refresh_inspector();
     }
 
     pub(super) fn setup_tags(self: &Rc<Self>) {
@@ -139,7 +141,7 @@ impl App {
     }
 
     /// Redraws the selected rows after their tags changed, keeping the selection.
-    fn redraw_selected_tags(&self) {
+    pub(super) fn redraw_selected_tags(&self) {
         let bs = self.br.selection.selection();
         let positions: Vec<u32> = (0..bs.size()).map(|i| bs.nth(i as u32)).collect();
         let mut rows: Vec<(u32, Row)> = positions.iter().filter_map(|&p| Some((p, self.br.store.item(p).as_ref().and_then(row_of)?))).collect();
@@ -152,100 +154,6 @@ impl App {
             self.br.store.splice(p, 1, &[glib::BoxedAnyObject::new(r)]);
             self.br.selection.select_item(p, false);
         }
-    }
-
-    /// Tags…: a check per tag for the selected items, and a row to make one.
-    pub fn show_tags_dialog(self: &Rc<Self>) {
-        let ids: Vec<i64> = self.selected_rows().iter().filter_map(|r| r.id).collect();
-        if ids.is_empty() {
-            return;
-        }
-        let n = ids.len();
-        let d = adw::AlertDialog::new(
-            Some("Tags"),
-            Some(&if n == 1 { "Tags of the selected item".to_string() } else { format!("Tags of the {n} selected items") }),
-        );
-        let list = gtk::ListBox::builder().css_classes(["boxed-list"]).selection_mode(gtk::SelectionMode::None).build();
-        let new_row = adw::EntryRow::builder().title("New tag").show_apply_button(true).build();
-        let boxed = gtk::Box::builder().orientation(gtk::Orientation::Vertical).spacing(12).build();
-        let scroller = gtk::ScrolledWindow::builder()
-            .hscrollbar_policy(gtk::PolicyType::Never)
-            .propagate_natural_height(true)
-            .max_content_height(360)
-            .child(&list)
-            .build();
-        boxed.append(&scroller);
-        let new_list = gtk::ListBox::builder().css_classes(["boxed-list"]).selection_mode(gtk::SelectionMode::None).build();
-        new_list.append(&new_row);
-        boxed.append(&new_list);
-        d.set_extra_child(Some(&boxed));
-        d.add_response("done", "Done");
-        d.set_default_response(Some("done"));
-        d.set_close_response("done");
-
-        let ids = Rc::new(ids);
-        let fill: Rc<dyn Fn()> = Rc::new({
-            let weak = Rc::downgrade(self);
-            let list = list.downgrade();
-            let ids = ids.clone();
-            move || {
-                let (Some(app), Some(list)) = (weak.upgrade(), list.upgrade()) else { return };
-                while let Some(c) = list.first_child() {
-                    list.remove(&c);
-                }
-                let (tags, have) = {
-                    let st = app.state.borrow();
-                    let Some(cat) = &st.catalog else { return };
-                    (st.tag_list.clone(), db::tags_of(&cat.conn, &ids).unwrap_or_default())
-                };
-                list.set_visible(!tags.is_empty());
-                for t in tags {
-                    let with = ids.iter().filter(|id| have.get(id).is_some_and(|v| v.contains(&t.id))).count();
-                    let check = gtk::CheckButton::builder().active(with == ids.len()).inconsistent(with > 0 && with < ids.len()).valign(gtk::Align::Center).build();
-                    let row = adw::ActionRow::builder().title(glib::markup_escape_text(&t.name)).activatable_widget(&check).build();
-                    row.add_prefix(&check);
-                    row.add_suffix(&dot(&t.color));
-                    let weak = Rc::downgrade(&app);
-                    let ids = ids.clone();
-                    check.connect_toggled(move |c| {
-                        let Some(app) = weak.upgrade() else { return };
-                        c.set_inconsistent(false);
-                        if let Some(cat) = &app.state.borrow().catalog {
-                            let _ = db::set_tag(&cat.conn, &ids, t.id, c.is_active());
-                        }
-                        app.refresh_tags();
-                        app.redraw_selected_tags();
-                    });
-                    list.append(&row);
-                }
-            }
-        });
-        fill();
-
-        let weak = Rc::downgrade(self);
-        let fill2 = fill.clone();
-        new_row.connect_apply(move |entry| {
-            let Some(app) = weak.upgrade() else { return };
-            let name = entry.text().trim().to_string();
-            if name.is_empty() {
-                return;
-            }
-            let r = {
-                let st = app.state.borrow();
-                let Some(cat) = &st.catalog else { return };
-                let color = TAG_COLORS[st.tag_list.len() % TAG_COLORS.len()];
-                db::create_tag(&cat.conn, &name, color).and_then(|t| db::set_tag(&cat.conn, &ids, t, true))
-            };
-            if let Err(e) = r {
-                app.toast(&format!("Could not make the tag: {e}"));
-                return;
-            }
-            entry.set_text("");
-            app.refresh_tags();
-            app.redraw_selected_tags();
-            fill2();
-        });
-        d.present(Some(&self.window));
     }
 
     pub fn rename_tag(self: &Rc<Self>, id: i64) {

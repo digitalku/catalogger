@@ -6,6 +6,7 @@ mod browser;
 mod dialogs;
 mod dnd;
 mod flat;
+mod inspector;
 mod jobs;
 mod review;
 mod sidebar;
@@ -155,6 +156,7 @@ pub struct App {
     pub welcome: welcome::Widgets,
     pub side: sidebar::Widgets,
     pub br: browser::Widgets,
+    pub insp: inspector::Widgets,
     pub split: adw::NavigationSplitView,
     pub state: RefCell<State>,
 }
@@ -232,6 +234,12 @@ impl App {
 
         let side = sidebar::build();
         let br = browser::build(&config);
+        let insp = inspector::build();
+        br.inspector_split.set_sidebar(Some(&insp.root));
+        // A narrow window shows the inspector over the files.
+        let narrow = adw::Breakpoint::new(adw::BreakpointCondition::parse("max-width: 900sp").expect("breakpoint"));
+        narrow.add_setter(&br.inspector_split, "collapsed", Some(&true.to_value()));
+        window.add_breakpoint(narrow);
         let split = adw::NavigationSplitView::builder()
             .min_sidebar_width(240.0)
             .max_sidebar_width(320.0)
@@ -247,6 +255,7 @@ impl App {
             welcome,
             side,
             br,
+            insp,
             split,
             state: RefCell::new(State {
                 config,
@@ -280,6 +289,7 @@ impl App {
             }),
         });
         app.setup_flat();
+        app.setup_inspector();
         app.setup_tabs();
         app.setup_actions();
         app.setup_welcome();

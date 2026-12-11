@@ -75,7 +75,15 @@ even when the disk sits in a drawer. Files open once their disk is attached.
   for byte first), or ignore a set (until a further copy appears). Files with
   copies carry a small mark; **Show Identical Copies** in the item menu.
   Preferences: smallest file checked (1 MB).
-- **Tags**: coloured tags on files and folders (item menu → **Tags…**), kept
+- **Inspector** (Ctrl+I, or the button at the right of the header): a pane
+  beside the files showing the selection, or the folder on screen when nothing
+  is selected. It shows a preview, size, items inside, date, location, the disk
+  and whether it is attached, why a folder is not indexed, and identical
+  copies. Several items selected show their count and total size.
+- **Tags**: coloured tags on files and folders, set in the inspector. Type a
+  name and press Enter to add a tag (it is made if new). Click an offered tag
+  to add it, or × to take one off. With several items selected, a tag on only
+  some of them shows "1 of 4", and + puts it on the rest. Tags are kept
   in the catalog, so they work with the disk away. Tagged items show dots; the
   sidebar lists the tags, and a click lists everything with one, on every disk.
   Search understands `tag:name` (`tag:"two words"`), alone or with names.
@@ -105,6 +113,7 @@ even when the disk sits in a drawer. Files open once their disk is attached.
 | Ctrl+Shift+C | Copy path |
 | Ctrl+1 | Grid or list |
 | Ctrl+B | Flat View |
+| Ctrl+I | Inspector (shows it with the tag field focused; Escape goes back to the files) |
 | Ctrl+T, Ctrl+W | New tab (a copy of this one), close tab |
 | Ctrl+Shift+T | Reopen the tab closed last |
 | Ctrl+Enter, middle click | Open a folder in a new tab |

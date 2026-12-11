@@ -42,7 +42,7 @@ Steps (full list in `src/ui/test_hook.rs`): `open:` `new:` `add:PATH|NAME|PATS`
 `tab:new|close|reopen|N|open:REL`
 `filter:KIND|.EXT,.EXT` `cap:N` (flat view's row cap) `scroll:FRACTION`
 `select:N|all` `unselect` `inspector:1|0` `itag:NAME` (typed in the
-inspector's tag field) `untag:NAME` `action:NAME`
+inspector's tag field) `untag:NAME` `note:TEXT` (`\n` for a new line) `action:NAME`
 `vaction:NAME:N` `close` `respond:ID` `wait:S` `idle` (also waits for
 thumbnail jobs) `snap:NAME` `run:SHELL` `quit`. Steps are split
 on `;`, so `run:` cannot contain one; put such commands in a script file.

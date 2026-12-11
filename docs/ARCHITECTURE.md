@@ -27,14 +27,15 @@ binary, no build script, no GObject subclasses, no `.ui` files.
 | `ui/tabs.rs` | Tabs: `AdwTabView` pages with empty boxes, the one `body` moved into the selected page; per-tab history swapped in and out of `State::history`; new/close/reopen, drops on tabs, remembered tabs | yes |
 | `ui/dnd.rs` | Drag sources on cells, drop targets (folder cells, view background, crumbs, disks), move/copy rule, spring-loaded folders | yes |
 | `ui/tags.rs` | Tag dots, sidebar Tags section, tag rename/colour/delete, `redraw_selected_tags` | yes |
-| `ui/inspector.rs` | The right pane (`AdwOverlaySplitView` around the tabs, `br.inspector_split`, collapsed below 900sp): the selection or the folder on screen, its details, tags set in place (`apply_tag`, `target` ids), identical copies; filled 80 ms after selection changes, only while shown | yes |
+| `ui/protect.rs` | Catalog folders (`KIND_CATALOG`): `rows_allowed`/`paths_allowed` (refuse copy, move or delete of a catalog, delete of a folder holding one, any change to the folder holding the open catalog), `refuse_open` (toast with Open Catalog). Detection is `CatalogDir::is_catalog` in the scanner, `ops::folder_kind` and `live_rows`; `load_location` sends places inside a catalog to its parent | yes |
+| `ui/inspector.rs` | The right pane (`AdwOverlaySplitView` around the tabs, `br.inspector_split`, collapsed below 900sp): the selection or the folder on screen, its details, tags set in place (`apply_tag`, `target` ids), the note (`note_ids`, saved 600 ms after typing, on focus out and before the selection or catalog changes: `save_note`, `drop_note`), identical copies; filled 80 ms after selection changes, only while shown | yes |
 | `ui/review.rs` | Identical Files review window: keep one (byte check, trash or delete), ignore | yes |
 | `ui/actions.rs` | All `win.*` actions, shortcuts, `update_actions` (enabled states) | yes |
 | `ui/jobs.rs` | Scan queue (with the duplicate phase's progress and notice), thumbnail jobs, mount watch, folder sync, `run_op`/`run_paste`, `apply_outcome` | yes |
 | `ui/dialogs.rs` | Add disk, remove disk, disk properties, preferences, name prompt, confirm, about | yes |
 | `ui/test_hook.rs` | `CATALOGGER_TEST` script runner + window snapshots | yes |
 
-The non-GTK modules carry the unit tests (`cargo test`, 18 tests, temp dirs).
+The non-GTK modules carry the unit tests (`cargo test`, 21 tests, temp dirs).
 
 ## UI structure
 

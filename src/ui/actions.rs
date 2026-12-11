@@ -104,7 +104,7 @@ impl App {
             match rows.as_slice() {
                 [one] => app.activate_row(one),
                 many => {
-                    for r in many.iter().filter(|r| !r.is_dir()) {
+                    for r in many.iter().filter(|r| !r.is_folder_like()) {
                         app.open_row(r);
                     }
                 }
@@ -206,6 +206,9 @@ impl App {
         self.action("rename", |app| {
             let rows = app.selected_rows();
             let [row] = rows.as_slice() else { return };
+            if !app.rows_allowed(&rows, super::protect::Op::Move) {
+                return;
+            }
             let Some(root) = app.volume(row.volume_id).and_then(|v| v.root) else { return };
             let row = row.clone();
             app.ask_name(&format!("Rename “{}”", row.name), &row.name.clone(), "Rename", move |app, name| {
@@ -217,7 +220,7 @@ impl App {
         self.action("trash", |app| app.remove_selected(false));
         self.action("delete", |app| {
             let n = app.selected_rows().len();
-            if n == 0 {
+            if n == 0 || !app.rows_allowed(&app.selected_rows(), super::protect::Op::Remove) {
                 return;
             }
             let what = if n == 1 { format!("“{}”", app.selected_rows()[0].name) } else { format!("{n} items") };
@@ -279,6 +282,10 @@ impl App {
     }
 
     fn to_clipboard(self: &Rc<Self>, cut: bool) {
+        let op = if cut { super::protect::Op::Move } else { super::protect::Op::Copy };
+        if !self.rows_allowed(&self.selected_rows(), op) {
+            return;
+        }
         let mut items = Vec::new();
         for r in self.selected_rows() {
             let Some(root) = self.volume(r.volume_id).and_then(|v| v.root) else {
@@ -299,6 +306,9 @@ impl App {
 
     fn remove_selected(self: &Rc<Self>, permanently: bool) {
         let rows = self.selected_rows();
+        if !self.rows_allowed(&rows, super::protect::Op::Remove) {
+            return;
+        }
         let Some(first) = rows.first() else { return };
         let volume_id = first.volume_id;
         let Some(root) = self.volume(volume_id).and_then(|v| v.root) else { return };
@@ -398,7 +408,6 @@ impl App {
         self.set_enabled("show-folder-in-files", browse && loc_online);
         self.set_enabled("open", !rows.is_empty());
         // One file: the portal's chooser handles one file per dialog.
-        self.set_enabled("open-with", online_rows && rows.len() == 1 && !rows[0].is_dir());
         self.set_enabled("reveal", rows.len() == 1 && self.long_list());
         // Flat view lists from the catalog: not in a folder read from the disk.
         self.set_enabled("flat", browse && listing == Listing::Catalog);
@@ -419,6 +428,10 @@ impl App {
         self.set_enabled("copy-path", !rows.is_empty());
         self.set_enabled("tags", !rows.is_empty() && rows.iter().all(|r| r.id.is_some()));
         self.set_enabled("show-copies", rows.len() == 1 && rows[0].dupes);
+        // Catalog folders are shown, never changed (`protect.rs`).
+        let catalogs = rows.iter().any(|r| r.is_catalog());
+        let online_rows = online_rows && !catalogs;
+        self.set_enabled("open-with", online_rows && rows.len() == 1 && !rows[0].is_dir());
         self.set_enabled("copy", online_rows && !busy);
         self.set_enabled("cut", online_rows && !busy);
         self.set_enabled("paste", target && clip && !busy);

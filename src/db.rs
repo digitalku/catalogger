@@ -11,12 +11,14 @@ pub const KIND_DIR: i64 = 1;
 /// A folder matched by an exclude pattern: listed, its contents never indexed.
 pub const KIND_EXCLUDED: i64 = 2;
 pub const KIND_LINK: i64 = 3;
+/// A Catalogger catalog folder on the disk: never indexed inside, protected.
+pub const KIND_CATALOG: i64 = 4;
 
 pub fn is_dir_kind(kind: i64) -> bool {
     kind == KIND_DIR || kind == KIND_EXCLUDED
 }
 
-const SCHEMA_VERSION: i64 = 3;
+const SCHEMA_VERSION: i64 = 5;
 
 /// Folders listed but never indexed in a new catalog. The owner can remove them.
 pub const DEFAULT_EXCLUDES: &[&str] = &[
@@ -236,7 +238,58 @@ fn migrate(conn: &Connection) -> Result<()> {
              COMMIT;",
         )?;
     }
+    if version < 4 {
+        // Kind 4 (a catalog folder on the disk) is new; older builds must
+        // not read a catalog that may hold it. Folders already indexed turn
+        // into it on their next scan or sync.
+        conn.execute_batch("PRAGMA user_version = 4;")?;
+    }
+    if version < 5 {
+        conn.execute_batch(
+            "BEGIN;
+             CREATE TABLE notes (
+               entry_id INTEGER PRIMARY KEY REFERENCES entries(id) ON DELETE CASCADE,
+               text TEXT NOT NULL,
+               updated_at INTEGER NOT NULL
+             );
+             CREATE VIRTUAL TABLE notes_fts USING fts5 (
+               text, content = 'notes', content_rowid = 'entry_id', tokenize = 'trigram'
+             );
+             CREATE TRIGGER notes_ai AFTER INSERT ON notes BEGIN
+               INSERT INTO notes_fts (rowid, text) VALUES (new.entry_id, new.text);
+             END;
+             CREATE TRIGGER notes_ad AFTER DELETE ON notes BEGIN
+               INSERT INTO notes_fts (notes_fts, rowid, text) VALUES ('delete', old.entry_id, old.text);
+             END;
+             CREATE TRIGGER notes_au AFTER UPDATE ON notes BEGIN
+               INSERT INTO notes_fts (notes_fts, rowid, text) VALUES ('delete', old.entry_id, old.text);
+               INSERT INTO notes_fts (rowid, text) VALUES (new.entry_id, new.text);
+             END;
+             PRAGMA user_version = 5;
+             COMMIT;",
+        )?;
+    }
     Ok(())
+}
+
+/// Whether `path` is a Catalogger index: an SQLite file with its tables.
+/// Opened read-only; anything else (another app's database, not SQLite at
+/// all, unreadable) is not.
+pub fn is_catalogger_db(path: &Path) -> bool {
+    use std::io::Read;
+    let mut head = [0u8; 16];
+    let sqlite = std::fs::File::open(path).and_then(|mut f| f.read_exact(&mut head)).is_ok() && &head == b"SQLite format 3\0";
+    if !sqlite {
+        return false;
+    }
+    let flags = rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY | rusqlite::OpenFlags::SQLITE_OPEN_NO_MUTEX;
+    let Ok(conn) = Connection::open_with_flags(path, flags) else { return false };
+    conn.query_row(
+        "SELECT COUNT(*) FROM sqlite_master WHERE type = 'table' AND name IN ('meta', 'volumes', 'entries')",
+        [],
+        |r| r.get::<_, i64>(0),
+    )
+    .is_ok_and(|n| n == 3)
 }
 
 // ---- meta -------------------------------------------------------------------
@@ -417,7 +470,7 @@ pub fn refresh_volume_stats(conn: &Connection, id: i64) -> Result<()> {
     conn.execute(
         "UPDATE volumes SET
            file_count = (SELECT COUNT(*) FROM entries WHERE volume_id = ?1 AND kind IN (0, 3)),
-           dir_count = (SELECT COUNT(*) FROM entries WHERE volume_id = ?1 AND kind IN (1, 2) AND path <> ''),
+           dir_count = (SELECT COUNT(*) FROM entries WHERE volume_id = ?1 AND kind IN (1, 2, 4) AND path <> ''),
            total_size = COALESCE((SELECT size FROM entries WHERE volume_id = ?1 AND path = ''), 0)
          WHERE id = ?1",
         [id],
@@ -491,7 +544,7 @@ pub fn entry_by_path(conn: &Connection, volume_id: i64, path: &str) -> Result<Op
 pub fn children(conn: &Connection, volume_id: i64, parent_id: i64) -> Result<Vec<Entry>> {
     let mut st = conn.prepare_cached(&format!(
         "SELECT {ENTRY_COLS} FROM entries e WHERE e.volume_id = ?1 AND e.parent_id = ?2
-         ORDER BY CASE WHEN e.kind IN (1, 2) THEN 0 ELSE 1 END, e.name COLLATE NOCASE"
+         ORDER BY CASE WHEN e.kind IN (1, 2, 4) THEN 0 ELSE 1 END, e.name COLLATE NOCASE"
     ))?;
     let rows = st.query_map(params![volume_id, parent_id], entry_from_row)?;
     rows.collect()
@@ -625,17 +678,17 @@ pub fn max_entry_id(conn: &Connection) -> Result<i64> {
 }
 
 /// Before the entries of `path` not seen in this scan (`generation`) are
-/// forgotten: the tags of each that has exactly one look-alike (kind, size,
-/// mtime) among the entries added since `max_before` move to it, so a file
-/// renamed or moved outside Catalogger keeps its tags. Ambiguous matches
-/// carry nothing.
-pub fn carry_tags(conn: &Connection, volume_id: i64, path: &str, generation: i64, max_before: i64) -> Result<usize> {
+/// forgotten: the tags and note of each that has exactly one look-alike
+/// (kind, size, mtime) among the entries added since `max_before` move to it,
+/// so a file renamed or moved outside Catalogger keeps them. Ambiguous
+/// matches carry nothing.
+pub fn carry_marks(conn: &Connection, volume_id: i64, path: &str, generation: i64, max_before: i64) -> Result<usize> {
     let mut st = conn.prepare(&format!(
         "SELECT s.id, n.id FROM entries s
          JOIN entries n ON n.volume_id = s.volume_id AND n.id > ?4 AND n.kind = s.kind
                        AND n.size = s.size AND n.mtime IS s.mtime
          WHERE s.volume_id = ?1 AND s.generation < ?3 AND {}
-           AND EXISTS (SELECT 1 FROM entry_tags WHERE entry_id = s.id)",
+           AND (EXISTS (SELECT 1 FROM entry_tags WHERE entry_id = s.id) OR EXISTS (SELECT 1 FROM notes WHERE entry_id = s.id))",
         subtree_cond(2).replace("path", "s.path")
     ))?;
     let pairs: Vec<(i64, i64)> = st.query_map(params![volume_id, path, generation, max_before], |r| Ok((r.get(0)?, r.get(1)?)))?.collect::<Result<_>>()?;
@@ -644,15 +697,27 @@ pub fn carry_tags(conn: &Connection, volume_id: i64, path: &str, generation: i64
     for &(s, n) in &pairs {
         if count(&|p| p.0, s) == 1 && count(&|p| p.1, n) == 1 {
             conn.execute("UPDATE OR IGNORE entry_tags SET entry_id = ?2 WHERE entry_id = ?1", params![s, n])?;
+            conn.execute("UPDATE OR IGNORE notes SET entry_id = ?2 WHERE entry_id = ?1", params![s, n])?;
             moved += 1;
         }
     }
     Ok(moved)
 }
 
-/// Gives the entries copied from `from` (volume, path) to `to` the tags of
-/// their originals, matched by their path below the copied item.
-pub fn copy_tags(conn: &Connection, from: (i64, &str), to: (i64, &str)) -> Result<()> {
+/// Gives the entries copied from `from` (volume, path) to `to` the tags and
+/// notes of their originals, matched by their path below the copied item.
+pub fn copy_marks(conn: &Connection, from: (i64, &str), to: (i64, &str)) -> Result<()> {
+    conn.execute(
+        &format!(
+            "INSERT OR IGNORE INTO notes (entry_id, text, updated_at)
+             SELECT d.id, t.text, t.updated_at FROM notes t
+             JOIN entries s ON s.id = t.entry_id
+             JOIN entries d ON d.volume_id = ?3 AND d.path = ?4 || substr(s.path, length(?2) + 1)
+             WHERE s.volume_id = ?1 AND {}",
+            subtree_cond(2).replace("path", "s.path")
+        ),
+        params![from.0, from.1, to.0, to.1],
+    )?;
     conn.execute(
         &format!(
             "INSERT OR IGNORE INTO entry_tags (entry_id, tag_id)
@@ -665,6 +730,67 @@ pub fn copy_tags(conn: &Connection, from: (i64, &str), to: (i64, &str)) -> Resul
         params![from.0, from.1, to.0, to.1],
     )?;
     Ok(())
+}
+
+// ---- notes ------------------------------------------------------------------
+
+/// The notes of each of `entry_ids` that has one.
+pub fn notes_of(conn: &Connection, entry_ids: &[i64]) -> Result<std::collections::HashMap<i64, String>> {
+    let mut st = conn.prepare_cached("SELECT text FROM notes WHERE entry_id = ?1")?;
+    let mut out = std::collections::HashMap::new();
+    for id in entry_ids {
+        if let Some(t) = st.query_row([id], |r| r.get::<_, String>(0)).optional()? {
+            out.insert(*id, t);
+        }
+    }
+    Ok(out)
+}
+
+/// Sets the same note on entries; an empty (or blank) note removes it.
+pub fn set_note(conn: &Connection, entry_ids: &[i64], text: &str) -> Result<()> {
+    let blank = text.trim().is_empty();
+    in_tx(conn, |tx| {
+        let mut del = tx.prepare_cached("DELETE FROM notes WHERE entry_id = ?1")?;
+        let mut put = tx.prepare_cached(
+            "INSERT INTO notes (entry_id, text, updated_at) VALUES (?1, ?2, ?3)
+             ON CONFLICT (entry_id) DO UPDATE SET text = excluded.text, updated_at = excluded.updated_at
+             WHERE text <> excluded.text",
+        )?;
+        for id in entry_ids {
+            if blank {
+                del.execute([id])?;
+            } else {
+                put.execute(params![id, text, now()])?;
+            }
+        }
+        Ok(())
+    })
+}
+
+/// For search results found by a note: the matching part of it, with
+/// `[` `]` around the match, by entry id.
+pub fn note_snippets(conn: &Connection, query: &str, entry_ids: &[i64]) -> Result<std::collections::HashMap<i64, String>> {
+    let words: Vec<String> = query_words(query)
+        .into_iter()
+        .filter_map(|w| match w.strip_prefix("note:") {
+            Some(n) => Some(n.to_string()),
+            None => (!w.starts_with("tag:") && !w.contains(['*', '?'])).then_some(w),
+        })
+        .filter(|w| w.chars().count() >= 3)
+        .collect();
+    let mut out = std::collections::HashMap::new();
+    if words.is_empty() {
+        return Ok(out);
+    }
+    // Any of the words: the snippet shows whichever matched.
+    let q = words.iter().map(|w| fts_phrase(w)).collect::<Vec<_>>().join(" OR ");
+    let mut st = conn.prepare_cached("SELECT snippet(notes_fts, 0, '[', ']', '…', 40) FROM notes_fts WHERE notes_fts MATCH ?1 AND rowid = ?2")?;
+    for id in entry_ids {
+        if let Some(s) = st.query_row(params![q, id], |r| r.get::<_, String>(0)).optional()? {
+            out.insert(*id, s.replace('\n', " "));
+        }
+    }
+    Ok(out)
 }
 
 // ---- duplicates -------------------------------------------------------------
@@ -969,6 +1095,11 @@ fn like_escape(s: &str) -> String {
 /// against the whole name, as in `*.mkv`), fall back to `LIKE`.
 /// Splits a query into words; double quotes keep spaces in one
 /// (`tag:"summer 2024"`).
+/// A word as an FTS5 phrase (quoted, so its characters are not syntax).
+fn fts_phrase(word: &str) -> String {
+    format!("\"{}\"", word.replace('"', "\"\""))
+}
+
 fn query_words(query: &str) -> Vec<String> {
     let mut words = Vec::new();
     let mut cur = String::new();
@@ -990,7 +1121,6 @@ fn query_words(query: &str) -> Vec<String> {
     words
 }
 
-/// Searches names; `tag:NAME` terms keep only entries with that tag.
 /// What flat view lists below a folder.
 pub struct Flat {
     /// Files and links below the folder, by path, at most `limit`.
@@ -1027,49 +1157,60 @@ pub fn subtree_files(conn: &Connection, volume_id: i64, path: &str, filter: Opti
     Ok(Flat { entries, total, bytes, excluded })
 }
 
+/// The catalog folders at `path` or below it, by their paths.
+pub fn catalogs_below(conn: &Connection, volume_id: i64, path: &str) -> Result<Vec<String>> {
+    let (lo, hi) = below_range(path);
+    let mut st = conn.prepare_cached(
+        "SELECT path FROM entries WHERE volume_id = ?1 AND kind = 4 AND (path = ?4 OR (path > ?2 AND path < ?3)) ORDER BY path",
+    )?;
+    st.query_map(params![volume_id, lo, hi, path], |r| r.get(0))?.collect()
+}
+
 /// How many entries (files, folders, links) are indexed below `path`.
 pub fn count_below(conn: &Connection, volume_id: i64, path: &str) -> Result<i64> {
     let (lo, hi) = below_range(path);
     conn.query_row("SELECT COUNT(*) FROM entries WHERE volume_id = ?1 AND path > ?2 AND path < ?3", params![volume_id, lo, hi], |r| r.get(0))
 }
 
-/// Search by name; `filter` (an SQL condition on `e.name`) keeps only files
-/// of those types.
+/// Searches names and notes: every word must match a name or a note;
+/// `tag:NAME` keeps entries with that tag, `note:TEXT` those whose note has
+/// it. `filter` (an SQL condition on `e.name`) keeps only files of those types.
 pub fn search(conn: &Connection, query: &str, volume_id: Option<i64>, filter: Option<&str>, limit: usize) -> Result<Vec<Entry>> {
-    let mut fts = Vec::new();
-    let mut likes = Vec::new();
-    let mut tags = Vec::new();
+    // Each word narrows the results: a name or a note matching it.
+    let mut conds: Vec<String> = Vec::new();
+    let mut args: Vec<rusqlite::types::Value> = Vec::new();
     for word in query_words(query) {
         let word = word.as_str();
         if let Some(t) = word.strip_prefix("tag:").filter(|t| !t.is_empty()) {
-            tags.push(t.to_string());
+            conds.push("e.id IN (SELECT et.entry_id FROM entry_tags et JOIN tags t ON t.id = et.tag_id WHERE t.name = ?)".into());
+            args.push(t.to_string().into());
+        } else if let Some(n) = word.strip_prefix("note:").filter(|n| !n.is_empty()) {
+            if n.chars().count() < 3 {
+                conds.push("e.id IN (SELECT entry_id FROM notes WHERE text LIKE ? ESCAPE '\\')".into());
+                args.push(format!("%{}%", like_escape(n)).into());
+            } else {
+                conds.push("e.id IN (SELECT rowid FROM notes_fts WHERE notes_fts MATCH ?)".into());
+                args.push(fts_phrase(n).into());
+            }
         } else if word.contains(['*', '?']) {
-            likes.push(like_escape(word));
+            conds.push("e.name LIKE ? ESCAPE '\\'".into());
+            args.push(like_escape(word).into());
         } else if word.chars().count() < 3 {
-            likes.push(format!("%{}%", like_escape(word)));
+            conds.push("e.name LIKE ? ESCAPE '\\'".into());
+            args.push(format!("%{}%", like_escape(word)).into());
         } else {
-            fts.push(format!("\"{}\"", word.replace('"', "\"\"")));
+            conds.push(
+                "(e.id IN (SELECT rowid FROM entries_fts WHERE entries_fts MATCH ?) OR e.id IN (SELECT rowid FROM notes_fts WHERE notes_fts MATCH ?))"
+                    .into(),
+            );
+            args.push(fts_phrase(word).into());
+            args.push(fts_phrase(word).into());
         }
     }
-    if fts.is_empty() && likes.is_empty() && tags.is_empty() {
+    if conds.is_empty() {
         return Ok(Vec::new());
     }
-    let mut sql = format!("SELECT {ENTRY_COLS} FROM entries e");
-    let mut args: Vec<rusqlite::types::Value> = Vec::new();
-    if !fts.is_empty() {
-        sql.push_str(" JOIN entries_fts f ON f.rowid = e.id WHERE entries_fts MATCH ?");
-        args.push(fts.join(" ").into());
-    } else {
-        sql.push_str(" WHERE 1");
-    }
-    for l in likes {
-        sql.push_str(" AND e.name LIKE ? ESCAPE '\\'");
-        args.push(l.into());
-    }
-    for t in tags {
-        sql.push_str(" AND e.id IN (SELECT et.entry_id FROM entry_tags et JOIN tags t ON t.id = et.tag_id WHERE t.name = ?)");
-        args.push(t.into());
-    }
+    let mut sql = format!("SELECT {ENTRY_COLS} FROM entries e WHERE {}", conds.join(" AND "));
     sql.push_str(" AND e.path <> ''");
     if let Some(f) = filter {
         sql.push_str(&format!(" AND e.kind IN (0, 3) AND {f}"));
@@ -1202,7 +1343,7 @@ mod tests {
         // Copied: the copy of Trip gets the tags of what is inside.
         let trip2 = upsert_entry(&c, v, Some(root), "Trip 2", "Trip 2", KIND_DIR, 0, None, 1).unwrap();
         let a2 = upsert_entry(&c, v, Some(trip2), "a.jpg", "Trip 2/a.jpg", KIND_FILE, 10, Some(5), 1).unwrap();
-        copy_tags(&c, (v, "Trip"), (v, "Trip 2")).unwrap();
+        copy_marks(&c, (v, "Trip"), (v, "Trip 2")).unwrap();
         assert_eq!(tags_of(&c, &[a2]).unwrap()[&a2], vec![fav, summer]);
 
         // Renamed outside: b.jpg gone (old generation), c.jpg new with the same size and time.
@@ -1212,7 +1353,7 @@ mod tests {
             let _ = p;
         }
         let new_c = upsert_entry(&c, v, Some(root), "c.jpg", "c.jpg", KIND_FILE, 20, Some(6), 2).unwrap();
-        assert_eq!(carry_tags(&c, v, "", 2, before).unwrap(), 1);
+        assert_eq!(carry_marks(&c, v, "", 2, before).unwrap(), 1);
         delete_stale(&c, v, "", 2).unwrap();
         assert_eq!(tags_of(&c, &[new_c]).unwrap()[&new_c], vec![summer]);
         // Deleting an entry takes its tags along.
@@ -1220,5 +1361,54 @@ mod tests {
         assert_eq!(tags(&c).unwrap().iter().map(|t| t.count).collect::<Vec<_>>(), vec![1, 2]);
         delete_tag(&c, summer).unwrap();
         assert!(tags_of(&c, &[new_c]).unwrap().is_empty());
+    }
+
+    #[test]
+    fn notes_search_carry_copy() {
+        let (_d, c, v) = setup();
+        let root = upsert_entry(&c, v, None, "", "", KIND_DIR, 0, None, 1).unwrap();
+        let trip = upsert_entry(&c, v, Some(root), "Trip", "Trip", KIND_DIR, 0, None, 1).unwrap();
+        let a = upsert_entry(&c, v, Some(trip), "2024.pdf", "Trip/2024.pdf", KIND_FILE, 10, Some(5), 1).unwrap();
+        let b = upsert_entry(&c, v, Some(root), "b.jpg", "b.jpg", KIND_FILE, 20, Some(6), 1).unwrap();
+        let inv = upsert_entry(&c, v, Some(root), "invoice.txt", "invoice.txt", KIND_FILE, 30, Some(7), 1).unwrap();
+        set_note(&c, &[a], "Hotel invoice from Bali\nPaid in cash").unwrap();
+        set_note(&c, &[b], "the cat on the roof").unwrap();
+        let names = |q: &str| search(&c, q, None, None, 10).unwrap().into_iter().map(|e| e.name).collect::<Vec<_>>();
+        // A word matches a name or a note; every word must match one.
+        assert_eq!(names("invoice"), vec!["2024.pdf", "invoice.txt"]);
+        assert_eq!(names("invoice 2024"), vec!["2024.pdf"]);
+        assert_eq!(names("invoice bali"), vec!["2024.pdf"]);
+        assert_eq!(names("note:invoice"), vec!["2024.pdf"]);
+        assert_eq!(names("note:\"cat on\""), vec!["b.jpg"]);
+        assert_eq!(names("note:at"), vec!["b.jpg"], "short words: LIKE");
+        assert!(names("note:nothing").is_empty());
+        let snip = note_snippets(&c, "invoice", &[a, inv]).unwrap();
+        assert_eq!(snip.len(), 1);
+        assert!(snip[&a].contains("[invoice]") && !snip[&a].contains('\n'), "{}", snip[&a]);
+        // Changed and emptied notes leave the search too.
+        set_note(&c, &[b], "a dog").unwrap();
+        assert!(names("note:cat").is_empty());
+        assert_eq!(notes_of(&c, &[a, b, inv]).unwrap().len(), 2);
+        set_note(&c, &[b], "  ").unwrap();
+        assert!(names("dog").is_empty());
+        assert_eq!(notes_of(&c, &[b]).unwrap().len(), 0);
+
+        // Copied: the copy gets the note.
+        let trip2 = upsert_entry(&c, v, Some(root), "Trip 2", "Trip 2", KIND_DIR, 0, None, 1).unwrap();
+        let a2 = upsert_entry(&c, v, Some(trip2), "2024.pdf", "Trip 2/2024.pdf", KIND_FILE, 10, Some(5), 1).unwrap();
+        copy_marks(&c, (v, "Trip"), (v, "Trip 2")).unwrap();
+        assert!(notes_of(&c, &[a2]).unwrap()[&a2].starts_with("Hotel"));
+        // Renamed outside: the note moves to the one look-alike.
+        set_note(&c, &[inv], "keep me").unwrap();
+        let before = max_entry_id(&c).unwrap();
+        c.execute("UPDATE entries SET generation = 2 WHERE id <> ?1", [inv]).unwrap();
+        let renamed = upsert_entry(&c, v, Some(root), "bill.txt", "bill.txt", KIND_FILE, 30, Some(7), 2).unwrap();
+        assert_eq!(carry_marks(&c, v, "", 2, before).unwrap(), 1);
+        delete_stale(&c, v, "", 2).unwrap();
+        assert_eq!(notes_of(&c, &[renamed]).unwrap()[&renamed], "keep me");
+        assert_eq!(names("note:keep"), vec!["bill.txt"]);
+        // Deleted: the note goes with it, and out of the search.
+        delete_subtree(&c, v, "Trip").unwrap();
+        assert_eq!(names("note:hotel"), vec!["2024.pdf"], "only the copy is left");
     }
 }

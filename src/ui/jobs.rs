@@ -423,6 +423,10 @@ impl App {
     /// its progress shown where scans show theirs.
     pub fn run_paste(self: &Rc<Self>, items: Vec<ops::Item>, outside: Vec<PathBuf>, dest: ops::Item, cut: bool) {
         let Some(cat) = self.catalog_dir() else { return };
+        let paths: Vec<PathBuf> = items.iter().map(|i| ops::abs_path(&i.root, &i.rel)).chain(outside.iter().cloned()).collect();
+        if !self.paths_allowed(&paths, if cut { super::protect::Op::Move } else { super::protect::Op::Copy }) {
+            return;
+        }
         if self.state.borrow().busy {
             self.toast("Another operation is still running");
             return;

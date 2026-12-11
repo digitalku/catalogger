@@ -71,7 +71,12 @@ impl App {
                 app.br.selection.select_item(pos, true);
             }
             let mut files = Vec::new();
-            for r in app.selected_rows() {
+            let rows = app.selected_rows();
+            if let Some(c) = rows.iter().find(|r| r.is_catalog()) {
+                app.toast(&format!("“{}” is a Catalogger catalog and cannot be dragged", c.name));
+                return None;
+            }
+            for r in rows {
                 let vs = app.volume(r.volume_id)?;
                 let Some(root) = vs.root else {
                     app.toast(&format!("Attach “{}” to drag its files", vs.vol.name));

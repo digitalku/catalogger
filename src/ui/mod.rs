@@ -8,6 +8,7 @@ mod dnd;
 mod flat;
 mod inspector;
 mod jobs;
+mod protect;
 mod review;
 mod sidebar;
 mod tabs;
@@ -290,6 +291,7 @@ impl App {
         });
         app.setup_flat();
         app.setup_inspector();
+        app.setup_protect();
         app.setup_tabs();
         app.setup_actions();
         app.setup_welcome();
@@ -302,6 +304,7 @@ impl App {
         let weak = Rc::downgrade(&app);
         app.window.connect_close_request(move |w| {
             if let Some(app) = weak.upgrade() {
+                app.drop_note();
                 app.cancel_scans();
                 app.stop_all_thumbs();
                 app.save_tabs(false);
@@ -352,11 +355,18 @@ impl App {
         if !CatalogDir::is_catalog(&path) {
             self.error(
                 "Not a Catalog",
-                &format!("“{}” has no catalog in it. Choose the folder that holds catalog.db.", path.display()),
+                &format!("“{}” has no catalog in it. Choose the folder that holds catalogger.db.", path.display()),
             );
             return;
         }
+        // A note being typed goes into the catalog it was typed in.
+        self.drop_note();
         let dir = CatalogDir::new(&path);
+        // An old catalog's catalog.db becomes catalogger.db; read-only
+        // media keep the old name, which still opens.
+        if let Err(e) = dir.upgrade_name() {
+            eprintln!("catalogger: kept catalog.db in {}: {e}", path.display());
+        }
         let conn = match db::open(&dir.db_path()) {
             Ok(c) => c,
             Err(e) => {
@@ -414,6 +424,7 @@ impl App {
     }
 
     pub fn close_catalog(self: &Rc<Self>) {
+        self.drop_note();
         self.cancel_scans();
         self.stop_all_thumbs();
         self.save_tabs(true);

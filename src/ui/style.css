@@ -125,3 +125,12 @@ button.tag-offer {
   border-radius: 999px;
   font-weight: normal;
 }
+
+.note-card {
+  border-radius: 12px;
+}
+
+textview.note-view,
+textview.note-view text {
+  background: none;
+}

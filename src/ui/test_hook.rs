@@ -16,6 +16,7 @@
 //! inspector:1|0        show or hide the inspector
 //! itag:NAME            type NAME in the inspector's tag field and press Enter
 //! untag:NAME           take tag NAME off what the inspector shows (its ×)
+//! note:TEXT            type TEXT as the note in the inspector (\n: new line) and save it
 //! unselect             clear the selection
 //! showtag:NAME         list what carries the tag NAME
 //! keep:N               keep copy N of the first set of identical files, trash the rest
@@ -113,6 +114,11 @@ pub fn start(app: &Rc<App>) {
                     if let Some(id) = id {
                         app.apply_tag(id, false);
                     }
+                }
+                "note" => {
+                    app.show_inspector();
+                    app.insp.note_view.buffer().set_text(&arg.replace("\\n", "\n"));
+                    app.save_note();
                 }
                 "unselect" => {
                     app.br.selection.unselect_all();

@@ -26,6 +26,10 @@ pub fn fill_dots(app: &App, dots: &gtk::Box, row: &Row) {
         dots.append(&gtk::Image::builder().icon_name("edit-copy-symbolic").pixel_size(12).css_classes(["dim-label"]).build());
         names.push("Has identical copies".into());
     }
+    if let Some(n) = &row.note {
+        dots.append(&gtk::Image::builder().icon_name("document-edit-symbolic").pixel_size(12).css_classes(["dim-label"]).build());
+        names.push(format!("Note: {}", super::browser::first_line(n)));
+    }
     dots.set_visible(!names.is_empty());
     dots.set_tooltip_text(Some(&names.join(", ")));
 }
@@ -128,6 +132,14 @@ impl App {
                 r.dupes = r.id.is_some_and(|id| with.contains(&id));
             }
         }
+        let any_notes: bool = cat.conn.query_row("SELECT EXISTS (SELECT 1 FROM notes)", [], |r| r.get(0)).unwrap_or(false);
+        if any_notes {
+            let ids: Vec<i64> = rows.iter().filter_map(|r| r.id).collect();
+            let mut notes = db::notes_of(&cat.conn, &ids).unwrap_or_default();
+            for r in rows.iter_mut() {
+                r.note = r.id.and_then(|id| notes.remove(&id));
+            }
+        }
         if st.tag_list.iter().all(|t| t.count == 0) {
             return;
         }
@@ -141,6 +153,27 @@ impl App {
     }
 
     /// Redraws the selected rows after their tags changed, keeping the selection.
+    /// Redraws the rows of these entries that are listed (their note or
+    /// tags changed), keeping each one's selection.
+    pub(super) fn redraw_rows(&self, ids: &[i64]) {
+        let positions: Vec<u32> = {
+            let st = self.state.borrow();
+            ids.iter().filter_map(|id| st.positions.get(id).copied()).collect()
+        };
+        let mut rows: Vec<(u32, Row)> = positions.iter().filter_map(|&p| Some((p, self.br.store.item(p).as_ref().and_then(row_of)?))).collect();
+        let mut fresh: Vec<Row> = rows.iter().map(|(_, r)| r.clone()).collect();
+        self.fill_row_tags(&mut fresh);
+        for ((p, r), f) in rows.iter_mut().zip(fresh) {
+            r.tags = f.tags;
+            r.note = f.note;
+            let selected = self.br.selection.is_selected(*p);
+            self.br.store.splice(*p, 1, &[glib::BoxedAnyObject::new(r.clone())]);
+            if selected {
+                self.br.selection.select_item(*p, false);
+            }
+        }
+    }
+
     pub(super) fn redraw_selected_tags(&self) {
         let bs = self.br.selection.selection();
         let positions: Vec<u32> = (0..bs.size()).map(|i| bs.nth(i as u32)).collect();
@@ -149,6 +182,7 @@ impl App {
         self.fill_row_tags(&mut only);
         for ((_, r), fresh) in rows.iter_mut().zip(only) {
             r.tags = fresh.tags;
+            r.note = fresh.note;
         }
         for (p, r) in rows {
             self.br.store.splice(p, 1, &[glib::BoxedAnyObject::new(r)]);

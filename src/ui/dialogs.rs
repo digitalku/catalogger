@@ -87,6 +87,14 @@ impl App {
     }
 
     pub fn confirm_add_disk(self: &Rc<Self>, id: mounts::Identified) {
+        // A catalog folder, or a folder inside one, is not a disk.
+        if let Some(c) = id.path.ancestors().find(|p| crate::catalog::CatalogDir::is_catalog(p)) {
+            self.error(
+                "Catalog Folders Are Protected",
+                &format!("“{}” is a Catalogger catalog, or inside one, so it cannot be added as a disk.", c.display()),
+            );
+            return;
+        }
         let existing = {
             let st = self.state.borrow();
             let Some(cat) = &st.catalog else { return };

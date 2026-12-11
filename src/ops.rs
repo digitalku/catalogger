@@ -4,7 +4,7 @@
 //! own connection.
 
 use crate::catalog::CatalogDir;
-use crate::db::{self, KIND_DIR, KIND_EXCLUDED, KIND_FILE, KIND_LINK};
+use crate::db::{self, KIND_CATALOG, KIND_DIR, KIND_EXCLUDED, KIND_FILE, KIND_LINK};
 use crate::exclude::Excluder;
 use gtk::gio;
 use gtk::prelude::*;
@@ -60,6 +60,17 @@ fn current_gen(conn: &Connection, volume_id: i64) -> rusqlite::Result<i64> {
     conn.query_row("SELECT scan_gen FROM volumes WHERE id = ?1", [volume_id], |r| r.get(0))
 }
 
+/// A folder's kind: a catalog, excluded by a pattern, or indexed.
+fn folder_kind(abs: &Path, name: &str, rel: &str, excluder: &Excluder) -> i64 {
+    if CatalogDir::is_catalog(abs) {
+        KIND_CATALOG
+    } else if excluder.is_excluded(name, rel) {
+        KIND_EXCLUDED
+    } else {
+        KIND_DIR
+    }
+}
+
 fn mtime_of(md: &fs::Metadata) -> Option<i64> {
     Some(md.mtime())
 }
@@ -82,7 +93,7 @@ fn record_new(conn: &Connection, volume_id: i64, root: &Path, rel: &str, exclude
     if ft.is_symlink() {
         db::upsert_entry(conn, volume_id, Some(parent_entry.id), name, rel, KIND_LINK, 0, mtime_of(&md), generation)?;
     } else if ft.is_dir() {
-        let kind = if excluder.is_excluded(name, rel) { KIND_EXCLUDED } else { KIND_DIR };
+        let kind = folder_kind(&abs_path(root, rel), name, rel, excluder);
         db::upsert_entry(conn, volume_id, Some(parent_entry.id), name, rel, kind, 0, mtime_of(&md), generation)?;
         if kind == KIND_DIR {
             out.rescan.push((volume_id, rel.to_string()));
@@ -114,7 +125,7 @@ fn record_copy(conn: &Connection, cat: &CatalogDir, src: &Item, dest: &Item, new
         };
         crate::scanner::run(&job, &tx)?;
     }
-    db::copy_tags(conn, (src.volume_id, &src.rel), (dest.volume_id, new_rel)).map_err(|e| e.to_string())?;
+    db::copy_marks(conn, (src.volume_id, &src.rel), (dest.volume_id, new_rel)).map_err(|e| e.to_string())?;
     db::copy_hashes(conn, (src.volume_id, &src.rel), (dest.volume_id, new_rel)).map_err(|e| e.to_string())
 }
 
@@ -465,7 +476,7 @@ fn sync_folder_with(conn: &Connection, cat: &CatalogDir, volume_id: i64, root: &
         let kind = if ft.is_symlink() {
             KIND_LINK
         } else if ft.is_dir() {
-            if ex.is_excluded(&name, &child_rel) { KIND_EXCLUDED } else { KIND_DIR }
+            folder_kind(&ent.path(), &name, &child_rel, &ex)
         } else {
             KIND_FILE
         };

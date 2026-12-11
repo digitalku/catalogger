@@ -89,6 +89,23 @@ even when the disk sits in a drawer. Files open once their disk is attached.
   Search understands `tag:name` (`tag:"two words"`), alone or with names.
   Tags follow files moved, renamed or copied through Catalogger, and files
   renamed outside it when they can be recognised (same size and date).
+- **Notes**: a free-text note on any file or folder, written in the
+  inspector (saved as you type). Notes live in the catalog like tags and follow
+  files the same way. Items with a note show a small pencil, and the tooltip
+  shows its first line. Search looks in notes as well as names: each word
+  must match one or the other. Results found by a note show the matching
+  part under their location. `note:word` searches notes only. With several
+  items selected, one note can be written for all of them; if their notes
+  differ, **Replace for All…** asks first.
+- **Catalog folders on a disk are protected.** A catalog is the folder
+  holding `catalogger.db`, whatever its name. When a cataloged disk holds one
+  (the catalog in use too), its contents are never indexed. It shows with
+  Catalogger's icon and a lock. Catalogger does not open it as a folder: a
+  toast offers **Open Catalog** instead. Catalogger does not rename, move,
+  copy, drag or delete it, and does not add it as a disk. A folder holding a
+  catalog cannot be deleted, and the folder holding the open catalog cannot
+  be moved or renamed. Older catalogs' `catalog.db` is renamed to
+  `catalogger.db` when opened.
 - **Drag and drop**: drag items onto a folder, the empty space of the folder on
   screen, a path bar crumb or a disk; drag them out to other apps; drop files
   from Files into Catalogger. Same filesystem moves, another copies; Ctrl
@@ -113,7 +130,7 @@ even when the disk sits in a drawer. Files open once their disk is attached.
 | Ctrl+Shift+C | Copy path |
 | Ctrl+1 | Grid or list |
 | Ctrl+B | Flat View |
-| Ctrl+I | Inspector (shows it with the tag field focused; Escape goes back to the files) |
+| Ctrl+I | Inspector (shows it with the tag field focused; Escape in it, in the tag field or the note, goes back to the files) |
 | Ctrl+T, Ctrl+W | New tab (a copy of this one), close tab |
 | Ctrl+Shift+T | Reopen the tab closed last |
 | Ctrl+Enter, middle click | Open a folder in a new tab |

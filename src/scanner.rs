@@ -4,7 +4,7 @@
 //! connection; the UI hears of it through a channel.
 
 use crate::catalog::CatalogDir;
-use crate::db::{self, KIND_DIR, KIND_EXCLUDED, KIND_FILE, KIND_LINK};
+use crate::db::{self, KIND_CATALOG, KIND_DIR, KIND_EXCLUDED, KIND_FILE, KIND_LINK};
 use crate::exclude::Excluder;
 use rusqlite::Connection;
 use std::collections::HashMap;
@@ -163,6 +163,11 @@ impl Walker<'_> {
                 self.upsert(id, &name, &child_rel, KIND_LINK, 0, mtime)?;
             } else if ft.is_dir() {
                 self.summary.dirs += 1;
+                // A catalog (this one too) is never indexed inside.
+                if CatalogDir::is_catalog(&ent.path()) {
+                    self.upsert(id, &name, &child_rel, KIND_CATALOG, 0, mtime)?;
+                    continue;
+                }
                 if self.excluder.is_excluded(&name, &child_rel) {
                     self.upsert(id, &name, &child_rel, KIND_EXCLUDED, 0, mtime)?;
                     continue;
@@ -230,7 +235,7 @@ fn walk_phase(
     db::adjust_ancestors(conn, job.volume_id, sub, size - old_size)?;
     if !cancelled {
         // Renamed or moved outside Catalogger: the look-alike keeps the tags.
-        db::carry_tags(conn, job.volume_id, sub, generation, max_before)?;
+        db::carry_marks(conn, job.volume_id, sub, generation, max_before)?;
         let gone = db::delete_stale(conn, job.volume_id, sub, generation)?;
         for id in &gone {
             job.catalog.remove_thumb(job.volume_id, *id);
@@ -248,6 +253,63 @@ fn walk_phase(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn catalog_folders_are_not_indexed() {
+        let tmp = tempfile::tempdir().unwrap();
+        let disk = tmp.path().join("disk");
+        fs::create_dir_all(disk.join("Docs")).unwrap();
+        fs::write(disk.join("Docs/a.txt"), "hello").unwrap();
+        // The catalog in use lives on the disk it scans.
+        let cat = CatalogDir::create(&disk.join("My Catalog")).unwrap();
+        let conn = db::open(&cat.db_path()).unwrap();
+        // Another one, still with the old file name.
+        let old = CatalogDir::create(&disk.join("Archive/Old")).unwrap();
+        drop(db::open(&old.db_path()).unwrap());
+        fs::rename(old.root.join("catalogger.db"), old.root.join("catalog.db")).unwrap();
+        // Another app's catalog.db is an ordinary file.
+        fs::create_dir_all(disk.join("Stranger")).unwrap();
+        fs::write(disk.join("Stranger/catalog.db"), "not ours").unwrap();
+        let v = db::add_volume(
+            &conn,
+            &db::NewVolume {
+                name: "D".into(),
+                fs_uuid: None,
+                fs_label: None,
+                fs_type: None,
+                capacity: 0,
+                root_rel: "/".into(),
+                last_path: disk.to_string_lossy().into(),
+            },
+        )
+        .unwrap();
+        let (tx, _rx) = async_channel::unbounded();
+        let job = ScanJob {
+            catalog: cat.clone(),
+            volume_id: v,
+            root: disk.clone(),
+            sub: String::new(),
+            cancel: Arc::new(AtomicBool::new(false)),
+            dupes: None,
+        };
+        run(&job, &tx).unwrap();
+        let kind = |p: &str| db::entry_by_path(&conn, v, p).unwrap().map(|e| e.kind);
+        assert_eq!(kind("My Catalog"), Some(KIND_CATALOG));
+        assert_eq!(kind("My Catalog/catalogger.db"), None, "nothing inside is indexed");
+        assert_eq!(kind("Archive/Old"), Some(KIND_CATALOG));
+        assert_eq!(kind("Archive/Old/thumbs"), None);
+        assert_eq!(kind("Stranger"), Some(KIND_DIR));
+        assert_eq!(kind("Stranger/catalog.db"), Some(KIND_FILE));
+        assert_eq!(db::catalogs_below(&conn, v, "").unwrap(), vec!["Archive/Old", "My Catalog"]);
+        assert_eq!(db::catalogs_below(&conn, v, "Archive/Old").unwrap(), vec!["Archive/Old"]);
+        assert!(db::catalogs_below(&conn, v, "Docs").unwrap().is_empty());
+
+        // A folder that becomes a catalog loses what was indexed inside.
+        fs::write(disk.join("Docs/catalogger.db"), "").unwrap();
+        run(&job, &tx).unwrap();
+        assert_eq!(kind("Docs"), Some(KIND_CATALOG));
+        assert_eq!(kind("Docs/a.txt"), None);
+    }
 
     #[test]
     fn scan_excludes_and_rescans() {

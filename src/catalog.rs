@@ -2,7 +2,7 @@
 //! another machine and it opens there. It holds
 //!
 //! ```text
-//! <catalog>/catalog.db                  the index (SQLite)
+//! <catalog>/catalogger.db               the index (SQLite; `catalog.db` before 2026-12-11)
 //! <catalog>/thumbs/<volume>/<n>/<id>.jpg   one thumbnail per entry (.png with alpha)
 //! ```
 //!
@@ -12,7 +12,9 @@
 use std::fs;
 use std::path::{Path, PathBuf};
 
-pub const DB_FILE: &str = "catalog.db";
+pub const DB_FILE: &str = "catalogger.db";
+/// What the index was called first; renamed to `DB_FILE` when opened.
+pub const OLD_DB_FILE: &str = "catalog.db";
 pub const THUMBS_DIR: &str = "thumbs";
 
 /// `has_thumb` values in `entries` (0: not made yet).
@@ -30,8 +32,36 @@ impl CatalogDir {
         Self { root: root.into() }
     }
 
+    /// The index: `catalogger.db`, or an old catalog's `catalog.db` that
+    /// could not be renamed (read-only media).
     pub fn db_path(&self) -> PathBuf {
-        self.root.join(DB_FILE)
+        let new = self.root.join(DB_FILE);
+        let old = self.root.join(OLD_DB_FILE);
+        if !new.exists() && old.is_file() { old } else { new }
+    }
+
+    /// Renames an old catalog's `catalog.db` (and a `-wal`/`-shm` left by a
+    /// crash, which must stay beside it) to `catalogger.db`. Call it before
+    /// any connection opens. A failure leaves the old names in place.
+    pub fn upgrade_name(&self) -> std::io::Result<bool> {
+        let (old, new) = (self.root.join(OLD_DB_FILE), self.root.join(DB_FILE));
+        if new.exists() || !old.is_file() {
+            return Ok(false);
+        }
+        let side = |p: &Path, s: &str| PathBuf::from(format!("{}{s}", p.display()));
+        fs::rename(&old, &new)?;
+        if side(&old, "-wal").exists()
+            && let Err(e) = fs::rename(side(&old, "-wal"), side(&new, "-wal"))
+        {
+            // The database without its WAL would lose what is in it.
+            let _ = fs::rename(&new, &old);
+            return Err(e);
+        }
+        if side(&old, "-shm").exists() && fs::rename(side(&old, "-shm"), side(&new, "-shm")).is_err() {
+            // Rebuilt from the WAL when the database opens.
+            let _ = fs::remove_file(side(&old, "-shm"));
+        }
+        Ok(true)
     }
 
     pub fn thumbs_root(&self) -> PathBuf {
@@ -106,9 +136,11 @@ impl CatalogDir {
         let _ = fs::remove_dir_all(self.volume_thumbs(volume_id));
     }
 
-    /// True when `path` looks like a catalog folder.
+    /// True when `path` is a catalog folder: it holds `catalogger.db`, or an
+    /// old `catalog.db` that is really Catalogger's (another app's file of
+    /// that name is not).
     pub fn is_catalog(path: &Path) -> bool {
-        path.join(DB_FILE).is_file()
+        path.join(DB_FILE).is_file() || crate::db::is_catalogger_db(&path.join(OLD_DB_FILE))
     }
 
     /// Creates a new, empty catalog folder. The folder may exist if it is empty.
@@ -123,5 +155,37 @@ impl CatalogDir {
         }
         fs::create_dir_all(path.join(THUMBS_DIR)).map_err(|e| e.to_string())?;
         Ok(Self::new(path))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn old_name_is_upgraded_with_its_wal() {
+        let tmp = tempfile::tempdir().unwrap();
+        let dir = CatalogDir::create(&tmp.path().join("c")).unwrap();
+        drop(crate::db::open(&dir.db_path()).unwrap());
+        // As an old catalog left after a crash: catalog.db with its WAL.
+        fs::rename(dir.root.join(DB_FILE), dir.root.join(OLD_DB_FILE)).unwrap();
+        fs::write(dir.root.join("catalog.db-wal"), "").unwrap();
+        assert!(CatalogDir::is_catalog(&dir.root));
+        assert_eq!(dir.db_path(), dir.root.join(OLD_DB_FILE));
+        assert!(dir.upgrade_name().unwrap());
+        assert!(dir.root.join("catalogger.db").is_file() && dir.root.join("catalogger.db-wal").is_file());
+        assert!(!dir.root.join("catalog.db").exists() && !dir.root.join("catalog.db-wal").exists());
+        assert!(!dir.upgrade_name().unwrap(), "only once");
+        let conn = crate::db::open(&dir.db_path()).unwrap();
+        assert_eq!(conn.query_row("PRAGMA user_version", [], |r| r.get::<_, i64>(0)).unwrap(), 5);
+
+        // Another app's catalog.db: not SQLite, or SQLite without our tables.
+        let other = tmp.path().join("other");
+        fs::create_dir_all(&other).unwrap();
+        fs::write(other.join("catalog.db"), "plain text").unwrap();
+        assert!(!CatalogDir::is_catalog(&other));
+        fs::remove_file(other.join("catalog.db")).unwrap();
+        rusqlite::Connection::open(other.join("catalog.db")).unwrap().execute_batch("CREATE TABLE items (x);").unwrap();
+        assert!(!CatalogDir::is_catalog(&other));
     }
 }

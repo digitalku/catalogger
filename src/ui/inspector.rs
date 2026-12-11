@@ -9,7 +9,7 @@ use crate::db::{self, KIND_DIR, KIND_EXCLUDED, KIND_FILE, KIND_LINK, TAG_COLORS}
 use crate::ops;
 use adw::prelude::*;
 use gtk::{gdk, gio, glib};
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
 use std::rc::Rc;
 use std::time::Duration;
@@ -30,11 +30,24 @@ pub struct Widgets {
     reveal_button: gtk::Button,
     disk_row: adw::ActionRow,
     excluded_row: adw::ActionRow,
+    protected_row: adw::ActionRow,
     tags_group: adw::PreferencesGroup,
     tag_chips: gtk::FlowBox,
     pub tag_entry: gtk::Entry,
     suggestions: gtk::FlowBox,
     tags_note: gtk::Label,
+    notes_group: adw::PreferencesGroup,
+    pub note_view: gtk::TextView,
+    note_card: gtk::ScrolledWindow,
+    note_differ: gtk::Box,
+    note_differ_label: gtk::Label,
+    note_hint: gtk::Label,
+    /// The entries the note being edited belongs to, and its text as last
+    /// loaded or saved.
+    note_ids: RefCell<Vec<i64>>,
+    note_saved: RefCell<String>,
+    note_loading: Cell<bool>,
+    note_timer: RefCell<Option<glib::SourceId>>,
     copies_group: adw::PreferencesGroup,
     copies_list: gtk::ListBox,
     pending: RefCell<Option<glib::SourceId>>,
@@ -86,7 +99,8 @@ pub fn build() -> Widgets {
     location_row.add_suffix(&reveal_button);
     let disk_row = row("Disk");
     let excluded_row = row("Not Indexed");
-    for r in [&size_row, &items_row, &modified_row, &location_row, &disk_row, &excluded_row] {
+    let protected_row = row("Protected");
+    for r in [&size_row, &items_row, &modified_row, &location_row, &disk_row, &excluded_row, &protected_row] {
         details.add(r);
     }
 
@@ -102,6 +116,37 @@ pub fn build() -> Widgets {
     tbox.append(&suggestions);
     tbox.append(&tags_note);
     tags_group.add(&tbox);
+
+    let notes_group = adw::PreferencesGroup::builder().title("Notes").build();
+    let note_view = gtk::TextView::builder()
+        .wrap_mode(gtk::WrapMode::WordChar)
+        .top_margin(8)
+        .bottom_margin(8)
+        .left_margin(10)
+        .right_margin(10)
+        .accepts_tab(false)
+        .css_classes(["note-view"])
+        .build();
+    let note_card = gtk::ScrolledWindow::builder()
+        .hscrollbar_policy(gtk::PolicyType::Never)
+        .propagate_natural_height(true)
+        .min_content_height(72)
+        .max_content_height(220)
+        .child(&note_view)
+        .css_classes(["card", "note-card"])
+        .build();
+    let note_differ_label = gtk::Label::builder().wrap(true).xalign(0.0).css_classes(["dim-label"]).build();
+    let note_differ = gtk::Box::builder().orientation(gtk::Orientation::Vertical).spacing(8).build();
+    note_differ.append(&note_differ_label);
+    note_differ.append(
+        &gtk::Button::builder().label("Replace for All…").action_name("win.note-replace-all").halign(gtk::Align::Start).build(),
+    );
+    let note_hint = gtk::Label::builder().wrap(true).xalign(0.0).css_classes(["dim-label"]).build();
+    let nbox = gtk::Box::builder().orientation(gtk::Orientation::Vertical).spacing(8).build();
+    nbox.append(&note_card);
+    nbox.append(&note_differ);
+    nbox.append(&note_hint);
+    notes_group.add(&nbox);
 
     let copies_group = adw::PreferencesGroup::builder().title("Identical Copies").build();
     copies_group.set_header_suffix(Some(
@@ -121,6 +166,7 @@ pub fn build() -> Widgets {
     body.append(&head);
     body.append(&details);
     body.append(&tags_group);
+    body.append(&notes_group);
     body.append(&copies_group);
     let root = gtk::ScrolledWindow::builder().hscrollbar_policy(gtk::PolicyType::Never).child(&body).css_classes(["inspector"]).build();
 
@@ -137,11 +183,22 @@ pub fn build() -> Widgets {
         reveal_button,
         disk_row,
         excluded_row,
+        protected_row,
         tags_group,
         tag_chips,
         tag_entry,
         suggestions,
         tags_note,
+        notes_group,
+        note_view,
+        note_card,
+        note_differ,
+        note_differ_label,
+        note_hint,
+        note_ids: RefCell::new(Vec::new()),
+        note_saved: RefCell::new(String::new()),
+        note_loading: Cell::new(false),
+        note_timer: RefCell::new(None),
         copies_group,
         copies_list,
         pending: RefCell::new(None),
@@ -154,6 +211,7 @@ fn kind_text(row: &Row) -> String {
         KIND_DIR => "Folder".into(),
         KIND_EXCLUDED => "Folder, not indexed".into(),
         KIND_LINK => "Link".into(),
+        db::KIND_CATALOG => "Catalogger catalog".into(),
         _ => {
             let (ct, _) = gio::content_type_guess(Some(&row.name), None);
             gio::content_type_get_description(&ct).to_string()
@@ -244,6 +302,150 @@ impl App {
             glib::Propagation::Stop
         });
         self.insp.tag_entry.add_controller(keys);
+
+        // Notes save a moment after typing stops, and when the focus leaves.
+        let weak = Rc::downgrade(self);
+        self.insp.note_view.buffer().connect_changed(move |_| {
+            let Some(app) = weak.upgrade() else { return };
+            if app.insp.note_loading.get() {
+                return;
+            }
+            if let Some(id) = app.insp.note_timer.borrow_mut().take() {
+                id.remove();
+            }
+            let weak = Rc::downgrade(&app);
+            let id = glib::timeout_add_local_once(Duration::from_millis(600), move || {
+                if let Some(app) = weak.upgrade() {
+                    app.insp.note_timer.borrow_mut().take();
+                    app.save_note();
+                }
+            });
+            *app.insp.note_timer.borrow_mut() = Some(id);
+        });
+        let focus = gtk::EventControllerFocus::new();
+        let weak = Rc::downgrade(self);
+        focus.connect_leave(move |_| {
+            if let Some(app) = weak.upgrade() {
+                app.save_note();
+            }
+        });
+        self.insp.note_view.add_controller(focus);
+        let keys = gtk::EventControllerKey::new();
+        let weak = Rc::downgrade(self);
+        keys.connect_key_pressed(move |_, key, _, _| {
+            let Some(app) = weak.upgrade() else { return glib::Propagation::Proceed };
+            if key != gdk::Key::Escape {
+                return glib::Propagation::Proceed;
+            }
+            app.save_note();
+            if app.state.borrow().config.view == "list" {
+                app.br.list.grab_focus();
+            } else {
+                app.br.grid.grab_focus();
+            }
+            glib::Propagation::Stop
+        });
+        self.insp.note_view.add_controller(keys);
+        let replace = gio::SimpleAction::new("note-replace-all", None);
+        let weak = Rc::downgrade(self);
+        replace.connect_activate(move |_, _| {
+            if let Some(app) = weak.upgrade() {
+                app.confirm_replace_notes();
+            }
+        });
+        self.window.add_action(&replace);
+    }
+
+    /// Shows a note for editing, as the note of `ids`.
+    fn load_note(&self, ids: Vec<i64>, text: &str) {
+        let w = &self.insp;
+        w.note_loading.set(true);
+        w.note_view.buffer().set_text(text);
+        w.note_loading.set(false);
+        *w.note_ids.borrow_mut() = ids;
+        *w.note_saved.borrow_mut() = text.to_string();
+    }
+
+    /// Saves the note being edited, if it changed.
+    pub fn save_note(self: &Rc<Self>) {
+        if let Some(id) = self.insp.note_timer.borrow_mut().take() {
+            id.remove();
+        }
+        let ids = self.insp.note_ids.borrow().clone();
+        let buffer = self.insp.note_view.buffer();
+        let text = buffer.text(&buffer.start_iter(), &buffer.end_iter(), false).to_string();
+        if ids.is_empty() || text == *self.insp.note_saved.borrow() {
+            return;
+        }
+        let r = self.state.borrow().catalog.as_ref().map(|c| db::set_note(&c.conn, &ids, &text));
+        if let Some(Err(e)) = r {
+            self.toast(&format!("Could not save the note: {e}"));
+            return;
+        }
+        *self.insp.note_saved.borrow_mut() = text;
+        self.redraw_rows(&ids);
+    }
+
+    /// Forgets the note being edited (after saving it), before the catalog
+    /// it belongs to closes.
+    pub fn drop_note(self: &Rc<Self>) {
+        self.save_note();
+        self.insp.note_ids.borrow_mut().clear();
+    }
+
+    fn inspect_notes(&self, rows: &[Row]) {
+        let w = &self.insp;
+        w.notes_group.set_visible(true);
+        let indexed = rows.iter().all(|r| r.id.is_some());
+        let ids: Vec<i64> = rows.iter().filter_map(|r| r.id).collect();
+        // While typing, the same items keep what is typed.
+        if indexed && *w.note_ids.borrow() == ids && w.note_view.has_focus() {
+            return;
+        }
+        w.note_card.set_visible(false);
+        w.note_differ.set_visible(false);
+        w.note_hint.set_visible(false);
+        if !indexed {
+            w.note_ids.borrow_mut().clear();
+            w.note_hint.set_visible(true);
+            w.note_hint.set_text("Notes need the item in the catalog, and a folder that is not indexed is not in it.");
+            return;
+        }
+        let first = rows[0].note.as_deref();
+        if rows.iter().all(|r| r.note.as_deref() == first) {
+            self.load_note(ids, first.unwrap_or_default());
+            w.note_card.set_visible(true);
+            if rows.len() > 1 {
+                w.note_hint.set_visible(true);
+                w.note_hint.set_text(if first.is_some() { "The same note is on all of them." } else { "A note written here goes on all of them." });
+            }
+        } else {
+            w.note_ids.borrow_mut().clear();
+            let with = rows.iter().filter(|r| r.note.is_some()).count();
+            w.note_differ_label.set_text(&format!("{with} of {} have notes, and they differ.", rows.len()));
+            w.note_differ.set_visible(true);
+        }
+    }
+
+    /// Several items with different notes: one note for all, once asked.
+    fn confirm_replace_notes(self: &Rc<Self>) {
+        let ids = self.insp.target.borrow().clone();
+        if ids.is_empty() {
+            return;
+        }
+        self.confirm(
+            "Replace Their Notes?",
+            &format!("The note written next replaces the notes of all {} items. Their notes now differ.", ids.len()),
+            "Replace",
+            move |app| {
+                let w = &app.insp;
+                // Saved as it is typed; left empty, nothing changes.
+                app.load_note(ids.clone(), "");
+                w.note_differ.set_visible(false);
+                w.note_card.set_visible(true);
+                w.note_view.grab_focus();
+            },
+        );
     }
 
     /// Shows the inspector, filled, with the tag field focused.
@@ -291,6 +493,8 @@ impl App {
                 exclude_reason: None,
                 tags: Vec::new(),
                 dupes: false,
+                note: None,
+                note_snippet: None,
             },
         };
         if rel.is_empty()
@@ -311,6 +515,8 @@ impl App {
         if !self.br.inspector_split.shows_sidebar() {
             return;
         }
+        // A note being typed belongs to what was shown until now.
+        self.save_note();
         let mut rows = self.selected_rows();
         if rows.is_empty() {
             let (mode, loc) = {
@@ -347,7 +553,7 @@ impl App {
             });
             let bytes: i64 = rows.iter().filter(|r| r.kind == KIND_FILE || (r.kind == KIND_DIR && r.id.is_some())).map(|r| r.size.max(0)).sum();
             set_row(&w.size_row, Some(glib::format_size(bytes as u64).to_string()));
-            for r in [&w.items_row, &w.modified_row, &w.location_row, &w.disk_row, &w.excluded_row] {
+            for r in [&w.items_row, &w.modified_row, &w.location_row, &w.disk_row, &w.excluded_row, &w.protected_row] {
                 r.set_visible(false);
             }
             let same: Option<i64> = rows.first().map(|r| r.volume_id).filter(|v| rows.iter().all(|r| r.volume_id == *v));
@@ -357,6 +563,7 @@ impl App {
         }
         w.details.set_visible(true);
         self.inspect_tags(&rows);
+        self.inspect_notes(&rows);
         self.inspect_copies(&rows);
     }
 
@@ -367,6 +574,8 @@ impl App {
         w.kind.set_text(text);
         w.details.set_visible(false);
         w.tags_group.set_visible(false);
+        w.notes_group.set_visible(false);
+        w.note_ids.borrow_mut().clear();
         w.copies_group.set_visible(false);
         w.target.borrow_mut().clear();
     }
@@ -400,6 +609,12 @@ impl App {
         w.reveal_button.set_visible(self.long_list() && !self.selected_rows().is_empty());
         set_row(&w.disk_row, vol.as_ref().map(disk_text));
         set_row(&w.excluded_row, row.exclude_reason.clone().map(|r| r.trim_start_matches("Not indexed: ").to_string()));
+        set_row(
+            &w.protected_row,
+            row.is_catalog().then(|| {
+                "Catalogger does not open, rename, move, copy or delete catalog folders, nor index what is inside. Open it with Open Catalog.".to_string()
+            }),
+        );
     }
 
     fn inspect_tags(self: &Rc<Self>, rows: &[Row]) {

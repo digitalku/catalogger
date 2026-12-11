@@ -3,7 +3,8 @@
 
 use super::{App, Listing, Location, Mode, Place, PlaceKind, VolumeState};
 use crate::config::Config;
-use crate::db::{self, KIND_DIR, KIND_EXCLUDED, KIND_FILE, KIND_LINK};
+use crate::catalog::CatalogDir;
+use crate::db::{self, KIND_CATALOG, KIND_DIR, KIND_EXCLUDED, KIND_FILE, KIND_LINK};
 use crate::exclude::Excluder;
 use crate::ops;
 use adw::prelude::*;
@@ -30,6 +31,10 @@ pub struct Row {
     pub tags: Vec<i64>,
     /// Whether identical copies exist in the catalog.
     pub dupes: bool,
+    /// Its note, filled in when listed.
+    pub note: Option<String>,
+    /// In search results found by their note: the matching part, `[match]`.
+    pub note_snippet: Option<String>,
 }
 
 /// The exclude patterns that apply to one disk, each with where it is set,
@@ -76,24 +81,47 @@ impl Row {
             exclude_reason: None,
             tags: Vec::new(),
             dupes: false,
+            note: None,
+            note_snippet: None,
         }
     }
 
     fn tooltip(&self) -> String {
-        match &self.exclude_reason {
+        if self.is_catalog() {
+            return format!("{}\nCatalogger catalog: protected", self.name);
+        }
+        let mut t = match &self.exclude_reason {
             Some(r) => format!("{}\n{r}", self.name),
             None => self.name.clone(),
+        };
+        if let Some(s) = &self.note_snippet {
+            t.push_str(&format!("\nNote: {s}"));
+        } else if let Some(n) = &self.note {
+            t.push_str(&format!("\nNote: {}", first_line(n)));
         }
+        t
     }
 
     pub fn is_dir(&self) -> bool {
         db::is_dir_kind(self.kind)
     }
 
+    /// A Catalogger catalog folder: shown, never opened or changed here.
+    pub fn is_catalog(&self) -> bool {
+        self.kind == KIND_CATALOG
+    }
+
+    /// Listed among the folders.
+    pub fn is_folder_like(&self) -> bool {
+        self.is_dir() || self.is_catalog()
+    }
+
     pub fn icon(&self) -> gio::Icon {
         match self.kind {
             KIND_DIR | KIND_EXCLUDED => gio::ThemedIcon::from_names(&["folder", "folder-symbolic"]).upcast(),
             KIND_LINK => gio::ThemedIcon::from_names(&["inode-symlink", "emblem-symbolic-link"]).upcast(),
+            // One name: with "folder" as a fallback, the theme's own folder would win.
+            KIND_CATALOG => gio::ThemedIcon::new(super::APP_ID).upcast(),
             _ => {
                 let (ct, _) = gio::content_type_guess(Some(&self.name), None);
                 gio::content_type_get_icon(&ct)
@@ -105,6 +133,7 @@ impl Row {
         match self.kind {
             KIND_EXCLUDED => "Not indexed".into(),
             KIND_LINK => "Link".into(),
+            KIND_CATALOG => "Catalog".into(),
             KIND_DIR if self.id.is_none() => String::new(),
             _ => glib::format_size(self.size.max(0) as u64).to_string(),
         }
@@ -370,6 +399,27 @@ fn emblem(size: i32) -> gtk::Image {
         .build()
 }
 
+/// The first line of a note, cut at 80 characters.
+pub fn first_line(note: &str) -> String {
+    let line = note.lines().map(str::trim).find(|l| !l.is_empty()).unwrap_or_default();
+    if line.chars().count() > 80 { format!("{}…", line.chars().take(80).collect::<String>()) } else { line.to_string() }
+}
+
+/// The emblem on an item's icon: "not indexed", or the lock of a catalog.
+fn set_emblem(emblem: &gtk::Widget, row: &Row) {
+    let icon = match row.kind {
+        KIND_EXCLUDED => "action-unavailable-symbolic",
+        KIND_CATALOG => "changes-prevent-symbolic",
+        _ => "",
+    };
+    emblem.set_visible(!icon.is_empty());
+    if let Some(img) = emblem.downcast_ref::<gtk::Image>()
+        && !icon.is_empty()
+    {
+        img.set_icon_name(Some(icon));
+    }
+}
+
 fn label(xalign: f32) -> gtk::Label {
     gtk::Label::builder().xalign(xalign).ellipsize(gtk::pango::EllipsizeMode::End).build()
 }
@@ -391,7 +441,7 @@ impl App {
             }
             let excluded = row.kind == KIND_EXCLUDED;
             if excluded { img.add_css_class("excluded") } else { img.remove_css_class("excluded") }
-            emblem.set_visible(excluded);
+            set_emblem(&emblem, row);
             l.set_text(&row.name);
             b.set_tooltip_text(Some(&row.tooltip()));
         }, || {
@@ -431,8 +481,18 @@ impl App {
                 let li = obj.downcast_ref::<gtk::ListItem>().unwrap();
                 let (Some(row), Some(l)) = (li.item().as_ref().and_then(row_of), li.child().and_downcast::<gtk::Label>()) else { return };
                 let text = app.row_place_text(&row);
-                l.set_text(&text);
-                l.set_tooltip_text(Some(&text));
+                // Found by its note: the matching part under the place.
+                match &row.note_snippet {
+                    Some(s) => {
+                        let s = glib::markup_escape_text(s).replace('[', "<b>").replace(']', "</b>");
+                        l.set_markup(&format!("{}\n<small>{s}</small>", glib::markup_escape_text(&text)));
+                        l.set_tooltip_text(Some(&format!("{text}\nNote: {}", row.note_snippet.as_deref().unwrap_or_default())));
+                    }
+                    None => {
+                        l.set_text(&text);
+                        l.set_tooltip_text(Some(&text));
+                    }
+                }
             });
             self.br.location_col.set_factory(Some(&f));
             self.br.list.append_column(&self.br.location_col);
@@ -651,7 +711,7 @@ impl App {
             }
             let excluded = row.kind == KIND_EXCLUDED;
             if excluded { media.add_css_class("excluded") } else { media.remove_css_class("excluded") }
-            emblem.set_visible(excluded);
+            set_emblem(&emblem, &row);
             name.set_text(&row.name);
             let place = if app.long_list() { app.row_place_text(&row) } else { String::new() };
             b.set_tooltip_text(Some(&if place.is_empty() { row.tooltip() } else { format!("{}\n{place}", row.tooltip()) }));
@@ -928,6 +988,24 @@ impl App {
             }
             (entry, ancestor, rules, show_excluded)
         };
+        // A catalog folder is never opened: a history place, a saved tab or
+        // a path inside one shows the folder holding it.
+        let catalog = entry.iter().chain(ancestor.iter()).find(|e| e.kind == KIND_CATALOG).map(|e| e.path.clone()).or_else(|| {
+            let root = vs.root.as_ref()?;
+            let mut p = String::new();
+            for part in rel.split('/').filter(|p| !p.is_empty()) {
+                p = ops::join_rel(&p, part);
+                if CatalogDir::is_catalog(&ops::abs_path(root, &p)) {
+                    return Some(p);
+                }
+            }
+            None
+        });
+        if let Some(c) = catalog {
+            self.state.borrow_mut().location = Location::Folder { volume_id, rel: ops::parent_rel(&c).to_string() };
+            self.load_location(sync);
+            return;
+        }
         // The excluded folder this one is, or is inside.
         let excluded = entry.iter().chain(ancestor.iter()).find(|e| e.kind == KIND_EXCLUDED).cloned();
         let inside_excluded = excluded.is_some();
@@ -1306,8 +1384,14 @@ impl App {
             let st = self.state.borrow();
             let Some(cat) = &st.catalog else { return };
             let filter = st.filter.sql("e.name");
-            let rows: Vec<Row> =
+            let mut rows: Vec<Row> =
                 db::search(&cat.conn, &text, scope, filter.as_deref(), SEARCH_LIMIT).unwrap_or_default().into_iter().map(Row::from_entry).collect();
+            // What matched in a note, shown under the location.
+            let ids: Vec<i64> = rows.iter().filter_map(|r| r.id).collect();
+            let mut snippets = db::note_snippets(&cat.conn, &text, &ids).unwrap_or_default();
+            for r in rows.iter_mut() {
+                r.note_snippet = r.id.and_then(|id| snippets.remove(&id));
+            }
             let mut rules: std::collections::HashMap<i64, ExcludeRules> = std::collections::HashMap::new();
             for r in rows.iter().filter(|r| r.kind == KIND_EXCLUDED) {
                 rules.entry(r.volume_id).or_insert_with(|| ExcludeRules::load(&cat.conn, r.volume_id));
@@ -1384,7 +1468,9 @@ impl App {
     }
 
     pub fn activate_row(self: &Rc<Self>, row: &Row) {
-        if row.is_dir() {
+        if row.is_catalog() {
+            self.refuse_open(row);
+        } else if row.is_dir() {
             self.navigate(Location::Folder { volume_id: row.volume_id, rel: row.rel.clone() });
         } else {
             self.open_row(row);
@@ -1398,6 +1484,10 @@ impl App {
     /// Opens a file in its default app, or (`choose`) in one picked from the
     /// system's app chooser, which also offers to make it the default.
     pub fn launch_row(self: &Rc<Self>, row: &Row, choose: bool) {
+        if row.is_catalog() {
+            self.refuse_open(row);
+            return;
+        }
         let Some(vs) = self.volume(row.volume_id) else { return };
         let Some(root) = &vs.root else {
             self.toast(&format!("Attach “{}” to open “{}”", vs.vol.name, row.name));
@@ -1456,7 +1546,7 @@ fn live_rows(volume_id: i64, root: &std::path::Path, rel: &str) -> Vec<Row> {
             let kind = if md.file_type().is_symlink() {
                 KIND_LINK
             } else if md.is_dir() {
-                KIND_DIR
+                if CatalogDir::is_catalog(&e.path()) { KIND_CATALOG } else { KIND_DIR }
             } else {
                 KIND_FILE
             };
@@ -1472,9 +1562,11 @@ fn live_rows(volume_id: i64, root: &std::path::Path, rel: &str) -> Vec<Row> {
                 exclude_reason: None,
                 tags: Vec::new(),
                 dupes: false,
+                note: None,
+                note_snippet: None,
             })
         })
         .collect();
-    rows.sort_by(|a, b| b.is_dir().cmp(&a.is_dir()).then_with(|| a.name.to_lowercase().cmp(&b.name.to_lowercase())));
+    rows.sort_by(|a, b| b.is_folder_like().cmp(&a.is_folder_like()).then_with(|| a.name.to_lowercase().cmp(&b.name.to_lowercase())));
     rows
 }

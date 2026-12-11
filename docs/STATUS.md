@@ -28,6 +28,11 @@ Built and verified (unit tests + headless snapshots):
   across moves, copies and recognisable outside renames.
 - Inspector (Ctrl+I): right pane with details, tags set in place (the Tags…
   dialog is gone), identical copies; follows the selection or the folder.
+- Catalog folders on a disk (schema v4, `catalogger.db`, old `catalog.db`
+  renamed on open): never indexed, shown with a lock, protected from open,
+  rename, move, copy, delete.
+- Notes (schema v5): written in the inspector, pencil mark, searched with
+  names (`note:` for notes only), snippets in results, kept like tags.
 - Tabs: own history per tab, open in new tab (middle click, Ctrl+Enter,
   menus), drops on tabs, reopen closed, remembered per catalog.
 - Flat view (Ctrl+B) and the file type filter (folders, flat view, search),
@@ -60,13 +65,16 @@ said whether to keep it).
   once; scans cover changes made elsewhere.
 - Distribution: the Digitalku Flatpak remote only, never Flathub.
 - Testing: `cargo run`; no Flatpak builds until release time unless asked.
+- Catalog folders are recognised by their contents (`catalogger.db`), never
+  by a name suffix; their names are free. On a disk they are shown but
+  protected: never indexed, opened, renamed, moved or deleted (2026-12-11).
 - **New feature requests are written as a plan in `docs/plans/` first.** Build
   only when the owner explicitly says so ("kerjakan …").
 
 ## Next
 
-Everything planned is built and committed; the inspector (2026-12-11) last,
-tried by the owner with `cargo run`. No plan is waiting.
+Everything planned is built. Protected catalog folders and notes
+(2026-12-11) are checked by tests and headless only. No plan is waiting.
 Defaults taken for open questions are listed in `plans/README.md`; the owner
 should try them with `cargo run` (drag and drop, Open With, Back/Forward
 keys and mouse buttons need a real desktop).

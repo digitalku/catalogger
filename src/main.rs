@@ -1,3 +1,4 @@
+mod apps;
 mod catalog;
 mod config;
 mod db;

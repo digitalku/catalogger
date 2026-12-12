@@ -97,7 +97,7 @@ impl App {
             let roots: std::collections::HashMap<i64, PathBuf> =
                 self.state.borrow().volumes.iter().filter_map(|v| Some((v.vol.id, v.root.clone()?))).collect();
             let job = ScanJob { catalog: cat, volume_id: vs.vol.id, root, sub: next.sub.clone(), cancel: cancel.clone(), dupes: Some(roots) };
-            self.state.borrow_mut().scan = Some(ActiveScan { volume_id: vs.vol.id, sub: next.sub.clone(), cancel });
+            self.state.borrow_mut().scan = Some(ActiveScan { volume_id: vs.vol.id, sub: next.sub.clone(), cancel, current: String::new() });
             let what = if next.sub.is_empty() {
                 format!("Scanning “{}”", vs.vol.name)
             } else {
@@ -106,6 +106,7 @@ impl App {
             self.side.scan.title.set_text(&what);
             self.side.scan.detail.set_text("Starting…");
             self.side.scan.bar.set_fraction(0.0);
+            self.side.scan.cancel.set_sensitive(true);
             self.side.scan.root.set_visible(true);
             self.rebuild_sidebar();
 
@@ -118,6 +119,10 @@ impl App {
                     let Some(app) = weak.upgrade() else { return };
                     match msg {
                         ScanMsg::Walking { files, bytes, current } => {
+                            // The folder being walked (`scanexclude` in tests).
+                            if let Some(s) = app.state.borrow_mut().scan.as_mut() {
+                                s.current = ops::parent_rel(&current).to_string();
+                            }
                             app.side.scan.bar.pulse();
                             app.side.scan.detail.set_text(&format!(
                                 "{} files · {} · {}",
@@ -152,6 +157,10 @@ impl App {
 
     fn scan_finished(self: &Rc<Self>, volume_id: i64, error: Option<String>, s: scanner::Summary) {
         let sub = self.state.borrow_mut().scan.take().map(|a| a.sub);
+        // A scan grows the WAL a lot; fold it in while nothing else writes.
+        if let Some(c) = &self.state.borrow().catalog {
+            db::checkpoint(&c.conn);
+        }
         let name = self.volume(volume_id).map(|v| v.vol.name).unwrap_or_default();
         if let Some(e) = error {
             self.toast(&format!("Scanning “{name}” failed: {e}"));
@@ -172,6 +181,7 @@ impl App {
             }
         }
         self.state.borrow_mut().thumbs.clear();
+        self.state.borrow_mut().thumb_order.clear();
         self.refresh_volumes();
         self.refresh_dupe_count();
         let here = matches!(&self.state.borrow().location, Location::Folder { volume_id: v, .. } if *v == volume_id);
@@ -399,8 +409,9 @@ impl App {
     where
         F: FnOnce() -> Result<Outcome, String> + Send + 'static,
     {
+        // One at a time: this one waits for the one running now.
         if self.state.borrow().busy {
-            self.toast("Another operation is still running");
+            let _ = self.queue_if_busy(Box::new(move |app| app.run_op_then(f, then)));
             return;
         }
         self.state.borrow_mut().busy = true;
@@ -416,6 +427,7 @@ impl App {
                 Err(_) => app.error("Could Not Do That", "The operation stopped unexpectedly."),
             }
             app.update_actions();
+            app.pump_ops();
         });
     }
 
@@ -427,73 +439,64 @@ impl App {
         if !self.paths_allowed(&paths, if cut { super::protect::Op::Move } else { super::protect::Op::Copy }) {
             return;
         }
-        if self.state.borrow().busy {
-            self.toast("Another operation is still running");
-            return;
-        }
-        self.state.borrow_mut().busy = true;
-        self.update_actions();
-        let (tx, rx) = async_channel::unbounded::<(String, u64)>();
         let n = items.len() + outside.len();
         let verb = if cut { "Moving" } else { "Copying" };
-        let label = if n == 1 {
+        let to = dest.rel.rsplit('/').next().filter(|s| !s.is_empty()).map(str::to_string).or_else(|| self.volume(dest.volume_id).map(|v| v.vol.name)).unwrap_or_default();
+        let title = if n == 1 {
             let name = match items.first() {
                 Some(i) => i.rel.rsplit('/').next().unwrap_or("").to_string(),
                 None => outside[0].file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default(),
             };
-            format!("{verb} “{name}”")
+            format!("{verb} “{name}” to “{to}”")
         } else {
-            format!("{verb} {n} items")
+            format!("{verb} {n} items to “{to}”")
         };
-        let scanning = self.state.borrow().scan.is_some();
-        if !scanning {
-            self.side.scan.title.set_text(&label);
-            self.side.scan.detail.set_text("");
-            self.side.scan.root.set_visible(true);
+        let again = (items.clone(), outside.clone(), dest.clone());
+        if self.queue_if_busy(Box::new(move |app| app.run_paste(again.0, again.1, again.2, cut))) {
+            return;
         }
-        let weak = Rc::downgrade(self);
-        glib::spawn_future_local(async move {
-            let mut total = 0u64;
-            while let Ok((name, bytes)) = rx.recv().await {
-                let Some(app) = weak.upgrade() else { return };
-                total += bytes;
-                if app.state.borrow().scan.is_none() {
-                    app.side.scan.bar.pulse();
-                    app.side.scan.detail.set_text(&format!("{} · {name}", glib::format_size(total)));
+        self.run_op_boxed(
+            title,
+            true,
+            move |report, cancel| {
+                // The total first: sizes from the catalog, files from other
+                // apps measured on the disk.
+                report(0, 0, "Counting…");
+                let mut total: u64 = 0;
+                if let Ok(conn) = db::open(&cat.db_path()) {
+                    for i in &items {
+                        total += db::entry_by_path(&conn, i.volume_id, &i.rel).ok().flatten().map(|e| e.size.max(0) as u64).unwrap_or(0);
+                    }
                 }
-            }
-        });
-        let weak = Rc::downgrade(self);
-        glib::spawn_future_local(async move {
-            let r = gio::spawn_blocking(move || {
+                for p in &outside {
+                    total += disk_size(p);
+                }
+                let mut done = 0u64;
                 let mut progress = |name: &str, bytes: u64| {
-                    let _ = tx.send_blocking((name.to_string(), bytes));
+                    done += bytes;
+                    report(done, total.max(done), name);
                 };
-                let mut out = ops::paste(&cat, &items, &dest, cut, &mut progress);
-                if !outside.is_empty() {
-                    out.merge(ops::paste_external(&cat, &outside, &dest, cut, &mut progress));
+                let mut out = ops::paste(&cat, &items, &dest, cut, &mut progress, cancel);
+                if !outside.is_empty() && !out.stopped {
+                    out.merge(ops::paste_external(&cat, &outside, &dest, cut, &mut progress, cancel));
                 }
-                out
-            })
-            .await;
-            let Some(app) = weak.upgrade() else { return };
-            app.state.borrow_mut().busy = false;
-            if app.state.borrow().scan.is_none() {
-                app.side.scan.root.set_visible(false);
-            }
-            if let Ok(out) = r {
+                Ok(out)
+            },
+            move |app, out| {
                 if cut {
                     app.state.borrow_mut().clipboard = None;
                 }
+                if out.stopped {
+                    app.toast("Stopped: what was copied stays");
+                }
                 app.apply_outcome(out, true);
-            }
-            app.update_actions();
-        });
+            },
+        );
     }
 
     pub fn apply_outcome(self: &Rc<Self>, out: Outcome, report: bool) {
         if report && !out.errors.is_empty() {
-            self.error("Some Items Could Not Be Changed", &out.errors.join("\n"));
+            self.error("Some Items Could Not Be Changed", &ops::summarize(&out.errors));
         }
         for (v, rel) in out.rescan {
             self.queue_scan(v, rel);
@@ -527,5 +530,14 @@ impl App {
             return None;
         }
         Some(ops::Item { volume_id: *volume_id, root, rel: rel.clone() })
+    }
+}
+
+/// The bytes of the files at or below `p` (files dropped from other apps).
+fn disk_size(p: &std::path::Path) -> u64 {
+    match std::fs::symlink_metadata(p) {
+        Ok(md) if md.is_dir() => std::fs::read_dir(p).map(|rd| rd.flatten().map(|e| disk_size(&e.path())).sum()).unwrap_or(0),
+        Ok(md) if md.is_file() => md.len(),
+        _ => 0,
     }
 }

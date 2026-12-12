@@ -49,7 +49,8 @@ fn fill_excludes(app: &Rc<App>, group: &adw::PreferencesGroup, rows: &Rc<RefCell
             glib::idle_add_local_once(move || {
                 if let Some(app) = weak.upgrade() {
                     fill_excludes(&app, &group, &rows2, volume_id);
-                    app.reload_view();
+                    // What the pattern kept out is indexed again.
+                    app.include_unmatched(volume_id);
                 }
             });
         });
@@ -169,7 +170,32 @@ impl App {
         let boxed = gtk::Box::builder().orientation(gtk::Orientation::Vertical).build();
         boxed.append(&group);
         boxed.append(&hint);
-
+        // The top folders, read from the disk: turn off what to leave out
+        // before the first scan ever goes in (system folders already off).
+        let tops = self.top_folder_rows(&id.path);
+        if !tops.is_empty() {
+            let list = gtk::ListBox::builder().selection_mode(gtk::SelectionMode::None).css_classes(["boxed-list"]).build();
+            for (row, _) in &tops {
+                list.append(row);
+            }
+            let scroller = gtk::ScrolledWindow::builder()
+                .hscrollbar_policy(gtk::PolicyType::Never)
+                .propagate_natural_height(true)
+                .max_content_height(260)
+                .child(&list)
+                .build();
+            let title = gtk::Label::builder().label("Folders to Index").xalign(0.0).css_classes(["heading"]).margin_top(18).margin_bottom(6).build();
+            let note = gtk::Label::builder()
+                .label("Turned off: listed, but nothing inside is indexed. System folders start off.")
+                .wrap(true)
+                .xalign(0.0)
+                .css_classes(["dim-label", "caption"])
+                .margin_top(6)
+                .build();
+            boxed.append(&title);
+            boxed.append(&scroller);
+            boxed.append(&note);
+        }
         let d = adw::AlertDialog::new(Some("Add to the Catalog"), Some(&body));
         d.set_extra_child(Some(&boxed));
         d.add_responses(&[("cancel", "Cancel"), ("add", "Add and Scan")]);
@@ -184,9 +210,58 @@ impl App {
             }
             let name = name_row.text().trim().to_string();
             let name = if name.is_empty() { default_name.clone() } else { name };
-            app.add_volume(&id, name, &split_patterns(&ex_row.text()));
+            let mut patterns = split_patterns(&ex_row.text());
+            // Each top folder turned off: a path pattern of this disk, as
+            // Exclude from Index makes.
+            patterns.extend(tops.iter().filter(|(r, _)| r.is_sensitive() && !r.is_active()).map(|(_, n)| exclude::escape(n)));
+            app.add_volume(&id, name, &patterns);
         });
         d.present(Some(&self.window));
+    }
+
+    /// One switch per top folder of `path` (on: indexed), with the usual
+    /// system folders off, and those every-disk patterns already keep out off
+    /// and fixed. Hidden folders are left out when Exclude Hidden Folders is on.
+    fn top_folder_rows(&self, path: &std::path::Path) -> Vec<(adw::SwitchRow, String)> {
+        const SYSTEM: &[&str] = &[
+            "windows", "program files", "program files (x86)", "programdata", "$recycle.bin", "system volume information", "node_modules",
+        ];
+        const LINUX_ROOT: &[&str] = &["proc", "sys", "dev", "run", "tmp", "snap"];
+        let (excluder, hide_hidden) = {
+            let st = self.state.borrow();
+            let Some(c) = &st.catalog else { return Vec::new() };
+            let mut pats: Vec<String> = db::excludes(&c.conn, None).unwrap_or_default().into_iter().map(|(_, p)| p).collect();
+            let hidden = db::exclude_hidden(&c.conn);
+            if hidden {
+                pats.push(db::HIDDEN_PATTERN.into());
+            }
+            (crate::exclude::Excluder::new(&pats), hidden)
+        };
+        let Ok(rd) = std::fs::read_dir(path) else { return Vec::new() };
+        let mut names: Vec<String> = rd
+            .flatten()
+            .filter(|e| e.file_type().is_ok_and(|t| t.is_dir()))
+            .map(|e| e.file_name().to_string_lossy().into_owned())
+            .filter(|n| !(hide_hidden && n.starts_with('.')))
+            .collect();
+        names.sort_by_key(|n| n.to_lowercase());
+        let root = path == std::path::Path::new("/");
+        names
+            .into_iter()
+            .map(|n| {
+                let lower = n.to_lowercase();
+                let system = SYSTEM.contains(&lower.as_str()) || (root && LINUX_ROOT.contains(&n.as_str()));
+                let every = excluder.is_excluded(&n, &n);
+                let row = adw::SwitchRow::builder().title(glib::markup_escape_text(&n)).active(!system && !every).build();
+                if every {
+                    row.set_sensitive(false);
+                    row.set_subtitle("Excluded on every disk");
+                } else if system {
+                    row.set_subtitle("System folder");
+                }
+                (row, n)
+            })
+            .collect()
     }
 
     /// Adds a chosen folder to the catalog and scans it.
@@ -270,12 +345,36 @@ impl App {
 
     pub fn confirm_remove_volume(self: &Rc<Self>, volume_id: i64) {
         let Some(vs) = self.volume(volume_id) else { return };
-        let d = adw::AlertDialog::new(
-            Some(&format!("Remove “{}” from the Catalog?", vs.vol.name)),
-            Some("Its files and thumbnails are removed from the catalog. Nothing on the disk itself is touched."),
-        );
+        // What is lost, counted first.
+        let (losses, backed_up) = {
+            let st = self.state.borrow();
+            let Some(c) = &st.catalog else { return };
+            (db::volume_losses(&c.conn, volume_id).unwrap_or_default(), db::meta_get(&c.conn, "last_backup_at").is_some())
+        };
+        let (files, folders, marked, sets) = losses;
+        let digits = super::sidebar::group_digits;
+        let plural = |n: i64, one: &str, many: &str| if n == 1 { format!("1 {one}") } else { format!("{} {many}", digits(n)) };
+        let mut body = if folders == 0 {
+            format!("{} {} removed from the catalog, with their thumbnails.", plural(files, "file", "files"), if files == 1 { "is" } else { "are" })
+        } else {
+            format!("{} and {} are removed from the catalog, with their thumbnails.", plural(files, "file", "files"), plural(folders, "folder", "folders"))
+        };
+        if marked > 0 {
+            body += &format!(
+                " {} of them {} tags or notes, which are lost; adding the disk again does not bring them back{}.",
+                digits(marked),
+                if marked == 1 { "has" } else { "have" },
+                if backed_up { " (restoring a backup does)" } else { "" }
+            );
+        }
+        if sets > 0 {
+            body += &format!(" {} of identical files {} a copy.", plural(sets, "set", "sets"), if sets == 1 { "loses" } else { "lose" });
+        }
+        body += " Nothing on the disk itself is touched.";
+        let d = adw::AlertDialog::new(Some(&format!("Remove “{}” from the Catalog?", vs.vol.name)), Some(&body));
         d.add_responses(&[("cancel", "Cancel"), ("remove", "Remove")]);
         d.set_response_appearance("remove", adw::ResponseAppearance::Destructive);
+        d.set_default_response(Some("cancel"));
         d.set_close_response("cancel");
         let weak = Rc::downgrade(self);
         d.connect_response(None, move |_, resp| {
@@ -306,6 +405,12 @@ impl App {
                 if let Ok(Err(e)) = r {
                     app.error("Could Not Remove the Disk", &e);
                 }
+                // Identical sets lose that disk's copies; tag counts change.
+                if let Some(c) = &app.state.borrow().catalog {
+                    let _ = db::update_dupe_sets(&c.conn);
+                }
+                app.refresh_dupe_count();
+                app.refresh_tags();
                 app.refresh_volumes();
                 app.forget_volume_in_tabs(volume_id);
                 let first = app.state.borrow().volumes.first().map(|v| v.vol.id);
@@ -328,11 +433,11 @@ impl App {
         volume_id: Option<i64>,
         title: &str,
         description: &str,
-        first: Option<&gtk::Widget>,
+        first: &[&gtk::Widget],
     ) -> adw::PreferencesGroup {
         let group = adw::PreferencesGroup::builder().title(title).description(description).build();
-        if let Some(w) = first {
-            group.add(w);
+        for w in first {
+            group.add(*w);
         }
         let add = adw::EntryRow::builder().title("Add a pattern, e.g. *.roost").show_apply_button(true).build();
         group.add(&add);
@@ -342,26 +447,29 @@ impl App {
         let g = group.downgrade();
         add.connect_apply(move |entry| {
             let (Some(app), Some(group)) = (weak.upgrade(), g.upgrade()) else { return };
-            let mut bad = Vec::new();
+            let (mut good, mut bad) = (Vec::new(), Vec::new());
             for p in split_patterns(&entry.text()) {
                 match exclude::validate(&p) {
-                    Ok(p) => {
-                        if let Some(cat) = &app.state.borrow().catalog {
-                            let _ = db::add_exclude(&cat.conn, volume_id, &p);
-                        }
-                    }
+                    Ok(p) => good.push(p),
                     Err(e) => bad.push(e),
                 }
             }
-            if bad.is_empty() {
-                entry.set_text("");
-                entry.remove_css_class("error");
-            } else {
+            if !bad.is_empty() {
                 entry.add_css_class("error");
                 app.toast(&bad.join("; "));
+                return;
             }
-            fill_excludes(&app, &group, &rows, volume_id);
-            app.reload_view();
+            entry.remove_css_class("error");
+            if good.is_empty() {
+                return;
+            }
+            // Applied at once, as from the item menu: asks first when the
+            // patterns match folders that are indexed now.
+            let (entry, rows) = (entry.clone(), rows.clone());
+            app.add_patterns(volume_id, good, move |app| {
+                entry.set_text("");
+                fill_excludes(app, &group, &rows, volume_id);
+            });
         });
         group
     }
@@ -449,8 +557,8 @@ impl App {
         page.add(&self.exclude_group(
             Some(volume_id),
             "Excluded Folders on This Disk",
-            "Folders matching these are listed but not indexed. A pattern with / matches a path from the disk's root, e.g. Videos/raw. Applies at the next scan, or when the folder is opened.",
-            None,
+            "Folders matching these are listed but not indexed. A pattern with / matches a path from the disk's root, e.g. Videos/raw. Applies at once.",
+            &[],
         ));
 
         let actions = adw::PreferencesGroup::new();
@@ -511,7 +619,7 @@ impl App {
     pub fn show_preferences(self: &Rc<Self>) {
         let Some(dir) = self.catalog_dir() else { return };
         let dialog = adw::PreferencesDialog::builder().title("Preferences").build();
-        let page = adw::PreferencesPage::new();
+        let page = adw::PreferencesPage::builder().title("This Catalog").icon_name("drive-multidisk-symbolic").build();
 
         let cat_group = adw::PreferencesGroup::builder()
             .title("This Catalog")
@@ -535,6 +643,7 @@ impl App {
         row.add_suffix(&open);
         cat_group.add(&row);
         page.add(&cat_group);
+        page.add(&self.backup_group());
 
         let show = adw::SwitchRow::builder()
             .title("Show Excluded Folders")
@@ -553,7 +662,7 @@ impl App {
             None,
             "Excluded Folders on Every Disk",
             "Folders whose name matches are listed but what is inside them is not indexed. * matches anything: *.roost, node_modules, .cache. Each disk can add its own in its properties.",
-            Some(show.upcast_ref()),
+            &[show.upcast_ref(), &self.hidden_row()],
         ));
 
         let thumbs = adw::PreferencesGroup::builder().title("Thumbnails").build();
@@ -609,7 +718,253 @@ impl App {
         page.add(&dupes);
 
         dialog.add(&page);
+        dialog.add(&self.application_page());
         dialog.present(Some(&self.window));
+    }
+
+    /// Preferences' Backup group: when the catalog was last backed up, Back Up
+    /// Now, and Restore from Backup (seldom used, so not in the main menu).
+    fn backup_group(&self) -> adw::PreferencesGroup {
+        let group = adw::PreferencesGroup::builder()
+            .title("Backup")
+            .description("A backup holds the catalog's database: disks, files, tags, notes and settings. Thumbnails are made again.")
+            .build();
+        let last = self.state.borrow().catalog.as_ref().and_then(|c| db::meta_get(&c.conn, "last_backup_at")).and_then(|v| v.parse::<i64>().ok());
+        let backup_row = adw::ActionRow::builder()
+            .title("Last Backup")
+            .subtitle(last.map(super::backup::ago).unwrap_or_else(|| "Never backed up".into()))
+            .build();
+        backup_row.add_suffix(&gtk::Button::builder().label("Back Up Now…").valign(gtk::Align::Center).action_name("win.backup-catalog").build());
+        let restore_row = adw::ActionRow::builder()
+            .title("Restore from Backup")
+            .subtitle("Replaces this catalog with a backup; the database replaced is kept beside it")
+            .build();
+        restore_row.add_suffix(&gtk::Button::builder().label("Restore…").valign(gtk::Align::Center).action_name("win.restore-catalog").build());
+        group.add(&backup_row);
+        group.add(&restore_row);
+        group
+    }
+
+    /// Settings of the application on this machine, for every catalog.
+    fn application_page(self: &Rc<Self>) -> adw::PreferencesPage {
+        let page = adw::PreferencesPage::builder().title("Application").icon_name("preferences-system-symbolic").build();
+        let group = adw::PreferencesGroup::builder()
+            .title("Search")
+            .description("Kept on this computer, for every catalog.")
+            .build();
+        let (search_in, typing) = {
+            let st = self.state.borrow();
+            (st.config.search_in.min(2), st.config.search_while_typing)
+        };
+        let where_row = adw::ComboRow::builder()
+            .title("Search In")
+            .subtitle("Where a new search looks; the search bar can change it each time")
+            .model(&gtk::StringList::new(&["All Disks", "This Disk", "This Folder"]))
+            .selected(search_in)
+            .build();
+        let weak = Rc::downgrade(self);
+        where_row.connect_selected_notify(move |r| {
+            if let Some(app) = weak.upgrade() {
+                let mut st = app.state.borrow_mut();
+                st.config.search_in = r.selected();
+                st.config.save();
+            }
+        });
+        let typing_row = adw::SwitchRow::builder()
+            .title("Search While Typing")
+            .subtitle("Search a second after the last key; off, only Enter searches")
+            .active(typing)
+            .build();
+        let weak = Rc::downgrade(self);
+        typing_row.connect_active_notify(move |r| {
+            if let Some(app) = weak.upgrade() {
+                let mut st = app.state.borrow_mut();
+                st.config.search_while_typing = r.is_active();
+                st.config.save();
+            }
+        });
+        group.add(&where_row);
+        group.add(&typing_row);
+        page.add(&group);
+
+        let files = adw::PreferencesGroup::builder().title("Files").build();
+        let hidden = adw::SwitchRow::builder()
+            .title("Show Hidden Files")
+            .subtitle("Files and folders whose name starts with a dot (Ctrl+H)")
+            .active(self.state.borrow().config.show_hidden)
+            .build();
+        let weak = Rc::downgrade(self);
+        hidden.connect_active_notify(move |r| {
+            if let Some(app) = weak.upgrade()
+                && let Some(a) = app.window.lookup_action("show-hidden")
+                && a.state().and_then(|s| s.get::<bool>()) != Some(r.is_active())
+            {
+                a.change_state(&r.is_active().to_variant());
+            }
+        });
+        files.add(&hidden);
+        page.add(&files);
+
+        // The apps chosen with "Always use", each with a remove button.
+        let apps = adw::PreferencesGroup::builder()
+            .title("Default Apps")
+            .description("Chosen with “Always use” when opening a file; Open With in the item menu changes them.")
+            .build();
+        let mut chosen: Vec<(String, crate::config::ChosenApp)> = self.state.borrow().config.default_apps.iter().map(|(k, v)| (k.clone(), v.clone())).collect();
+        chosen.sort_by_key(|(ct, _)| super::openwith::type_name(ct).to_lowercase());
+        if chosen.is_empty() {
+            apps.add(&adw::ActionRow::builder().title("None yet").css_classes(["dim-label"]).build());
+        }
+        for (ct, app) in chosen {
+            let row = adw::ActionRow::builder().title(glib::markup_escape_text(&super::openwith::type_name(&ct))).subtitle(glib::markup_escape_text(&app.name)).build();
+            let del = gtk::Button::builder().icon_name("user-trash-symbolic").tooltip_text("Ask Again").valign(gtk::Align::Center).css_classes(["flat"]).build();
+            let weak = Rc::downgrade(self);
+            let (r, g) = (row.downgrade(), apps.downgrade());
+            del.connect_clicked(move |_| {
+                let Some(app) = weak.upgrade() else { return };
+                {
+                    let mut st = app.state.borrow_mut();
+                    st.config.default_apps.remove(&ct);
+                    st.config.save();
+                }
+                if let (Some(r), Some(g)) = (r.upgrade(), g.upgrade()) {
+                    g.remove(&r);
+                }
+            });
+            row.add_suffix(&del);
+            apps.add(&row);
+        }
+        page.add(&apps);
+        page
+    }
+
+    /// Adds exclude patterns from the settings and applies them at once: the
+    /// folders they match leave the index, on every disk they concern.
+    pub(super) fn add_patterns(self: &Rc<Self>, scope: Option<i64>, patterns: Vec<String>, done: impl Fn(&Rc<App>) + 'static) {
+        let volumes: Vec<i64> = match scope {
+            Some(v) => vec![v],
+            None => self.state.borrow().volumes.iter().map(|v| v.vol.id).collect(),
+        };
+        let (folders, items, marked) = {
+            let st = self.state.borrow();
+            let Some(cat) = &st.catalog else { return };
+            volumes.iter().filter_map(|v| ops::exclude_preview(&cat.conn, *v, &patterns).ok()).fold((0, 0, 0), |(f, i, m), p| {
+                (f + p.folders.len() as i64, i + p.items, m + p.marked)
+            })
+        };
+        let Some(cat) = self.catalog_dir() else { return };
+        let done = Rc::new(done);
+        let run = move |app: &Rc<App>| {
+            let (cat, patterns, volumes, done) = (cat.clone(), patterns.clone(), volumes.clone(), done.clone());
+            app.run_op_then(move || ops::add_excludes(&cat, scope, &patterns, &volumes), move |app, out| {
+                app.apply_outcome(out, true);
+                done(app);
+            });
+        };
+        if folders == 0 {
+            run(self);
+            return;
+        }
+        let digits = super::sidebar::group_digits;
+        let body = exclude_body(&format!("{} indexed {} {}", digits(folders), if folders == 1 { "folder" } else { "folders" }, if folders == 1 { "matches" } else { "match" }), folders, items, marked);
+        self.confirm(&format!("Exclude {} {}?", digits(folders), if folders == 1 { "Folder" } else { "Folders" }), &body, "Exclude", run);
+    }
+
+    /// Preferences' Exclude Hidden Folders switch: applied at once, asking
+    /// first when hidden folders are indexed now; turned back if not.
+    fn hidden_row(self: &Rc<Self>) -> gtk::Widget {
+        let on = self.state.borrow().catalog.as_ref().is_some_and(|c| db::exclude_hidden(&c.conn));
+        let row = adw::SwitchRow::builder()
+            .title("Exclude Hidden Folders")
+            .subtitle("Folders whose name starts with a dot (.git, .cache, .local): listed, not indexed")
+            .active(on)
+            .build();
+        let quiet = Rc::new(std::cell::Cell::new(false));
+        let weak = Rc::downgrade(self);
+        row.connect_active_notify(move |row| {
+            if quiet.get() {
+                return;
+            }
+            let Some(app) = weak.upgrade() else { return };
+            let on = row.is_active();
+            let (row, quiet) = (row.downgrade(), quiet.clone());
+            app.set_hidden_excluded(on, move || {
+                if let Some(row) = row.upgrade() {
+                    quiet.set(true);
+                    row.set_active(!on);
+                    quiet.set(false);
+                }
+            });
+        });
+        row.upcast()
+    }
+
+    /// Switches Exclude Hidden Folders; `undo` turns the switch back when
+    /// the confirmation is declined.
+    pub(super) fn set_hidden_excluded(self: &Rc<Self>, on: bool, undo: impl Fn() + 'static) {
+        let Some(cat) = self.catalog_dir() else { return };
+        let volumes: Vec<(i64, bool)> = self.state.borrow().volumes.iter().map(|v| (v.vol.id, v.root.is_some())).collect();
+        let run = {
+            let cat = cat.clone();
+            let volumes = volumes.clone();
+            move |app: &Rc<App>| {
+                let (cat, volumes) = (cat.clone(), volumes.clone());
+                app.run_op(move || ops::set_exclude_hidden(&cat, on, &volumes));
+            }
+        };
+        let (folders, items, marked) = if on {
+            let st = self.state.borrow();
+            let Some(c) = &st.catalog else { return };
+            let p = [db::HIDDEN_PATTERN.to_string()];
+            volumes.iter().filter_map(|(v, _)| ops::exclude_preview(&c.conn, *v, &p).ok()).fold((0, 0, 0), |(f, i, m), x| {
+                (f + x.folders.len() as i64, i + x.items, m + x.marked)
+            })
+        } else {
+            (0, 0, 0)
+        };
+        if folders == 0 {
+            run(self);
+            return;
+        }
+        let digits = super::sidebar::group_digits;
+        let what = if folders == 1 { "1 hidden folder is indexed now".to_string() } else { format!("{} hidden folders are indexed now", digits(folders)) };
+        let d = adw::AlertDialog::new(
+            Some(&format!("Exclude {} Hidden {}?", digits(folders), if folders == 1 { "Folder" } else { "Folders" })),
+            Some(&exclude_body(&what, folders, items, marked)),
+        );
+        d.add_responses(&[("cancel", "Cancel"), ("ok", "Exclude")]);
+        d.set_response_appearance("ok", adw::ResponseAppearance::Destructive);
+        d.set_close_response("cancel");
+        let weak = Rc::downgrade(self);
+        d.connect_response(None, move |_, resp| {
+            let Some(app) = weak.upgrade() else { return };
+            if resp == "ok" {
+                run(&app);
+            } else {
+                undo();
+            }
+        });
+        d.present(Some(&self.window));
+    }
+
+    /// After a pattern was removed: the folders it kept out are indexed again.
+    pub(super) fn include_unmatched(self: &Rc<Self>, scope: Option<i64>) {
+        let Some(cat) = self.catalog_dir() else { return };
+        let volumes: Vec<(i64, bool)> = self
+            .state
+            .borrow()
+            .volumes
+            .iter()
+            .filter(|v| scope.is_none_or(|s| s == v.vol.id))
+            .map(|v| (v.vol.id, v.root.is_some()))
+            .collect();
+        self.run_op(move || {
+            let mut out = ops::Outcome::default();
+            for (v, attached) in volumes {
+                out.merge(ops::include_unmatched(&cat, v, attached)?);
+            }
+            Ok(out)
+        });
     }
 
     // ---- names and confirmations --------------------------------------------
@@ -642,6 +997,24 @@ impl App {
         entry.select_region(0, stem);
     }
 
+    /// A confirmation whose answer changes nothing that cannot be undone.
+    pub fn confirm_plain(self: &Rc<Self>, heading: &str, body: &str, ok: &str, on_ok: impl Fn(&Rc<App>) + 'static) {
+        let d = adw::AlertDialog::new(Some(heading), Some(body));
+        d.add_responses(&[("cancel", "Cancel"), ("ok", ok)]);
+        d.set_response_appearance("ok", adw::ResponseAppearance::Suggested);
+        d.set_default_response(Some("ok"));
+        d.set_close_response("cancel");
+        let weak = Rc::downgrade(self);
+        d.connect_response(None, move |_, resp| {
+            if resp == "ok"
+                && let Some(app) = weak.upgrade()
+            {
+                on_ok(&app);
+            }
+        });
+        d.present(Some(&self.window));
+    }
+
     pub fn confirm(self: &Rc<Self>, heading: &str, body: &str, ok: &str, on_ok: impl Fn(&Rc<App>) + 'static) {
         let d = adw::AlertDialog::new(Some(heading), Some(body));
         d.add_responses(&[("cancel", "Cancel"), ("ok", ok)]);
@@ -670,4 +1043,24 @@ impl App {
             .build();
         about.present(Some(&self.window));
     }
+}
+
+/// The confirmation's text when folders leave the index: `what` (how many
+/// match), then what is lost and what is not.
+fn exclude_body(what: &str, folders: i64, items: i64, marked: i64) -> String {
+    let digits = super::sidebar::group_digits;
+    let mut body = format!(
+        "{what}. {} inside {} removed from the catalog, with their thumbnails",
+        if items == 1 { "1 item".to_string() } else { format!("{} items", digits(items)) },
+        if items == 1 { "is" } else { "are" },
+    );
+    if marked > 0 {
+        body += &format!("; {} of them {} tags or notes, which are lost", digits(marked), if marked == 1 { "has" } else { "have" });
+    }
+    body += if folders == 1 {
+        ". The files on the disk are not touched; the folder stays listed, marked not indexed."
+    } else {
+        ". The files on the disk are not touched; the folders stay listed, marked not indexed."
+    };
+    body
 }

@@ -2,12 +2,19 @@
 //! over the modules here by area.
 
 mod actions;
+mod backup;
 mod browser;
 mod dialogs;
 mod dnd;
 mod flat;
+mod indexing;
 mod inspector;
 mod jobs;
+mod loader;
+mod opbox;
+mod locate;
+mod openwith;
+mod paging;
 mod protect;
 mod review;
 mod sidebar;
@@ -15,6 +22,7 @@ mod tabs;
 mod tags;
 mod test_hook;
 mod welcome;
+mod zoom;
 
 use crate::catalog::CatalogDir;
 use crate::config::Config;
@@ -22,7 +30,7 @@ use crate::db;
 use crate::filetype::TypeFilter;
 use crate::ops;
 use adw::prelude::*;
-use gtk::{gdk, glib};
+use gtk::{gdk, gio, glib};
 use std::cell::RefCell;
 use std::collections::{HashMap, VecDeque};
 use std::path::PathBuf;
@@ -35,6 +43,8 @@ pub const APP_ID: &str = "com.digitalku.catalogger";
 pub struct Catalog {
     pub dir: CatalogDir,
     pub conn: rusqlite::Connection,
+    /// A second connection, for lists built off the UI thread.
+    pub reader: loader::Reader,
 }
 
 #[derive(Clone, Debug)]
@@ -71,6 +81,8 @@ pub struct ActiveScan {
     pub volume_id: i64,
     pub sub: String,
     pub cancel: Arc<AtomicBool>,
+    /// The folder being walked now (from the scan's progress).
+    pub current: String,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -84,8 +96,9 @@ pub struct QueuedScan {
 #[derive(Clone, Debug, PartialEq)]
 pub enum PlaceKind {
     Folder(Location),
-    /// A search: its text and scope (0 every disk, 1 this disk).
-    Search { query: String, scope: u32 },
+    /// A search: its text, scope (0 every disk, 1 this disk, 2 this folder)
+    /// and the folder it was made in (which "this disk" and "this folder" mean).
+    Search { query: String, scope: u32, at: Location },
 }
 
 #[derive(Clone, Debug)]
@@ -107,6 +120,40 @@ pub struct DiskThumbs {
     pub pause: Arc<AtomicBool>,
 }
 
+/// The Identical Files window while it is open (`review.rs`).
+pub struct ReviewWindow {
+    pub dialog: glib::WeakRef<adw::Dialog>,
+    pub toasts: glib::WeakRef<adw::ToastOverlay>,
+    /// Lists the sets again.
+    pub refill: Rc<dyn Fn()>,
+    /// A refill is waiting for the next idle.
+    pub pending: bool,
+    /// The sets listed, by hash: their group and what a Keep needs.
+    pub groups: HashMap<Vec<u8>, ReviewGroup>,
+    /// The all-sets button's place: the button, and the bar shown instead
+    /// while it runs.
+    pub all_button: Option<gtk::Button>,
+    pub all_bar: Option<gtk::ProgressBar>,
+}
+
+/// One set in the Identical Files window.
+pub struct ReviewGroup {
+    /// Its buttons and choices, off while it is being handled.
+    pub buttons: Vec<gtk::Widget>,
+    pub set: db::DupeSet,
+    /// The copy chosen to keep.
+    pub keep: Rc<std::cell::RefCell<usize>>,
+    /// Where it stands while it is handled, in its header.
+    pub status: gtk::Label,
+    pub spinner: adw::Spinner,
+}
+
+/// Told of an operation's progress: done, total, what is in hand.
+pub type OpListener = Rc<dyn Fn(u64, u64, &str)>;
+
+/// Something to do once a list is shown (`loader.rs`).
+pub type AfterLoad = Box<dyn FnOnce(&Rc<App>)>;
+
 pub struct State {
     pub config: Config,
     pub catalog: Option<Catalog>,
@@ -119,8 +166,28 @@ pub struct State {
     pub queue: VecDeque<QueuedScan>,
     pub clipboard: Option<(Vec<ops::Item>, bool)>,
     pub thumbs: HashMap<i64, gdk::Texture>,
+    /// The order thumbnails were cached in, oldest first.
+    pub thumb_order: VecDeque<i64>,
+    /// Thumbnails being decoded for the file views.
+    pub thumbs_loading: std::collections::HashSet<i64>,
     /// Where each catalog row sits in the list store, by entry id.
     pub positions: HashMap<i64, u32>,
+    /// The latest list load (`loader.rs`), and whether it is still running.
+    pub load_seq: u64,
+    pub loading: bool,
+    /// What waits for the list being loaded (selecting an item in it).
+    pub after_load: Vec<AfterLoad>,
+    /// What the rows on screen are of (`loader::App::load_rows`'s `place`).
+    pub shown_place: String,
+    /// The paged list on screen (`paging.rs`), if it is one.
+    pub paging: Option<paging::Paging>,
+    pub review: Option<ReviewWindow>,
+    /// The Stop flag of the operation in the operations box.
+    pub op_cancel: Option<Arc<AtomicBool>>,
+    /// Also told of the running operation's progress (Identical Files' groups).
+    pub op_listener: Option<OpListener>,
+    /// Operations waiting for the one running now.
+    pub op_queue: VecDeque<opbox::QueuedOp>,
     /// The thumbnail job of the folder or search results on screen.
     pub folder_thumbs: Option<Arc<AtomicBool>>,
     pub disk_thumbs: Option<DiskThumbs>,
@@ -144,7 +211,6 @@ pub struct State {
     pub flat: bool,
     pub filter: TypeFilter,
     /// The most rows flat view lists.
-    pub flat_limit: usize,
     pub busy: bool,
     /// Set while the sidebar is rebuilt, so its selection signal is ignored.
     pub rebuilding: bool,
@@ -270,7 +336,18 @@ impl App {
                 queue: VecDeque::new(),
                 clipboard: None,
                 thumbs: HashMap::new(),
+                thumb_order: VecDeque::new(),
+                thumbs_loading: std::collections::HashSet::new(),
                 positions: HashMap::new(),
+                load_seq: 0,
+                loading: false,
+                after_load: Vec::new(),
+                shown_place: String::new(),
+                paging: None,
+                review: None,
+                op_cancel: None,
+                op_listener: None,
+                op_queue: VecDeque::new(),
                 folder_thumbs: None,
                 disk_thumbs: None,
                 exclude_settings: None,
@@ -284,7 +361,6 @@ impl App {
                 tabs_resetting: false,
                 flat: false,
                 filter: TypeFilter::All,
-                flat_limit: 50_000,
                 busy: false,
                 rebuilding: false,
             }),
@@ -292,11 +368,16 @@ impl App {
         app.setup_flat();
         app.setup_inspector();
         app.setup_protect();
+        app.setup_backup();
+        app.setup_opbox();
+        app.setup_locate();
+        app.setup_open_with();
         app.setup_tabs();
         app.setup_actions();
         app.setup_welcome();
         app.setup_sidebar();
         app.setup_browser();
+        app.setup_zoom();
         app.setup_dnd();
         app.setup_tags();
         app.start_mount_watch();
@@ -307,6 +388,9 @@ impl App {
                 app.drop_note();
                 app.cancel_scans();
                 app.stop_all_thumbs();
+                if let Some(c) = &app.state.borrow().catalog {
+                    db::checkpoint(&c.conn);
+                }
                 app.save_tabs(false);
                 let mut st = app.state.borrow_mut();
                 st.config.width = w.default_width();
@@ -316,13 +400,29 @@ impl App {
             glib::Propagation::Proceed
         });
         app.show_welcome();
+        test_hook::watch_stalls();
         test_hook::start(&app);
         app
     }
 
+    /// A toast where it can be seen: in the Preferences or Identical Files
+    /// window when one is open over the main window, else in the main window.
     pub fn toast(&self, text: &str) {
         let t = adw::Toast::new(text);
         t.set_timeout(4);
+        if let Some(d) = self.window.visible_dialog() {
+            if let Some(p) = d.downcast_ref::<adw::PreferencesDialog>() {
+                p.add_toast(t);
+                return;
+            }
+            let review = self.state.borrow().review.as_ref().and_then(|r| Some((r.dialog.upgrade()?, r.toasts.upgrade()?)));
+            if let Some((rd, overlay)) = review
+                && rd == d
+            {
+                overlay.add_toast(t);
+                return;
+            }
+        }
         self.toasts.add_toast(t);
     }
 
@@ -367,24 +467,52 @@ impl App {
         if let Err(e) = dir.upgrade_name() {
             eprintln!("catalogger: kept catalog.db in {}: {e}", path.display());
         }
-        let conn = match db::open(&dir.db_path()) {
+        // An older catalog's format is brought up to date first, which can
+        // take seconds on a big one: on a worker, with a dialog meanwhile.
+        if db::needs_migration(&dir.db_path()) {
+            let d = adw::AlertDialog::new(
+                Some("Updating Catalog…"),
+                Some("This catalog was made by an earlier Catalogger. Its format is brought up to date once; it then opens."),
+            );
+            d.set_extra_child(Some(&adw::Spinner::builder().height_request(32).build()));
+            d.set_can_close(false);
+            d.present(Some(&self.window));
+            self.state.borrow_mut().loading = true;
+            let db_path = dir.db_path();
+            let weak = Rc::downgrade(self);
+            glib::spawn_future_local(async move {
+                let r = gio::spawn_blocking(move || db::open(&db_path).map(|_| ()).map_err(|e| e.to_string())).await;
+                let Some(app) = weak.upgrade() else { return };
+                d.force_close();
+                app.state.borrow_mut().loading = false;
+                match r {
+                    Ok(Ok(())) => app.open_catalog(path),
+                    Ok(Err(e)) => app.error("Could Not Open the Catalog", &e),
+                    Err(_) => app.error("Could Not Open the Catalog", "Updating its format stopped unexpectedly."),
+                }
+            });
+            return;
+        }
+        let (conn, reader) = match db::open(&dir.db_path()).and_then(|c| Ok((c, loader::Reader::open(&dir)?))) {
             Ok(c) => c,
             Err(e) => {
                 self.error("Could Not Open the Catalog", &e.to_string());
                 return;
             }
         };
+        self.cancel_load();
         self.cancel_scans();
         self.stop_all_thumbs();
         self.save_tabs(true);
         self.reset_tabs();
         {
             let mut st = self.state.borrow_mut();
-            st.catalog = Some(Catalog { dir, conn });
+            st.catalog = Some(Catalog { dir, conn, reader });
             st.config.add_recent(&path);
             st.location = Location::Nothing;
             st.mode = Mode::Browse;
             st.thumbs.clear();
+            st.thumb_order.clear();
             st.clipboard = None;
             st.mountinfo.clear();
             st.history.clear();
@@ -425,8 +553,12 @@ impl App {
 
     pub fn close_catalog(self: &Rc<Self>) {
         self.drop_note();
+        self.cancel_load();
         self.cancel_scans();
         self.stop_all_thumbs();
+        if let Some(c) = &self.state.borrow().catalog {
+            db::checkpoint(&c.conn);
+        }
         self.save_tabs(true);
         self.reset_tabs();
         {
@@ -435,6 +567,7 @@ impl App {
             st.volumes.clear();
             st.location = Location::Nothing;
             st.thumbs.clear();
+            st.thumb_order.clear();
             st.clipboard = None;
             st.history.clear();
             st.history_pos = 0;

@@ -18,7 +18,7 @@ catalog renames `catalog.db` (and a crash's `-wal`/`-shm`, together) to
 which `db_path` still finds. The folder's own name is free. A new catalog
 folder must be empty or new. Thumbnails are written via a `.tmp` file and renamed.
 
-## Schema (`PRAGMA user_version = 5`)
+## Schema (`PRAGMA user_version = 7`)
 
 | Table | Columns that matter |
 | --- | --- |
@@ -32,6 +32,10 @@ folder must be empty or new. Thumbnails are written via a `.tmp` file and rename
 | `notes_fts` (v5) | FTS5 external content on `notes.text`, `trigram`, kept by triggers |
 | `entries` (v3) | adds `quick_hash` (BLAKE3 of first/middle/last 64 KiB + size), `content_hash` (BLAKE3 of the file), `inode` (set when hashed, to tell hard links); the upsert clears both hashes when kind, size or mtime change |
 | `dupe_sets` (v3) | `content_hash` PK, `found_at`, `state` (`open`/`ignored`), `copies` (distinct volume+inode); an ignored set reopens when `copies` grows; rows below 2 copies are deleted (`db::update_dupe_sets`) |
+| `entries` (v6) | adds `ext`: a VIRTUAL generated column, the lowercase text after the last dot of a file's or link's name (`NULL` for folders and names without a dot); index `entries_ext (volume_id, ext) WHERE ext IS NOT NULL` (v7; v6 had
+`path` in it too: 134 MB against 18 MB on 1.8 million entries, flat view's
+filtered pages as fast, only the filtered total slower, counted after the
+first page). Written by nothing; the migration only builds the index (about 2 s for 1.8 million entries, run on a worker with an "Updating Catalog…" dialog) |
 | `entries_fts` | FTS5 external content on `entries.name`, `tokenize='trigram'`, kept by triggers (insert, delete, update of name) |
 
 - `kind`: 0 file, 1 folder, 2 excluded folder (listed, contents never
@@ -45,7 +49,11 @@ folder must be empty or new. Thumbnails are written via a `.tmp` file and rename
   mtime are unchanged; otherwise resets it to 0.
 - New catalogs get global excludes `.Trash-*`, `$RECYCLE.BIN`,
   `System Volume Information`, `lost+found`.
-- More `meta` keys: `dupes_min_mb` (default 1). `hash_all` may exist in
+- More `meta` keys: `last_backup_at` (unix s, set by a backup); `dupes_min_mb` (default 1); `exclude_hidden` (`"1"`:
+  folders whose name starts with a dot are excluded on every disk, as the
+  pattern `db::HIDDEN_PATTERN` = `.*` that `patterns_for` adds; set in new
+  catalogs, missing = off in older ones; `ops::set_exclude_hidden` applies a
+  change at once). `hash_all` may exist in
   catalogs from before 2026-12-10 (night); it is no longer read.
 - Indexes: `(volume_id, parent_id)`, partial `(volume_id, has_thumb) WHERE kind = 0`,
   `(size) WHERE kind = 0`, `(content_hash) WHERE content_hash IS NOT NULL`.
@@ -55,6 +63,10 @@ folder must be empty or new. Thumbnails are written via a `.tmp` file and rename
   tags of a vanished entry to its single new look-alike (kind, size, mtime;
   `db::carry_marks`, tags and notes); folder sync goes further and gives a vanished entry the
   new name in place (`move_subtree`), keeping ids, thumbnails and tags.
+
+**WAL:** every connection sets `journal_size_limit` 64 MB; a scan's end and
+closing a catalog (or the window) run `wal_checkpoint(TRUNCATE)`
+(`db::checkpoint`), so the `-wal` file does not stay hundreds of MB.
 
 **Migrations:** `db::migrate` applies steps by `user_version`. A schema change is
 a new step with a higher version; never edit an earlier step. A catalog newer
@@ -75,20 +87,39 @@ wildcards matches a name **or a note** (FTS5 trigram on `entries_fts` or
 `notes_fts`: substring, case-insensitive). Shorter words use `LIKE '%w%'` on
 names; words with `*`/`?` are whole-name patterns via `LIKE`. `tag:NAME` and
 `note:TEXT` (FTS, or `LIKE` under 3 characters) match tags or notes only.
-`db::note_snippets` gives the matching part of each result's note (FTS5
-`snippet`, `[match]`), shown under the location. Roots are excluded; limit 2000
-in the UI. The type filter adds `kind IN (0, 3)` and `lower(name) LIKE '%.ext'`
+`db::note_snippets` gives the matching part of each result's note (cut in
+Rust from the notes of the rows shown, `[match]`), shown under the location.
+`within` limits it to a disk, or to a folder and what is below it (the
+path range flat view uses). Roots are excluded; limit 2000 in the UI: the first 2000 found, then sorted by
+name (sorting every match before the limit took seconds for short words on
+big catalogs). The type filter adds `kind IN (0, 3)` and `ext IN (…)`
 terms (`filetype::TypeFilter::sql`).
 
-Flat view (`db::subtree_files`) reads files and links below a folder as a range
+Flat view (`db::subtree_page`) reads files and links below a folder as a range
 of the `(volume_id, path)` index (`path > 'rel/' AND path < 'rel0'`), ordered
-by path, capped (50,000 in the UI); only a capped list costs a `COUNT(*)`.
+by path, one page at a time: the next page starts after the last path held
+(keyset paging, so a late page costs what the first does). `subtree_count`
+gives the total for the header. A folder pages the same way
+(`db::children_page`), after the last `(folders first, name NOCASE, id)`
+held (`FolderKey`), with the type filter and hidden excluded folders in SQL
+(`ListFilter`, which also hides names starting with a dot while Show Hidden
+Files is off) so `children_count` matches. Flat view and search hide hidden
+files and what is inside hidden folders with `not_hidden_below`, on the part
+of the path below the folder or disk looked in.
 
 ## Exclude patterns
 
 `globset` with `literal_separator`. No `/` → matched against the folder name
 (`*.roost`, `node_modules`); with `/` → against its path from the volume root
 (`Videos/raw`). Global patterns plus the volume's own. Folders only.
+`exclude::escape` makes a pattern match one name or path literally (the item
+menu's Exclude from Index adds such patterns). `ops::exclude_folders` adds
+patterns and turns the matched topmost indexed folders into kind 2 in place
+(same id, so their own tags and notes stay; everything below is deleted);
+`ops::include_folders` removes patterns and turns folders no other pattern
+matches back into kind 1, to be scanned. Patterns added in the settings go
+through `ops::add_excludes` (one disk or every disk, applied to the disks
+concerned at once); removing one calls `ops::include_unmatched`.
 
 ## Disk identity (`mounts.rs`)
 

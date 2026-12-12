@@ -11,6 +11,17 @@
 //! go:REL               open a folder of the current disk
 //! meta:KEY=VALUE       set a catalog setting and list again
 //! search:TEXT          search ("" ends the search)
+//! type:TEXT            put TEXT in the search entry as typed (searches after its pause)
+//! enter                press Enter in the search entry
+//! scope:N              where search looks: 0 every disk, 1 this disk, 2 this folder
+//! pattern:all|PAT      add an exclude pattern as the settings do (`N|PAT`: the N-th disk only)
+//! hidden:1|0           switch Exclude Hidden Folders as Preferences does
+//! scanexclude          exclude the top folder the running scan is in
+//! backup:PARENT        back the catalog up into a new folder inside PARENT (no chooser)
+//! restore:FOLDER       restore from the backup FOLDER (asks first: respond:restore)
+//! restorenew:B>PARENT  restore backup B into a new catalog folder inside PARENT
+//! locate:N|FOLDER      Locate… for the N-th disk at FOLDER (asks: respond:use)
+//! keepall              Identical Files' button for every set shown (asks: respond:ok)
 //! view                 switch between grid and list
 //! tag:NAME             tag the selection with NAME
 //! inspector:1|0        show or hide the inspector
@@ -27,8 +38,10 @@
 //! close                close the dialog on top
 //! respond:ID           answer the alert on top with its response ID
 //! wait:SECONDS         wait (scans run meanwhile)
-//! idle                 wait until no scan, operation, thumbnail or duplicates job runs
+//! idle                 wait until no scan, operation, list load, thumbnail or duplicates job runs
 //! snap:NAME            save the window to $TMPDIR/catalogger-NAME.png
+//! snapnow:NAME         the same 250 ms after the step before, while a list may still load
+//! snapfast:NAME        the same 40 ms after (an operation's box while it runs)
 //! run:COMMAND          run a shell command and wait for it
 //! quit                 close the window
 //! ```
@@ -40,15 +53,50 @@ use std::path::PathBuf;
 use std::rc::Rc;
 use std::time::Duration;
 
+/// `CATALOGGER_STALLS=1`: reports every main-loop stall over 50 ms (the
+/// window not answering), with the test step running if there is one.
+pub fn watch_stalls() {
+    if std::env::var("CATALOGGER_STALLS").ok().as_deref() != Some("1") {
+        return;
+    }
+    let last = std::cell::Cell::new(std::time::Instant::now());
+    glib::timeout_add_local(Duration::from_millis(5), move || {
+        let now = std::time::Instant::now();
+        let gap = now.duration_since(last.get()).as_millis();
+        if gap > 50 {
+            let step = STEP.with(|s| s.borrow().clone());
+            eprintln!("catalogger: stall {gap} ms (step {step})");
+        }
+        last.set(now);
+        glib::ControlFlow::Continue
+    });
+}
+
+thread_local! {
+    static STEP: std::cell::RefCell<String> = std::cell::RefCell::new("-".into());
+}
+
 pub fn start(app: &Rc<App>) {
     let Some(script) = std::env::var("CATALOGGER_TEST").ok().filter(|s| !s.is_empty()) else { return };
     let weak = Rc::downgrade(app);
     glib::spawn_future_local(async move {
         glib::timeout_future(Duration::from_millis(600)).await;
         for step in script.split(';').map(str::trim).filter(|s| !s.is_empty()) {
+            // A step acts on the list once it is loaded (`loader.rs`);
+            // `snapnow` catches the load itself.
+            for _ in 0..if step.starts_with("snapnow:") || step.starts_with("snapfast:") { 0 } else { 500 } {
+                match weak.upgrade() {
+                    Some(app) if app.state.borrow().loading || app.state.borrow().paging.as_ref().is_some_and(|p| p.busy) => {}
+                    _ => break,
+                }
+                glib::timeout_future(Duration::from_millis(20)).await;
+            }
             let Some(app) = weak.upgrade() else { return };
             let (cmd, arg) = step.split_once(':').unwrap_or((step, ""));
             eprintln!("catalogger: step {step}");
+            if !matches!(cmd, "wait" | "idle") {
+                STEP.with(|s| *s.borrow_mut() = step.to_string());
+            }
             match cmd {
                 "open" => app.open_catalog(PathBuf::from(arg)),
                 "new" => app.create_catalog(PathBuf::from(arg)),
@@ -84,6 +132,59 @@ pub fn start(app: &Rc<App>) {
                     app.br.search_bar.set_search_mode(!arg.is_empty());
                     app.br.search_entry.set_text(arg);
                     app.run_search();
+                }
+                "type" => {
+                    // As typed: the entry's own pause decides when to search.
+                    app.br.search_bar.set_search_mode(true);
+                    app.br.search_entry.set_text(arg);
+                }
+                "enter" => {
+                    app.br.search_entry.emit_activate();
+                }
+                "scope" => app.br.search_scope.set_selected(arg.parse().unwrap_or(0)),
+                "hidden" => app.set_hidden_excluded(arg == "1", || {}),
+                "backup" => app.back_up_into(PathBuf::from(arg)),
+                "keepall" => {
+                    // As the all-sets button is clicked (its bar replaces it).
+                    let b = app.state.borrow().review.as_ref().and_then(|r| r.all_button.clone());
+                    match b {
+                        Some(b) => b.emit_clicked(),
+                        None => app.confirm_keep_all(),
+                    }
+                }
+                "locate" => {
+                    // N|FOLDER: the N-th disk is now at FOLDER (no chooser).
+                    if let Some((n, p)) = arg.split_once('|') {
+                        let id = app.state.borrow().volumes.get(n.parse::<usize>().unwrap_or(0)).map(|v| v.vol.id);
+                        if let Some(id) = id {
+                            app.locate_at(id, PathBuf::from(p));
+                        }
+                    }
+                }
+                "restorenew" => {
+                    // A backup into a new catalog folder: BACKUP>PARENT.
+                    if let Some((b, p)) = arg.split_once('>') {
+                        app.restore_into(PathBuf::from(b), PathBuf::from(p));
+                    }
+                }
+                "restore" => {
+                    if let Some(cat) = app.catalog_dir() {
+                        app.confirm_restore(cat, PathBuf::from(arg));
+                    }
+                }
+                "scanexclude" => {
+                    // The top folder of what is being scanned, as the item menu would.
+                    let target = app.state.borrow().scan.as_ref().map(|s| (s.volume_id, s.current.split('/').next().unwrap_or("").to_string()));
+                    eprintln!("catalogger: scan is in {target:?}");
+                    if let Some((v, top)) = target.filter(|t| !t.1.is_empty()) {
+                        app.exclude_folder_at(&format!("{v}/{top}"));
+                    }
+                }
+                "pattern" => {
+                    // As added in the settings: `all|PAT` or `N|PAT` (the N-th disk).
+                    let (scope, pat) = arg.split_once('|').unwrap_or(("all", arg));
+                    let volume = scope.parse::<usize>().ok().and_then(|i| app.state.borrow().volumes.get(i).map(|v| v.vol.id));
+                    app.add_patterns(volume, vec![pat.to_string()], |_| {});
                 }
                 "view" => app.toggle_view(),
                 "tag" => {
@@ -170,10 +271,6 @@ pub fn start(app: &Rc<App>) {
                     let f = if arg.starts_with('.') { crate::filetype::TypeFilter::extensions(arg) } else { crate::filetype::TypeFilter::from_id(arg) };
                     app.set_filter(f);
                 }
-                "cap" => {
-                    app.state.borrow_mut().flat_limit = arg.parse().unwrap_or(50_000);
-                    app.reload_view();
-                }
                 "scroll" => {
                     // To a fraction (0 to 1) of the list's length.
                     let f: f64 = arg.parse().unwrap_or(1.0);
@@ -222,15 +319,21 @@ pub fn start(app: &Rc<App>) {
                         glib::timeout_future(Duration::from_millis(100)).await;
                         let Some(app) = weak.upgrade() else { return };
                         let st = app.state.borrow();
-                        if st.scan.is_none() && st.queue.is_empty() && !st.busy && st.folder_thumbs.is_none() && st.disk_thumbs.is_none() {
+                        let paging = st.paging.as_ref().is_some_and(|p| p.busy || p.want_all);
+                        if st.scan.is_none() && st.queue.is_empty() && !st.busy && !st.loading && !paging && st.folder_thumbs.is_none() && st.disk_thumbs.is_none() {
                             break;
                         }
                     }
                 }
-                "snap" => {
+                "snap" | "snapnow" | "snapfast" => {
                     drop(app);
                     // Let a frame be drawn, thumbnails included, first.
-                    glib::timeout_future(Duration::from_millis(500)).await;
+                    let ms = match cmd {
+                        "snap" => 500,
+                        "snapnow" => 250,
+                        _ => 40,
+                    };
+                    glib::timeout_future(Duration::from_millis(ms)).await;
                     let Some(app) = weak.upgrade() else { return };
                     match render_window_png(app.window.upcast_ref(), &format!("catalogger-{arg}.png")) {
                         Some(p) => eprintln!("catalogger: snapshot {}", p.display()),

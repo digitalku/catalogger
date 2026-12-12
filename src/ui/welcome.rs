@@ -17,6 +17,7 @@ pub struct Widgets {
 pub fn build() -> Widgets {
     let header = adw::HeaderBar::new();
     let menu = gio::Menu::new();
+    menu.append(Some("Restore a Backup…"), Some("win.restore-new"));
     menu.append(Some("About Catalogger"), Some("win.about"));
     header.pack_end(&gtk::MenuButton::builder().icon_name("open-menu-symbolic").menu_model(&menu).tooltip_text("Main Menu").build());
 
@@ -25,13 +26,17 @@ pub fn build() -> Widgets {
     let buttons = gtk::Box::builder().spacing(12).halign(gtk::Align::Center).build();
     buttons.append(&new_button);
     buttons.append(&open_button);
+    let restore = gtk::Button::builder().label("Restore a Backup…").action_name("win.restore-new").css_classes(["flat"]).halign(gtk::Align::Center).build();
+    let buttons_col = gtk::Box::builder().orientation(gtk::Orientation::Vertical).spacing(6).build();
+    buttons_col.append(&buttons);
+    buttons_col.append(&restore);
 
     let recent_list = gtk::ListBox::builder().selection_mode(gtk::SelectionMode::None).css_classes(["boxed-list"]).build();
     let recent_group = adw::PreferencesGroup::builder().title("Recent Catalogs").css_classes(["welcome-recent"]).build();
     recent_group.add(&recent_list);
 
     let inner = gtk::Box::builder().orientation(gtk::Orientation::Vertical).spacing(30).build();
-    inner.append(&buttons);
+    inner.append(&buttons_col);
     inner.append(&recent_group);
     let clamp = adw::Clamp::builder().maximum_size(560).child(&inner).build();
 

@@ -131,15 +131,15 @@ impl TypeFilter {
         self.exts().contains(&ext.as_str())
     }
 
-    /// The condition on `col` (a file name column), or `None` for every file.
-    /// Extensions only hold `[a-z0-9_+-]`, so they are safe as literals.
+    /// The condition on `col` (the `ext` column of entries: lowercase, after
+    /// the last dot), or `None` for every file. Extensions only hold
+    /// `[a-z0-9_+-]`, so they are safe as literals.
     pub fn sql(&self, col: &str) -> Option<String> {
         if self.is_all() {
             return None;
         }
-        let terms: Vec<String> =
-            self.exts().iter().map(|e| format!("lower({col}) LIKE '%.{}' ESCAPE '\\'", e.replace('_', "\\_"))).collect();
-        Some(format!("({})", terms.join(" OR ")))
+        let terms: Vec<String> = self.exts().iter().map(|e| format!("'{e}'")).collect();
+        Some(format!("{col} IN ({})", terms.join(", ")))
     }
 }
 
@@ -157,7 +157,7 @@ mod tests {
         assert_eq!(TypeFilter::from_id("pictures"), TypeFilter::Category(Category::Pictures));
         assert_eq!(TypeFilter::from_id("nonsense"), TypeFilter::All);
         assert!(TypeFilter::Category(Category::Videos).matches("a.MKV"));
-        assert_eq!(TypeFilter::extensions("a_b").sql("n").unwrap(), "(lower(n) LIKE '%.a\\_b' ESCAPE '\\')");
+        assert_eq!(TypeFilter::extensions("a_b, jpg").sql("e.ext").unwrap(), "e.ext IN ('a_b', 'jpg')");
         assert!(TypeFilter::All.sql("n").is_none());
     }
 }

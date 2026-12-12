@@ -57,7 +57,32 @@ pub fn full_hash(path: &Path, cancel: &AtomicBool) -> std::io::Result<Option<(Ve
     Ok(Some((h.finalize().as_bytes().to_vec(), inode)))
 }
 
+/// `same_bytes`, reporting the bytes compared as it goes and giving up
+/// (`Ok(None)`) when `cancel` is set.
+pub fn same_bytes_with(a: &Path, b: &Path, progress: &mut dyn FnMut(u64), cancel: &AtomicBool) -> std::io::Result<Option<bool>> {
+    let (mut fa, mut fb) = (File::open(a)?, File::open(b)?);
+    if fa.metadata()?.len() != fb.metadata()?.len() {
+        return Ok(Some(false));
+    }
+    let (mut ba, mut bb) = (vec![0u8; 1024 * 1024], vec![0u8; 1024 * 1024]);
+    loop {
+        if cancel.load(Ordering::Relaxed) {
+            return Ok(None);
+        }
+        let n = fa.read(&mut ba)?;
+        if n == 0 {
+            return Ok(Some(true));
+        }
+        fb.read_exact(&mut bb[..n])?;
+        if ba[..n] != bb[..n] {
+            return Ok(Some(false));
+        }
+        progress(n as u64);
+    }
+}
+
 /// True when two files have the same bytes, read now.
+#[cfg(test)]
 pub fn same_bytes(a: &Path, b: &Path) -> std::io::Result<bool> {
     let (mut fa, mut fb) = (File::open(a)?, File::open(b)?);
     if fa.metadata()?.len() != fb.metadata()?.len() {

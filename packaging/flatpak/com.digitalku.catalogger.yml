@@ -29,6 +29,14 @@ finish-args:
   # Disks are recognised by their filesystem UUID. /dev/disk is hidden in
   # the sandbox, so the UUIDs and labels come from UDisks2.
   - --system-talk-name=org.freedesktop.UDisks2
+  # Open With, as in Files (src/apps.rs): the host's apps and their icons are
+  # read from its .desktop files (/usr and /etc under /run/host), and the app
+  # chosen is started on the host with `flatpak-spawn --host gio launch`.
+  # This lets Catalogger run commands outside its sandbox; it already reads
+  # and writes every file through --filesystem=host.
+  - --filesystem=host-os:ro
+  - --filesystem=host-etc:ro
+  - --talk-name=org.freedesktop.Flatpak
 
 modules:
   - name: catalogger

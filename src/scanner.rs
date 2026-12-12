@@ -107,6 +107,8 @@ struct Walker<'a> {
     pending: usize,
     last_commit: Instant,
     last_report: Instant,
+    /// The `exclude::changes()` the patterns were read at.
+    patterns_seen: u64,
 }
 
 impl Walker<'_> {
@@ -116,7 +118,7 @@ impl Walker<'_> {
         // By count and by time, so that a slow disk never holds the write
         // lock long enough to keep a thumbnail job waiting.
         if self.pending >= 2000 || self.last_commit.elapsed() > Duration::from_secs(1) {
-            self.conn.execute_batch("COMMIT; BEGIN")?;
+            self.conn.execute_batch("COMMIT; BEGIN IMMEDIATE")?;
             self.pending = 0;
             self.last_commit = Instant::now();
         }
@@ -131,20 +133,45 @@ impl Walker<'_> {
         Ok(id)
     }
 
-    /// Indexes what is inside `dir` and returns its total size.
-    fn walk(&mut self, dir: &Path, rel: &str, id: i64) -> rusqlite::Result<i64> {
+    /// Reads the patterns again if they changed since; true if they did.
+    fn reload_patterns(&mut self) -> rusqlite::Result<bool> {
+        let now = crate::exclude::changes();
+        if now == self.patterns_seen {
+            return Ok(false);
+        }
+        self.patterns_seen = now;
+        self.excluder = Excluder::new(&db::patterns_for(self.conn, self.volume_id)?);
+        Ok(true)
+    }
+
+    /// Indexes what is inside `dir` and returns its total size, or `None` when
+    /// `dir` was excluded while it was being walked (it is then left alone).
+    fn walk(&mut self, dir: &Path, rel: &str, id: i64) -> rusqlite::Result<Option<i64>> {
         let rd = match fs::read_dir(dir) {
             Ok(rd) => rd,
             Err(_) => {
                 self.summary.errors += 1;
-                return Ok(0);
+                return Ok(Some(0));
             }
         };
         let mut total = 0i64;
+        let name_of = rel.rsplit('/').next().unwrap_or(rel).to_string();
+        // The patterns this folder was last checked against.
+        let mut checked = self.patterns_seen;
         for ent in rd {
             if self.cancel.load(Ordering::Relaxed) {
                 self.summary.cancelled = true;
                 break;
+            }
+            // Excluded meanwhile (from the menu or the scan's own box): stop
+            // here. A reload in a folder below counts too: each folder checks
+            // itself against patterns newer than it last saw.
+            self.reload_patterns()?;
+            if checked != self.patterns_seen {
+                checked = self.patterns_seen;
+                if !rel.is_empty() && self.excluder.is_excluded(&name_of, rel) {
+                    return Ok(None);
+                }
             }
             let Ok(ent) = ent else {
                 self.summary.errors += 1;
@@ -175,9 +202,16 @@ impl Walker<'_> {
                 let cid = self.upsert(id, &name, &child_rel, KIND_DIR, 0, mtime)?;
                 // Another filesystem mounted inside is not this disk.
                 if md.dev() == self.root_dev {
-                    let size = self.walk(&ent.path(), &child_rel, cid)?;
-                    db::set_size(self.conn, cid, size)?;
-                    total += size;
+                    match self.walk(&ent.path(), &child_rel, cid)? {
+                        Some(size) => {
+                            db::set_size(self.conn, cid, size)?;
+                            total += size;
+                        }
+                        // Excluded while it was walked: listed as excluded.
+                        None => {
+                            self.upsert(id, &name, &child_rel, KIND_EXCLUDED, 0, mtime)?;
+                        }
+                    }
                 }
             } else {
                 let size = md.len() as i64;
@@ -187,7 +221,7 @@ impl Walker<'_> {
                 self.upsert(id, &name, &child_rel, KIND_FILE, size, mtime)?;
             }
         }
-        Ok(total)
+        Ok(Some(total))
     }
 }
 
@@ -201,9 +235,11 @@ fn walk_phase(
     let dir = if sub.is_empty() { job.root.clone() } else { job.root.join(sub) };
     let md = fs::metadata(&dir).map_err(|e| rusqlite::Error::InvalidPath(PathBuf::from(format!("{}: {e}", dir.display()))))?;
     let generation = db::next_gen(conn, job.volume_id)?;
+    let patterns_seen = crate::exclude::changes();
+    let patterns_at_start = patterns_seen;
     let excluder = Excluder::new(&db::patterns_for(conn, job.volume_id)?);
 
-    conn.execute_batch("BEGIN")?;
+    conn.execute_batch("BEGIN IMMEDIATE")?;
     let max_before = db::max_entry_id(conn)?;
     let (sub_id, old_size) = if sub.is_empty() {
         let id = db::upsert_entry(conn, job.volume_id, None, "", "", KIND_DIR, 0, Some(md.mtime()), generation)?;
@@ -228,11 +264,24 @@ fn walk_phase(
         pending: 0,
         last_commit: Instant::now(),
         last_report: Instant::now(),
+        patterns_seen,
     };
-    let size = walker.walk(&dir, sub, sub_id)?;
+    let walked = walker.walk(&dir, sub, sub_id)?;
+    let walker_patterns = walker.patterns_seen;
     let cancelled = walker.summary.cancelled;
-    db::set_size(conn, sub_id, size)?;
-    db::adjust_ancestors(conn, job.volume_id, sub, size - old_size)?;
+    // The scanned folder itself excluded meanwhile: the exclude set its size.
+    if let Some(size) = walked {
+        db::set_size(conn, sub_id, size)?;
+        db::adjust_ancestors(conn, job.volume_id, sub, size - old_size)?;
+    }
+    // Folders excluded while this scan ran: rows written below them before
+    // it heard of it go, and the sizes it summed up are counted again.
+    if walker_patterns != patterns_at_start {
+        for id in db::clear_below_excluded(conn, job.volume_id, sub)? {
+            job.catalog.remove_thumb(job.volume_id, id);
+        }
+        db::recompute_sizes(conn, job.volume_id, sub)?;
+    }
     if !cancelled {
         // Renamed or moved outside Catalogger: the look-alike keeps the tags.
         db::carry_marks(conn, job.volume_id, sub, generation, max_before)?;
@@ -428,7 +477,7 @@ mod tests {
         let a2 = db::entry_by_path(&conn, w, "traveling/a.jpg").unwrap().unwrap();
         assert_eq!((a2.id, a2.has_thumb), (a.id, crate::catalog::THUMB_JPEG));
         assert_eq!(db::entry_by_path(&conn, w, "traveling/Old.roost").unwrap().unwrap().kind, KIND_EXCLUDED);
-        assert_eq!(db::search(&conn, "a.jpg", None, None, 10).unwrap().len(), 1);
+        assert_eq!(db::search(&conn, "a.jpg", None, None, false, 10).unwrap().len(), 1);
         let root = db::entry_by_path(&conn, w, "").unwrap().unwrap();
         assert_eq!(root.size, 6);
         assert_eq!(db::volume(&conn, w).unwrap().unwrap().file_count, 2);

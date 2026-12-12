@@ -29,6 +29,8 @@ pub struct Widgets {
     location_row: adw::ActionRow,
     reveal_button: gtk::Button,
     disk_row: adw::ActionRow,
+    /// Files: the app Open uses, or that it asks.
+    opens_row: adw::ActionRow,
     excluded_row: adw::ActionRow,
     protected_row: adw::ActionRow,
     tags_group: adw::PreferencesGroup,
@@ -98,9 +100,10 @@ pub fn build() -> Widgets {
         .build();
     location_row.add_suffix(&reveal_button);
     let disk_row = row("Disk");
+    let opens_row = row("Open");
     let excluded_row = row("Not Indexed");
     let protected_row = row("Protected");
-    for r in [&size_row, &items_row, &modified_row, &location_row, &disk_row, &excluded_row, &protected_row] {
+    for r in [&size_row, &items_row, &modified_row, &location_row, &disk_row, &opens_row, &excluded_row, &protected_row] {
         details.add(r);
     }
 
@@ -182,6 +185,7 @@ pub fn build() -> Widgets {
         location_row,
         reveal_button,
         disk_row,
+        opens_row,
         excluded_row,
         protected_row,
         tags_group,
@@ -553,7 +557,7 @@ impl App {
             });
             let bytes: i64 = rows.iter().filter(|r| r.kind == KIND_FILE || (r.kind == KIND_DIR && r.id.is_some())).map(|r| r.size.max(0)).sum();
             set_row(&w.size_row, Some(glib::format_size(bytes as u64).to_string()));
-            for r in [&w.items_row, &w.modified_row, &w.location_row, &w.disk_row, &w.excluded_row, &w.protected_row] {
+            for r in [&w.items_row, &w.modified_row, &w.location_row, &w.disk_row, &w.opens_row, &w.excluded_row, &w.protected_row] {
                 r.set_visible(false);
             }
             let same: Option<i64> = rows.first().map(|r| r.volume_id).filter(|v| rows.iter().all(|r| r.volume_id == *v));
@@ -608,6 +612,7 @@ impl App {
         set_row(&w.location_row, location);
         w.reveal_button.set_visible(self.long_list() && !self.selected_rows().is_empty());
         set_row(&w.disk_row, vol.as_ref().map(disk_text));
+        set_row(&w.opens_row, (row.kind == KIND_FILE).then(|| self.opens_with_text(&row.name)));
         set_row(&w.excluded_row, row.exclude_reason.clone().map(|r| r.trim_start_matches("Not indexed: ").to_string()));
         set_row(
             &w.protected_row,

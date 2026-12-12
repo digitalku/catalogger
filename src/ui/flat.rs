@@ -3,6 +3,7 @@
 //! view, search results) get thumbnails for the rows in view.
 
 use super::browser::{Row, row_of};
+use super::paging::{FIRST_PAGE, Source};
 use super::{App, Listing, Location, Mode, VolumeState};
 use crate::db;
 use crate::filetype::TypeFilter;
@@ -67,7 +68,18 @@ impl App {
             let weak = Rc::downgrade(self);
             let pending = pending.clone();
             let sc = scroller.downgrade();
+            let weak2 = Rc::downgrade(self);
+            // Near the end of a paged list: its next page (`paging.rs`).
+            scroller.vadjustment().connect_changed(move |_| {
+                if let Some(app) = weak2.upgrade() {
+                    app.check_more();
+                }
+            });
+            let weak2 = Rc::downgrade(self);
             scroller.vadjustment().connect_value_changed(move |_| {
+                if let Some(app) = weak2.upgrade() {
+                    app.check_more();
+                }
                 if let Some(id) = pending.borrow_mut().take() {
                     id.remove();
                 }
@@ -92,7 +104,7 @@ impl App {
     fn thumbs_in_view(self: &Rc<Self>, sc: &gtk::ScrolledWindow) {
         let n = self.br.store.n_items();
         let adj = sc.vadjustment();
-        if !self.long_list() || !sc.is_mapped() || n == 0 || adj.upper() <= 0.0 {
+        if !(self.long_list() || self.paged_long()) || !sc.is_mapped() || n == 0 || adj.upper() <= 0.0 {
             return;
         }
         // Items are laid out evenly, so the scrolled fraction gives the index.
@@ -202,67 +214,90 @@ impl App {
         if parent.is_empty() { vname } else { format!("{vname} › {}", parent.replace('/', " › ")) }
     }
 
-    /// Lists every file below `rel` (flat view), up to the cap.
+    /// Lists every file below `rel` (flat view): the first page now, the rest
+    /// as one scrolls (`paging.rs`), however many there are.
     pub(super) fn load_flat(self: &Rc<Self>, vs: &VolumeState, rel: &str, sync: bool) {
-        let (found, filter) = {
+        let (sql, filter) = {
             let st = self.state.borrow();
-            let Some(cat) = &st.catalog else { return };
-            let sql = st.filter.sql("e.name");
-            (db::subtree_files(&cat.conn, vs.vol.id, rel, sql.as_deref(), st.flat_limit), st.filter.clone())
-        };
-        let flat = match found {
-            Ok(f) => f,
-            Err(e) => {
-                self.toast(&format!("Could not list the files: {e}"));
-                return;
+            // The type filter, and hidden files and what is in hidden folders.
+            let mut sql = st.filter.sql("e.ext");
+            if !st.config.show_hidden {
+                let hidden = db::not_hidden_below(rel);
+                sql = Some(match sql {
+                    Some(s) => format!("{s} AND {hidden}"),
+                    None => hidden,
+                });
             }
+            (sql, st.filter.clone())
         };
-        let digits = super::sidebar::group_digits;
-        let shown = flat.entries.len() as i64;
-        let rows: Vec<Row> = flat.entries.into_iter().map(Row::from_entry).collect();
-        let files = if flat.total == 1 { "1 file".to_string() } else { format!("{} files", digits(flat.total)) };
-        let mut subtitle = format!("{files} · {}", glib::format_size(flat.bytes.max(0) as u64));
-        match flat.excluded {
-            0 => {}
-            1 => subtitle.push_str(" · 1 folder not indexed"),
-            n => subtitle.push_str(&format!(" · {} folders not indexed", digits(n))),
-        }
-        self.br.title.set_subtitle(&subtitle);
-        self.br.location_col.set_title(Some("Folder"));
-        self.br.location_col.set_visible(true);
-        let mut notes = Vec::new();
-        if shown < flat.total {
-            notes.push(format!(
-                "Showing the first {} of {} files. Choose a kind of file, or a folder further down, to see the rest.",
-                digits(shown),
-                digits(flat.total)
-            ));
-        }
-        if vs.root.is_none() {
-            notes.push("This disk is not attached; files open once it is.".to_string());
-        }
-        if !notes.is_empty() {
-            self.br.banner.set_title(&notes.join(" "));
-            self.br.banner.set_revealed(true);
-        }
-        let empty = rows.is_empty();
-        self.set_rows(rows);
-        if empty {
-            if filter.is_all() {
-                self.show_status("folder-symbolic", "No Files", "There are no files below this folder.", None);
-            } else {
-                self.show_status(
-                    "catalogger-filter-symbolic",
-                    "No Matching Files",
-                    &format!("Nothing below this folder is in “{}”.", filter.label()),
-                    Some(("Show All Files", "win.filter-all")),
-                );
-            }
-        } else {
-            self.apply_view();
-        }
-        if sync && let Some(root) = &vs.root {
-            self.sync_folder(vs.vol.id, root.clone(), rel.to_string());
-        }
+        let place = format!("flat:{}:{rel}:{}", vs.vol.id, filter.id());
+        let volume_id = vs.vol.id;
+        let mut source = Source::Flat { volume_id, rel: rel.to_string(), ext: sql.clone(), after: None };
+        let (vs, rel, r) = (vs.clone(), rel.to_string(), rel.to_string());
+        let count_sql = sql.clone();
+        let count_rel = r.clone();
+        // The first page alone, then the totals (a whole disk's count takes
+        // longer than its first page): the header says "1,000 files…" until then.
+        self.load_rows(
+            place,
+            move |conn| {
+                let rows = source.read(conn, FIRST_PAGE);
+                (rows, source)
+            },
+            move |app, (rows, source)| {
+                app.br.location_col.set_title(Some("Folder"));
+                app.br.location_col.set_visible(true);
+                let held = rows.len();
+                app.set_rows(rows);
+                if vs.root.is_none() {
+                    app.br.banner.set_title("This disk is not attached; files open once it is.");
+                    app.br.banner.set_revealed(true);
+                }
+                if held == 0 {
+                    if filter.is_all() {
+                        app.show_status("folder-symbolic", "No Files", "There are no files below this folder.", None);
+                    } else {
+                        app.show_status(
+                            "catalogger-filter-symbolic",
+                            "No Matching Files",
+                            &format!("Nothing below this folder is in “{}”.", filter.label()),
+                            Some(("Show All Files", "win.filter-all")),
+                        );
+                    }
+                } else {
+                    app.apply_view();
+                }
+                // Bytes and excluded folders, once counted.
+                let counted: Rc<std::cell::Cell<Option<(i64, i64)>>> = Rc::default();
+                let known = counted.clone();
+                let subtitle: Rc<dyn Fn(usize, i64) -> String> = Rc::new(move |held, total| {
+                    let digits = super::sidebar::group_digits;
+                    let Some((bytes, excluded)) = known.get() else { return format!("{} files…", digits(held as i64)) };
+                    let files = match total {
+                        1 => "1 file".to_string(),
+                        t if (held as i64) < t => format!("{} of {} files", digits(held as i64), digits(t)),
+                        t => format!("{} files", digits(t)),
+                    };
+                    let mut s = format!("{files} · {}", glib::format_size(bytes.max(0) as u64));
+                    match excluded {
+                        0 => {}
+                        1 => s.push_str(" · 1 folder not indexed"),
+                        n => s.push_str(&format!(" · {} folders not indexed", digits(n))),
+                    }
+                    s
+                });
+                // Unknown until counted: more pages may come.
+                let total = if held < FIRST_PAGE { held as i64 } else { i64::MAX };
+                app.start_paging(source, total, held, subtitle);
+                app.count_paged(move |conn| db::subtree_count(conn, volume_id, &count_rel, count_sql.as_deref()).ok(), move |app, totals| {
+                    let Some((total, bytes, excluded)) = totals else { return };
+                    counted.set(Some((bytes, excluded)));
+                    app.set_paged_total(total);
+                });
+                if sync && let Some(root) = &vs.root {
+                    app.sync_folder(vs.vol.id, root.clone(), rel.clone());
+                }
+            },
+        );
     }
 }

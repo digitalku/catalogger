@@ -40,15 +40,51 @@ Steps (full list in `src/ui/test_hook.rs`): `open:` `new:` `add:PATH|NAME|PATS`
 `adddialog:` `disk:N` `go:REL` `meta:KEY=VALUE` `search:TEXT` `view`
 `drop:PATHS>REL` `tag:NAME` `showtag:NAME` `keep:N` `flat:1|0`
 `tab:new|close|reopen|N|open:REL`
-`filter:KIND|.EXT,.EXT` `cap:N` (flat view's row cap) `scroll:FRACTION`
+`filter:KIND|.EXT,.EXT` `scroll:FRACTION`
+`type:TEXT` (into the search entry, searching after its pause) `enter`
+`scope:0|1|2` (all disks, this disk, this folder) `pattern:all|PAT` or
+`pattern:N|PAT` (an exclude pattern as the settings add it) `hidden:1|0`
+(Exclude Hidden Folders) `scanexclude` (exclude the top folder being scanned)
+`backup:PARENT` `restore:FOLDER` `restorenew:BACKUP>PARENT` (no folder
+chooser) `locate:N|FOLDER` `keepall` (Identical Files' all-sets button)
+`snapfast:NAME` (40 ms after the step before, for an operation's box)
 `select:N|all` `unselect` `inspector:1|0` `itag:NAME` (typed in the
 inspector's tag field) `untag:NAME` `note:TEXT` (`\n` for a new line) `action:NAME`
 `vaction:NAME:N` `close` `respond:ID` `wait:S` `idle` (also waits for
-thumbnail jobs) `snap:NAME` `run:SHELL` `quit`. Steps are split
+thumbnail jobs, list loads and pages being read) `snap:NAME` `snapnow:NAME` (250 ms after the
+step before, to catch a list still loading) `run:SHELL` `quit`. Every step
+but `snapnow` first waits for a list load to finish. Steps are split
 on `;`, so `run:` cannot contain one; put such commands in a script file.
 `run:mv disk disk-away` simulates detaching a path-identified disk.
 `FLATPAK=1` runs the installed Flatpak instead (snapshots go to
 `~/.var/app/com.digitalku.catalogger/cache/tmp`; delete afterwards).
+
+### Performance on big catalogs
+
+`scripts/bigcatalog.sh <scratch>` builds `<scratch>/big`: `/usr` scanned as a
+disk, copied five more times (`COPIES`), with tags and notes: 1.84 million
+entries, about 650 MB. `CATALOGGER_STALLS=1` (headless or `cargo run`) prints
+every main-loop stall over 50 ms with the test step it happened in.
+
+Stalls on that catalog, release build, headless (before → after 2026-12-12):
+
+| Action | Before | After |
+| --- | --- | --- |
+| Search `a` | 2,020 ms (with planner stats; 320 ms without) | 75 + 100 ms |
+| Search `lib`, `tag:keep`, `note:rain` | 245–410 ms, then 130–170 ms | 105–155 ms, twice |
+| Flat view of a disk | 480–785 ms | 90 + 100 ms |
+| Flat view + Pictures | 1,070–1,355 ms | 155 + 115 ms |
+| Opening a 10,295-item folder | 165 + 135 ms | 100 + 115 ms |
+| Opening a v5 catalog (migration) | — | none (2.2 s on a worker, dialog) |
+
+What is left is GTK building and drawing a new page of grid cells (each
+swap binds a few hundred cells); the list view is lighter than the grid.
+With lists loaded by pages (614,742 entries, `cargo run` debug build),
+opening the 10,295-item folder or flat view of a 276,011-file disk stalls
+about 100 ms, and each further page 50–80 ms; before, putting every row in
+the list held the window 124 ms (folder), 181 ms (50,000 files) and 518 ms
+(200,000 files). Select All over all 276,011 files loads them in about two
+seconds with the window answering.
 
 Limits: no keyboard or pointer input (no real drag and drop: `drop:` calls
 the drop handling directly; no clipboard), no portal dialogs (file choosers,

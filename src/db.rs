@@ -18,7 +18,7 @@ pub fn is_dir_kind(kind: i64) -> bool {
     kind == KIND_DIR || kind == KIND_EXCLUDED
 }
 
-const SCHEMA_VERSION: i64 = 5;
+const SCHEMA_VERSION: i64 = 7;
 
 /// Folders listed but never indexed in a new catalog. The owner can remove them.
 pub const DEFAULT_EXCLUDES: &[&str] = &[
@@ -27,6 +27,15 @@ pub const DEFAULT_EXCLUDES: &[&str] = &[
     "System Volume Information",
     "lost+found",
 ];
+
+/// The pattern Exclude Hidden Folders stands for (Preferences; `meta` key
+/// `exclude_hidden`, on in new catalogs). Not stored among the patterns.
+pub const HIDDEN_PATTERN: &str = ".*";
+
+/// Whether hidden folders (names starting with a dot) stay out of the index.
+pub fn exclude_hidden(conn: &Connection) -> bool {
+    meta_bool(conn, "exclude_hidden", false)
+}
 
 #[derive(Clone, Debug)]
 pub struct Volume {
@@ -125,7 +134,8 @@ pub fn open(path: &Path) -> Result<Connection> {
     conn.execute_batch(
         "PRAGMA journal_mode = WAL;
          PRAGMA synchronous = NORMAL;
-         PRAGMA foreign_keys = ON;",
+         PRAGMA foreign_keys = ON;
+         PRAGMA journal_size_limit = 67108864;",
     )?;
     migrate(&conn)?;
     Ok(conn)
@@ -201,6 +211,8 @@ fn migrate(conn: &Connection) -> Result<()> {
             "INSERT INTO meta (key, value) VALUES ('created_at', ?1)",
             [now().to_string()],
         )?;
+        // New catalogs leave hidden folders out; older ones keep what they had.
+        conn.execute("INSERT INTO meta (key, value) VALUES ('exclude_hidden', '1')", [])?;
     }
     if version < 2 {
         conn.execute_batch(
@@ -269,7 +281,45 @@ fn migrate(conn: &Connection) -> Result<()> {
              COMMIT;",
         )?;
     }
+    if version < 6 {
+        // A file's extension, lowercase (after the last dot), for the type
+        // filter: computed from the name, so nothing writes it; the index
+        // lets flat view and search pick files of a kind without reading
+        // every name. `rtrim(name, <every other character>)` leaves the
+        // name up to its last dot.
+        conn.execute_batch(
+            "BEGIN;
+             ALTER TABLE entries ADD COLUMN ext TEXT GENERATED ALWAYS AS (
+               CASE WHEN kind IN (0, 3) AND instr(name, '.') > 0
+                    THEN lower(substr(name, length(rtrim(name, replace(name, '.', ''))) + 1)) END
+             ) VIRTUAL;
+             CREATE INDEX entries_ext ON entries (volume_id, ext, path) WHERE ext IS NOT NULL;
+             PRAGMA user_version = 6;
+             COMMIT;",
+        )?;
+    }
+    if version < 7 {
+        // Without the path: 134 MB → 18 MB on 1.8 million entries, flat
+        // view's filtered pages as fast (measured 2026-12-12); only its total
+        // is slower, and it is counted after the first page shows.
+        conn.execute_batch(
+            "BEGIN;
+             DROP INDEX IF EXISTS entries_ext;
+             CREATE INDEX entries_ext ON entries (volume_id, ext) WHERE ext IS NOT NULL;
+             PRAGMA user_version = 7;
+             COMMIT;",
+        )?;
+    }
     Ok(())
+}
+
+/// Whether opening this catalog changes its format first (which can take a
+/// while on a big one).
+pub fn needs_migration(path: &Path) -> bool {
+    let flags = rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY | rusqlite::OpenFlags::SQLITE_OPEN_NO_MUTEX;
+    Connection::open_with_flags(path, flags)
+        .and_then(|c| c.query_row("PRAGMA user_version", [], |r| r.get::<_, i64>(0)))
+        .is_ok_and(|v| v < SCHEMA_VERSION)
 }
 
 /// Whether `path` is a Catalogger index: an SQLite file with its tables.
@@ -356,6 +406,27 @@ pub fn find_volume(conn: &Connection, fs_uuid: Option<&str>, root_rel: &str, las
     }
 }
 
+/// Gives a volume a new identity (Locate…): where it is found from now on.
+/// Its entries, and all that hangs on them, stay.
+pub fn set_volume_identity(conn: &Connection, id: i64, v: &NewVolume) -> Result<()> {
+    conn.execute(
+        "UPDATE volumes SET fs_uuid = ?2, fs_label = ?3, fs_type = ?4, capacity = ?5, root_rel = ?6, last_path = ?7 WHERE id = ?1",
+        params![id, v.fs_uuid, v.fs_label, v.fs_type, v.capacity, v.root_rel, v.last_path],
+    )?;
+    Ok(())
+}
+
+/// A spread of a volume's files (path and size), at most `n`, to compare
+/// with a folder that may hold the same disk.
+pub fn sample_files(conn: &Connection, volume_id: i64, n: usize) -> Result<Vec<(String, i64)>> {
+    let mut st = conn.prepare(
+        "SELECT path, size FROM entries WHERE volume_id = ?1 AND kind = 0
+         ORDER BY (id * 2654435761) % 1000003 LIMIT ?2",
+    )?;
+    let rows = st.query_map(params![volume_id, n as i64], |r| Ok((r.get(0)?, r.get(1)?)))?;
+    rows.collect()
+}
+
 /// `child` relative to `parent` when it is `parent` or lies below it
 /// (`""` for the same folder). Both are `/`-separated absolute paths.
 fn rel_below(parent: &str, child: &str) -> Option<String> {
@@ -409,7 +480,7 @@ pub fn absorbed_pattern(prefix: &str, pattern: &str) -> String {
 /// are limited to that folder, and the volume row goes. `new` must not have
 /// entries at or below `prefix`. The thumbnail files are the caller's to move.
 pub fn absorb_volume(conn: &Connection, new: i64, old: i64, prefix: &str) -> Result<()> {
-    let tx = conn.unchecked_transaction()?;
+    let tx = write_tx(conn)?;
     let generation: i64 = tx.query_row("SELECT scan_gen FROM volumes WHERE id = ?1", [new], |r| r.get(0))?;
     // The folders down to `prefix`, which the old root becomes.
     let mut parent = upsert_entry(&tx, new, None, "", "", KIND_DIR, 0, None, generation)?;
@@ -458,11 +529,34 @@ pub fn set_volume_path(conn: &Connection, id: i64, path: &str) -> Result<()> {
 }
 
 pub fn remove_volume(conn: &Connection, id: i64) -> Result<()> {
-    let tx = conn.unchecked_transaction()?;
+    let tx = write_tx(conn)?;
     tx.execute("DELETE FROM entries WHERE volume_id = ?1", [id])?;
     tx.execute("DELETE FROM excludes WHERE volume_id = ?1", [id])?;
     tx.execute("DELETE FROM volumes WHERE id = ?1", [id])?;
     tx.commit()
+}
+
+/// What removing a volume loses: files (and links), folders, entries with
+/// tags or a note, and identical sets with a copy on it.
+pub fn volume_losses(conn: &Connection, id: i64) -> Result<(i64, i64, i64, i64)> {
+    let (files, folders): (i64, i64) = conn.query_row(
+        "SELECT COALESCE(SUM(kind IN (0, 3)), 0), COALESCE(SUM(kind IN (1, 2, 4) AND path <> ''), 0) FROM entries WHERE volume_id = ?1",
+        [id],
+        |r| Ok((r.get(0)?, r.get(1)?)),
+    )?;
+    let marked: i64 = conn.query_row(
+        "SELECT COUNT(*) FROM entries e WHERE e.volume_id = ?1
+           AND (EXISTS (SELECT 1 FROM entry_tags t WHERE t.entry_id = e.id) OR EXISTS (SELECT 1 FROM notes n WHERE n.entry_id = e.id))",
+        [id],
+        |r| r.get(0),
+    )?;
+    let sets: i64 = conn.query_row(
+        "SELECT COUNT(*) FROM dupe_sets d WHERE d.state = 'open'
+           AND EXISTS (SELECT 1 FROM entries e WHERE e.volume_id = ?1 AND e.content_hash = d.content_hash)",
+        [id],
+        |r| r.get(0),
+    )?;
+    Ok((files, folders, marked, sets))
 }
 
 /// Recounts a volume's files, folders and size from its entries.
@@ -502,8 +596,11 @@ pub fn excludes(conn: &Connection, volume_id: Option<i64>) -> Result<Vec<(i64, S
 /// The global patterns and the volume's own, together.
 pub fn patterns_for(conn: &Connection, volume_id: i64) -> Result<Vec<String>> {
     let mut st = conn.prepare("SELECT pattern FROM excludes WHERE volume_id IS NULL OR volume_id = ?1")?;
-    let rows = st.query_map([volume_id], |r| r.get(0))?;
-    rows.collect()
+    let mut patterns: Vec<String> = st.query_map([volume_id], |r| r.get(0))?.collect::<Result<_>>()?;
+    if exclude_hidden(conn) {
+        patterns.push(HIDDEN_PATTERN.to_string());
+    }
+    Ok(patterns)
 }
 
 pub fn add_exclude(conn: &Connection, volume_id: Option<i64>, pattern: &str) -> Result<()> {
@@ -514,12 +611,14 @@ pub fn add_exclude(conn: &Connection, volume_id: Option<i64>, pattern: &str) -> 
     )?;
     if !exists {
         conn.execute("INSERT INTO excludes (volume_id, pattern) VALUES (?1, ?2)", params![volume_id, pattern])?;
+        crate::exclude::changed();
     }
     Ok(())
 }
 
 pub fn remove_exclude(conn: &Connection, id: i64) -> Result<()> {
     conn.execute("DELETE FROM excludes WHERE id = ?1", [id])?;
+    crate::exclude::changed();
     Ok(())
 }
 
@@ -542,12 +641,74 @@ pub fn entry_by_path(conn: &Connection, volume_id: i64, path: &str) -> Result<Op
 
 /// A folder's children: folders first, then by name.
 pub fn children(conn: &Connection, volume_id: i64, parent_id: i64) -> Result<Vec<Entry>> {
+    children_page(conn, volume_id, parent_id, &ListFilter::default(), None, usize::MAX)
+}
+
+/// What a listing leaves out: files not of the filter's types (`ext`, an SQL
+/// condition on `e.ext`; folders always stay) and, unless shown, excluded
+/// folders.
+#[derive(Clone, Debug, Default)]
+pub struct ListFilter {
+    pub ext: Option<String>,
+    pub hide_excluded: bool,
+    /// Names starting with a dot (Show Hidden Files off).
+    pub hide_hidden: bool,
+}
+
+impl ListFilter {
+    fn sql(&self) -> String {
+        let mut c = String::new();
+        if self.hide_excluded {
+            c.push_str(" AND e.kind <> 2");
+        }
+        if self.hide_hidden {
+            c.push_str(" AND e.name NOT LIKE '.%'");
+        }
+        if let Some(x) = &self.ext {
+            c.push_str(&format!(" AND (e.kind IN (1, 2, 4) OR {x})"));
+        }
+        c
+    }
+}
+
+/// Where a page of a folder ends: the last row's place in the order
+/// (folders first, name without case, id). The next page starts after it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct FolderKey {
+    pub group: i64,
+    pub name: String,
+    pub id: i64,
+}
+
+impl FolderKey {
+    pub fn of(e: &Entry) -> Self {
+        Self { group: if matches!(e.kind, KIND_DIR | KIND_EXCLUDED | KIND_CATALOG) { 0 } else { 1 }, name: e.name.clone(), id: e.id }
+    }
+}
+
+/// One page of a folder's children, after `after` (keyset paging: page
+/// 9,000 costs what page 1 does), at most `limit`.
+pub fn children_page(conn: &Connection, volume_id: i64, parent_id: i64, filter: &ListFilter, after: Option<&FolderKey>, limit: usize) -> Result<Vec<Entry>> {
+    const GROUP: &str = "CASE WHEN e.kind IN (1, 2, 4) THEN 0 ELSE 1 END";
+    let keyset = if after.is_some() { format!(" AND ({GROUP}, e.name COLLATE NOCASE, e.id) > (?3, ?4, ?5)") } else { String::new() };
     let mut st = conn.prepare_cached(&format!(
-        "SELECT {ENTRY_COLS} FROM entries e WHERE e.volume_id = ?1 AND e.parent_id = ?2
-         ORDER BY CASE WHEN e.kind IN (1, 2, 4) THEN 0 ELSE 1 END, e.name COLLATE NOCASE"
+        "SELECT {ENTRY_COLS} FROM entries e WHERE e.volume_id = ?1 AND e.parent_id = ?2{}{keyset}
+         ORDER BY {GROUP}, e.name COLLATE NOCASE, e.id LIMIT ?6",
+        filter.sql()
     ))?;
-    let rows = st.query_map(params![volume_id, parent_id], entry_from_row)?;
+    let (g, n, i) = after.map(|k| (k.group, k.name.as_str(), k.id)).unwrap_or((0, "", 0));
+    let limit = i64::try_from(limit).unwrap_or(i64::MAX);
+    let rows = st.query_map(params![volume_id, parent_id, g, n, i, limit], entry_from_row)?;
     rows.collect()
+}
+
+/// How many children a folder lists under `filter`.
+pub fn children_count(conn: &Connection, volume_id: i64, parent_id: i64, filter: &ListFilter) -> Result<i64> {
+    conn.query_row(
+        &format!("SELECT COUNT(*) FROM entries e WHERE e.volume_id = ?1 AND e.parent_id = ?2{}", filter.sql()),
+        params![volume_id, parent_id],
+        |r| r.get(0),
+    )
 }
 
 /// Inserts or updates one entry, keyed by its path, and returns its id. An
@@ -625,6 +786,74 @@ pub fn delete_subtree(conn: &Connection, volume_id: i64, path: &str) -> Result<V
     Ok(thumbs)
 }
 
+/// Deletes everything below the folder `path`, not the folder itself.
+/// Returns the ids that had thumbnails.
+pub fn delete_below(conn: &Connection, volume_id: i64, path: &str) -> Result<Vec<i64>> {
+    let (lo, hi) = below_range(path);
+    let mut st = conn.prepare("SELECT id FROM entries WHERE volume_id = ?1 AND path > ?2 AND path < ?3 AND has_thumb IN (1, 3)")?;
+    let thumbs = st.query_map(params![volume_id, lo, hi], |r| r.get(0))?.collect::<Result<Vec<i64>>>()?;
+    conn.execute("DELETE FROM entries WHERE volume_id = ?1 AND path > ?2 AND path < ?3", params![volume_id, lo, hi])?;
+    Ok(thumbs)
+}
+
+/// How many entries are below the folder `path`, and how many of them have
+/// tags or a note.
+pub fn count_below_marked(conn: &Connection, volume_id: i64, path: &str) -> Result<(i64, i64)> {
+    let (lo, hi) = below_range(path);
+    conn.query_row(
+        "SELECT count(*),
+                coalesce(sum(EXISTS (SELECT 1 FROM entry_tags t WHERE t.entry_id = e.id)
+                          OR EXISTS (SELECT 1 FROM notes n WHERE n.entry_id = e.id)), 0)
+         FROM entries e WHERE e.volume_id = ?1 AND e.path > ?2 AND e.path < ?3",
+        params![volume_id, lo, hi],
+        |r| Ok((r.get(0)?, r.get(1)?)),
+    )
+}
+
+/// Deletes what is below the excluded folders at or under `path` (rows a
+/// scan wrote there before it heard of the exclude). Returns ids with
+/// thumbnails.
+pub fn clear_below_excluded(conn: &Connection, volume_id: i64, path: &str) -> Result<Vec<i64>> {
+    let (lo, hi) = below_range(path);
+    let excluded: Vec<String> = conn
+        .prepare("SELECT path FROM entries WHERE volume_id = ?1 AND kind = 2 AND path > ?2 AND path < ?3")?
+        .query_map(params![volume_id, lo, hi], |r| r.get(0))?
+        .collect::<Result<_>>()?;
+    let mut thumbs = Vec::new();
+    for p in excluded {
+        thumbs.extend(delete_below(conn, volume_id, &p)?);
+    }
+    Ok(thumbs)
+}
+
+/// Sets the size of every folder at or below `path`, and of the folders
+/// above it, to the total of the files below each, from the catalog. For
+/// when folders were excluded while a scan was summing them up.
+pub fn recompute_sizes(conn: &Connection, volume_id: i64, path: &str) -> Result<()> {
+    let (lo, hi) = below_range(path);
+    let mut folders: Vec<String> = conn
+        .prepare("SELECT path FROM entries WHERE volume_id = ?1 AND kind = 1 AND path > ?2 AND path < ?3")?
+        .query_map(params![volume_id, lo, hi], |r| r.get(0))?
+        .collect::<Result<_>>()?;
+    // The folder itself and those above it.
+    let mut p = path;
+    loop {
+        folders.push(p.to_string());
+        if p.is_empty() {
+            break;
+        }
+        p = p.rfind('/').map(|i| &p[..i]).unwrap_or("");
+    }
+    let mut sum = conn.prepare_cached("SELECT COALESCE(SUM(size), 0) FROM entries WHERE volume_id = ?1 AND kind = 0 AND path > ?2 AND path < ?3")?;
+    let mut set = conn.prepare_cached("UPDATE entries SET size = ?3 WHERE volume_id = ?1 AND path = ?2")?;
+    for f in folders {
+        let (lo, hi) = below_range(&f);
+        let total: i64 = sum.query_row(params![volume_id, lo, hi], |r| r.get(0))?;
+        set.execute(params![volume_id, f, total])?;
+    }
+    Ok(())
+}
+
 /// Deletes what a scan of `path` did not see again. Returns ids with thumbnails.
 pub fn delete_stale(conn: &Connection, volume_id: i64, path: &str, generation: i64) -> Result<Vec<i64>> {
     let mut st = conn.prepare(&format!(
@@ -643,11 +872,25 @@ pub fn delete_stale(conn: &Connection, volume_id: i64, path: &str, generation: i
 
 /// Moves `old` (and everything below it) to `new` within one volume.
 /// Runs `f` in a transaction of its own, or in the caller's if one is open.
+/// Folds the WAL into the database and empties it (after a scan, when a
+/// catalog closes). Skipped quietly while another connection reads.
+pub fn checkpoint(conn: &Connection) {
+    let _ = conn.query_row("PRAGMA wal_checkpoint(TRUNCATE)", [], |_| Ok(()));
+}
+
+/// A transaction that takes the write lock at once, waiting (busy timeout)
+/// for a scan's next commit. A plain one reads first and, when a scan has
+/// committed meanwhile, fails at its first write with "database is locked"
+/// without waiting (WAL: its snapshot is stale).
+pub fn write_tx(conn: &Connection) -> Result<rusqlite::Transaction<'_>> {
+    rusqlite::Transaction::new_unchecked(conn, rusqlite::TransactionBehavior::Immediate)
+}
+
 fn in_tx<T>(conn: &Connection, f: impl FnOnce(&Connection) -> Result<T>) -> Result<T> {
     if !conn.is_autocommit() {
         return f(conn);
     }
-    let tx = conn.unchecked_transaction()?;
+    let tx = write_tx(conn)?;
     let r = f(&tx)?;
     tx.commit()?;
     Ok(r)
@@ -782,15 +1025,53 @@ pub fn note_snippets(conn: &Connection, query: &str, entry_ids: &[i64]) -> Resul
     if words.is_empty() {
         return Ok(out);
     }
-    // Any of the words: the snippet shows whichever matched.
-    let q = words.iter().map(|w| fts_phrase(w)).collect::<Vec<_>>().join(" OR ");
-    let mut st = conn.prepare_cached("SELECT snippet(notes_fts, 0, '[', ']', '…', 40) FROM notes_fts WHERE notes_fts MATCH ?1 AND rowid = ?2")?;
-    for id in entry_ids {
-        if let Some(s) = st.query_row(params![q, id], |r| r.get::<_, String>(0)).optional()? {
-            out.insert(*id, s.replace('\n', " "));
+    // The notes of the rows shown, cut around the first match (only the rows
+    // shown are looked at, so this costs nothing on big catalogs).
+    let lowered: Vec<Vec<char>> = words.iter().map(|w| w.chars().flat_map(char::to_lowercase).collect()).collect();
+    for (id, text) in notes_of(conn, entry_ids)? {
+        if let Some(s) = snippet(&text, &lowered) {
+            out.insert(id, s);
         }
     }
     Ok(out)
+}
+
+/// The part of `text` around the first of `words` (lowercase) found in it,
+/// case folded, with `[` `]` around the match and `…` where it is cut. On
+/// one line.
+fn snippet(text: &str, words: &[Vec<char>]) -> Option<String> {
+    let chars: Vec<char> = text.chars().map(|c| if c == '\n' || c == '\r' || c == '\t' { ' ' } else { c }).collect();
+    let folded: Vec<char> = chars.iter().map(|c| c.to_lowercase().next().unwrap_or(*c)).collect();
+    let (start, len) = words
+        .iter()
+        .filter(|w| !w.is_empty())
+        .filter_map(|w| folded.windows(w.len()).position(|x| x == w.as_slice()).map(|p| (p, w.len())))
+        .min()?;
+    const BEFORE: usize = 60;
+    const AFTER: usize = 140;
+    let mut from = start.saturating_sub(BEFORE);
+    let mut to = (start + len + AFTER).min(chars.len());
+    // Cut at spaces where it can.
+    if from > 0 && let Some(p) = chars[from..start].iter().position(|c| *c == ' ') {
+        from += p + 1;
+    }
+    if to < chars.len() && let Some(p) = chars[start + len..to].iter().rposition(|c| *c == ' ') {
+        to = start + len + p;
+    }
+    let part = |a: usize, b: usize| chars[a..b].iter().collect::<String>();
+    let mut out = String::new();
+    if from > 0 {
+        out.push('…');
+    }
+    out += &part(from, start);
+    out.push('[');
+    out += &part(start, start + len);
+    out.push(']');
+    out += &part(start + len, to);
+    if to < chars.len() {
+        out.push('…');
+    }
+    Some(out)
 }
 
 // ---- duplicates -------------------------------------------------------------
@@ -1122,6 +1403,7 @@ fn query_words(query: &str) -> Vec<String> {
 }
 
 /// What flat view lists below a folder.
+#[cfg(test)]
 pub struct Flat {
     /// Files and links below the folder, by path, at most `limit`.
     pub entries: Vec<Entry>,
@@ -1139,22 +1421,47 @@ fn below_range(path: &str) -> (String, String) {
 }
 
 /// Every file and link below `path` (flat view), passing `filter` (an SQL
-/// condition on `e.name`, see `filetype`).
+/// condition on `e.ext`, see `filetype`).
+#[cfg(test)]
 pub fn subtree_files(conn: &Connection, volume_id: i64, path: &str, filter: Option<&str>, limit: usize) -> Result<Flat> {
+    let entries = subtree_page(conn, volume_id, path, filter, None, limit)?;
+    let (total, bytes, excluded) = subtree_count(conn, volume_id, path, filter)?;
+    Ok(Flat { entries, total, bytes, excluded })
+}
+
+/// An SQL condition leaving out hidden entries below `under`: a name
+/// starting with a dot anywhere in the part of the path below it (so also
+/// what is inside a hidden folder). `under` itself may be hidden: one who
+/// went into a hidden folder sees what is in it.
+pub fn not_hidden_below(under: &str) -> String {
+    // substr counts characters, as length() would.
+    let from = if under.is_empty() { 1 } else { under.chars().count() + 2 };
+    format!("(substr(e.path, {from}) NOT LIKE '.%' AND instr(substr(e.path, {from}), '/.') = 0)")
+}
+
+/// One page of flat view: files and links below `path` in path order, after
+/// the path `after` (keyset paging), at most `limit`.
+pub fn subtree_page(conn: &Connection, volume_id: i64, path: &str, filter: Option<&str>, after: Option<&str>, limit: usize) -> Result<Vec<Entry>> {
+    let (lo, hi) = below_range(path);
+    let from = after.map(str::to_string).unwrap_or(lo);
+    let cond = format!("e.volume_id = ?1 AND e.path > ?2 AND e.path < ?3 AND e.kind IN (0, 3) AND {}", filter.unwrap_or("1"));
+    let mut st = conn.prepare(&format!("SELECT {ENTRY_COLS} FROM entries e WHERE {cond} ORDER BY e.path LIMIT ?4"))?;
+    let limit = i64::try_from(limit).unwrap_or(i64::MAX);
+    let rows = st.query_map(params![volume_id, from, hi, limit], entry_from_row)?;
+    rows.collect()
+}
+
+/// How many files match below `path` and their size, and how many excluded
+/// folders are below.
+pub fn subtree_count(conn: &Connection, volume_id: i64, path: &str, filter: Option<&str>) -> Result<(i64, i64, i64)> {
     let (lo, hi) = below_range(path);
     let range = "e.volume_id = ?1 AND e.path > ?2 AND e.path < ?3";
     let cond = format!("{range} AND e.kind IN (0, 3) AND {}", filter.unwrap_or("1"));
-    let mut st = conn.prepare(&format!("SELECT {ENTRY_COLS} FROM entries e WHERE {cond} ORDER BY e.path LIMIT ?4"))?;
-    let entries: Vec<Entry> = st.query_map(params![volume_id, lo, hi, limit as i64], entry_from_row)?.collect::<Result<_>>()?;
-    let (total, bytes) = if entries.len() < limit {
-        (entries.len() as i64, entries.iter().map(|e| e.size).sum())
-    } else {
-        conn.query_row(&format!("SELECT COUNT(*), COALESCE(SUM(e.size), 0) FROM entries e WHERE {cond}"), params![volume_id, lo, hi], |r| {
-            Ok((r.get(0)?, r.get(1)?))
-        })?
-    };
+    let (total, bytes) = conn.query_row(&format!("SELECT COUNT(*), COALESCE(SUM(e.size), 0) FROM entries e WHERE {cond}"), params![volume_id, lo, hi], |r| {
+        Ok((r.get(0)?, r.get(1)?))
+    })?;
     let excluded = conn.query_row(&format!("SELECT COUNT(*) FROM entries e WHERE {range} AND e.kind = 2"), params![volume_id, lo, hi], |r| r.get(0))?;
-    Ok(Flat { entries, total, bytes, excluded })
+    Ok((total, bytes, excluded))
 }
 
 /// The catalog folders at `path` or below it, by their paths.
@@ -1174,8 +1481,8 @@ pub fn count_below(conn: &Connection, volume_id: i64, path: &str) -> Result<i64>
 
 /// Searches names and notes: every word must match a name or a note;
 /// `tag:NAME` keeps entries with that tag, `note:TEXT` those whose note has
-/// it. `filter` (an SQL condition on `e.name`) keeps only files of those types.
-pub fn search(conn: &Connection, query: &str, volume_id: Option<i64>, filter: Option<&str>, limit: usize) -> Result<Vec<Entry>> {
+/// it. `filter` (an SQL condition on `e.ext`) keeps only files of those types.
+pub fn search(conn: &Connection, query: &str, within: Option<(i64, &str)>, filter: Option<&str>, hide_hidden: bool, limit: usize) -> Result<Vec<Entry>> {
     // Each word narrows the results: a name or a note matching it.
     let mut conds: Vec<String> = Vec::new();
     let mut args: Vec<rusqlite::types::Value> = Vec::new();
@@ -1215,15 +1522,30 @@ pub fn search(conn: &Connection, query: &str, volume_id: Option<i64>, filter: Op
     if let Some(f) = filter {
         sql.push_str(&format!(" AND e.kind IN (0, 3) AND {f}"));
     }
-    if let Some(v) = volume_id {
+    if hide_hidden {
+        sql.push_str(&format!(" AND {}", not_hidden_below(within.map(|w| w.1).unwrap_or(""))));
+    }
+    // One disk, or one folder of it and what is below.
+    if let Some((v, folder)) = within {
         sql.push_str(" AND e.volume_id = ?");
         args.push(v.into());
+        if !folder.is_empty() {
+            let (lo, hi) = below_range(folder);
+            sql.push_str(" AND e.path > ? AND e.path < ?");
+            args.push(lo.into());
+            args.push(hi.into());
+        }
     }
-    sql.push_str(" ORDER BY e.name COLLATE NOCASE LIMIT ?");
+    // The first `limit` found, then sorted: sorting every match first costs
+    // seconds when a short word matches millions of names.
+    // (SQLite would sort a subquery's matches before its LIMIT.)
+    sql.push_str(" LIMIT ?");
     args.push((limit as i64).into());
     let mut st = conn.prepare(&sql)?;
-    let rows = st.query_map(rusqlite::params_from_iter(args), entry_from_row)?;
-    rows.collect()
+    let mut rows: Vec<Entry> = st.query_map(rusqlite::params_from_iter(args), entry_from_row)?.collect::<Result<_>>()?;
+    // As `COLLATE NOCASE`: ASCII letters folded.
+    rows.sort_by_cached_key(|e| e.name.to_ascii_lowercase());
+    Ok(rows)
 }
 
 #[cfg(test)]
@@ -1264,14 +1586,17 @@ mod tests {
         upsert_entry(&c, v, Some(photos), "Holiday.JPG", "Photos 100%/Holiday.JPG", KIND_FILE, 11, Some(5), 2).unwrap();
         assert_eq!(entry(&c, a).unwrap().unwrap().has_thumb, 0);
 
-        assert_eq!(search(&c, "holi", None, None, 10).unwrap().len(), 1);
-        assert_eq!(search(&c, "*.mkv", None, None, 10).unwrap().len(), 1);
-        assert_eq!(search(&c, "mo", Some(v), None, 10).unwrap().len(), 1);
-        assert_eq!(search(&c, "day jpg", None, None, 10).unwrap().len(), 1);
+        assert_eq!(search(&c, "holi", None, None, false, 10).unwrap().len(), 1);
+        assert_eq!(search(&c, "*.mkv", None, None, false, 10).unwrap().len(), 1);
+        assert_eq!(search(&c, "mo", Some((v, "")), None, false, 10).unwrap().len(), 1);
+        assert_eq!(search(&c, "holi", Some((v, "Photos 100%")), None, false, 10).unwrap().len(), 1);
+        assert_eq!(search(&c, "holi", Some((v, "Photos")), None, false, 10).unwrap().len(), 0, "a folder only, not its namesakes");
+        assert_eq!(search(&c, "mo", Some((v, "Photos 100%")), None, false, 10).unwrap().len(), 0);
+        assert_eq!(search(&c, "day jpg", None, None, false, 10).unwrap().len(), 1);
 
         move_subtree(&c, v, "Photos 100%", "Pics", root).unwrap();
         assert_eq!(entry(&c, a).unwrap().unwrap().path, "Pics/Holiday.JPG");
-        assert_eq!(search(&c, "pics", None, None, 10).unwrap().len(), 1);
+        assert_eq!(search(&c, "pics", None, None, false, 10).unwrap().len(), 1);
 
         adjust_ancestors(&c, v, "Pics/Holiday.JPG", 7).unwrap();
         assert_eq!(entry(&c, photos).unwrap().unwrap().size, 7);
@@ -1282,9 +1607,111 @@ mod tests {
         assert!(gone.is_empty());
         assert!(entry(&c, a).unwrap().is_some());
         assert!(entry(&c, root).unwrap().is_none());
-        assert_eq!(search(&c, "movie", None, None, 10).unwrap().len(), 0);
+        assert_eq!(search(&c, "movie", None, None, false, 10).unwrap().len(), 0);
         delete_subtree(&c, v, "Pics/Holiday.JPG").unwrap();
         assert!(entry(&c, a).unwrap().is_none());
+    }
+
+    #[test]
+    fn keyset_pages() {
+        let (_d, c, v) = setup();
+        let root = upsert_entry(&c, v, None, "", "", KIND_DIR, 0, None, 1).unwrap();
+        // Names that sort by case-folded name, ties broken by id.
+        for name in ["b.jpg", "A.txt", "a.JPG", "c", "Zed.png", "y.txt"] {
+            let kind = if name == "c" { KIND_DIR } else { KIND_FILE };
+            upsert_entry(&c, v, Some(root), name, name, kind, 1, None, 1).unwrap();
+        }
+        upsert_entry(&c, v, Some(root), "old.roost", "old.roost", KIND_EXCLUDED, 0, None, 1).unwrap();
+        let all = ListFilter::default();
+        let whole: Vec<String> = children_page(&c, v, root, &all, None, 100).unwrap().into_iter().map(|e| e.name).collect();
+        let mut paged = Vec::new();
+        let mut after = None;
+        loop {
+            let page = children_page(&c, v, root, &all, after.as_ref(), 2).unwrap();
+            if page.is_empty() {
+                break;
+            }
+            after = page.last().map(FolderKey::of);
+            paged.extend(page.into_iter().map(|e| e.name));
+        }
+        assert_eq!(paged, whole, "pages add up to the whole, in order");
+        assert_eq!(&whole[..2], ["c", "old.roost"], "folders first");
+        assert_eq!(children_count(&c, v, root, &all).unwrap(), 7);
+        let pics = ListFilter { ext: crate::filetype::TypeFilter::from_id("pictures").sql("e.ext"), hide_excluded: true, hide_hidden: false };
+        let names: Vec<String> = children_page(&c, v, root, &pics, None, 100).unwrap().into_iter().map(|e| e.name).collect();
+        assert_eq!(names, ["c", "a.JPG", "b.jpg", "Zed.png"]);
+        assert_eq!(children_count(&c, v, root, &pics).unwrap(), 4);
+        // Flat view pages by path.
+        let p1 = subtree_page(&c, v, "", None, None, 3).unwrap();
+        let p2 = subtree_page(&c, v, "", None, Some(&p1[2].path), 3).unwrap();
+        let mut flat: Vec<String> = p1.iter().chain(p2.iter()).map(|e| e.path.clone()).collect();
+        let whole: Vec<String> = subtree_page(&c, v, "", None, None, 100).unwrap().into_iter().map(|e| e.path).collect();
+        flat.truncate(whole.len());
+        assert_eq!(flat, whole);
+    }
+
+    #[test]
+    fn wal_stays_small() {
+        let (d, c, v) = setup();
+        let root = upsert_entry(&c, v, None, "", "", KIND_DIR, 0, None, 1).unwrap();
+        let tx = write_tx(&c).unwrap();
+        for i in 0..20_000 {
+            upsert_entry(&tx, v, Some(root), &format!("f{i}"), &format!("f{i}"), KIND_FILE, i, None, 1).unwrap();
+        }
+        tx.commit().unwrap();
+        let wal = d.path().join("catalog.db-wal");
+        assert!(std::fs::metadata(&wal).unwrap().len() > 1_000_000, "a big write fills the WAL");
+        checkpoint(&c);
+        assert_eq!(std::fs::metadata(&wal).unwrap().len(), 0, "emptied");
+    }
+
+    #[test]
+    fn hidden_names() {
+        let (_d, c, v) = setup();
+        let root = upsert_entry(&c, v, None, "", "", KIND_DIR, 0, None, 1).unwrap();
+        let git = upsert_entry(&c, v, Some(root), ".git", ".git", KIND_DIR, 0, None, 1).unwrap();
+        let a = upsert_entry(&c, v, Some(root), "a", "a", KIND_DIR, 0, None, 1).unwrap();
+        let y = upsert_entry(&c, v, Some(a), ".y", "a/.y", KIND_DIR, 0, None, 1).unwrap();
+        for (parent, name, path) in [(git, "config", ".git/config"), (a, ".hidden", "a/.hidden"), (a, "b.txt", "a/b.txt"), (root, ".bashrc", ".bashrc"), (y, "z", "a/.y/z")] {
+            upsert_entry(&c, v, Some(parent), name, path, KIND_FILE, 1, None, 1).unwrap();
+        }
+        let flat = |under: &str, hide: bool| -> Vec<String> {
+            let cond = hide.then(|| not_hidden_below(under));
+            subtree_page(&c, v, under, cond.as_deref(), None, 100).unwrap().into_iter().map(|e| e.path).collect()
+        };
+        assert_eq!(flat("", true), ["a/b.txt"]);
+        assert_eq!(flat("", false).len(), 5);
+        assert_eq!(flat(".git", true), [".git/config"], "inside a hidden folder one went into");
+        assert_eq!(flat("a", true), ["a/b.txt"]);
+        let names = |hide: bool| children_page(&c, v, a, &ListFilter { hide_hidden: hide, ..Default::default() }, None, 100).unwrap().len();
+        assert_eq!((names(true), names(false)), (1, 3));
+        assert_eq!(search(&c, "config", None, None, true, 10).unwrap().len(), 0);
+        assert_eq!(search(&c, "config", Some((v, ".git")), None, true, 10).unwrap().len(), 1);
+        assert_eq!(search(&c, "config", None, None, false, 10).unwrap().len(), 1);
+    }
+
+    #[test]
+    fn ext_column() {
+        let (_d, c, v) = setup();
+        let root = upsert_entry(&c, v, None, "", "", KIND_DIR, 0, None, 1).unwrap();
+        let ext = |name: &str, kind: i64| -> Option<String> {
+            let id = upsert_entry(&c, v, Some(root), name, name, kind, 0, None, 1).unwrap();
+            c.query_row("SELECT ext FROM entries WHERE id = ?1", [id], |r| r.get(0)).unwrap()
+        };
+        assert_eq!(ext("Holiday.JPG", KIND_FILE).as_deref(), Some("jpg"));
+        assert_eq!(ext("a.tar.gz", KIND_FILE).as_deref(), Some("gz"));
+        assert_eq!(ext("Café.Ünï.Png", KIND_FILE).as_deref(), Some("png"));
+        assert_eq!(ext(".bashrc", KIND_FILE).as_deref(), Some("bashrc"));
+        assert_eq!(ext("ends.", KIND_FILE).as_deref(), Some(""));
+        assert_eq!(ext("README", KIND_FILE), None);
+        assert_eq!(ext("photos.jpg", KIND_DIR), None, "folders have none");
+        assert_eq!(ext("link.mkv", KIND_LINK).as_deref(), Some("mkv"));
+        // Same as `TypeFilter::matches`.
+        for name in ["Holiday.JPG", "a.tar.gz", ".bashrc", "README"] {
+            let f = crate::filetype::TypeFilter::extensions("jpg, gz, bashrc");
+            let n: i64 = c.query_row(&format!("SELECT count(*) FROM entries e WHERE e.name = ?1 AND {}", f.sql("e.ext").unwrap()), [name], |r| r.get(0)).unwrap();
+            assert_eq!(n == 1, f.matches(name), "{name}");
+        }
     }
 
     #[test]
@@ -1306,7 +1733,7 @@ mod tests {
         let f = subtree_files(&c, v, "P", None, 100).unwrap();
         assert_eq!(paths(&f), vec!["P/2024/b.jpg", "P/2024/c.pdf", "P/a.JPG"]);
         assert_eq!((f.total, f.bytes, f.excluded), (3, 7, 1));
-        let jpg = crate::filetype::TypeFilter::extensions("jpg").sql("e.name");
+        let jpg = crate::filetype::TypeFilter::extensions("jpg").sql("e.ext");
         let f = subtree_files(&c, v, "P", jpg.as_deref(), 100).unwrap();
         assert_eq!(paths(&f), vec!["P/2024/b.jpg", "P/a.JPG"]);
         // The whole disk, capped: the total still counts everything.
@@ -1315,9 +1742,9 @@ mod tests {
         assert_eq!(count_below(&c, v, "P").unwrap(), 5);
         assert_eq!(count_below(&c, v, "").unwrap(), 9);
         // Search with a filter leaves out other files and folders.
-        assert_eq!(search(&c, "P", None, None, 10).unwrap().len(), 7);
-        let docs = crate::filetype::TypeFilter::from_id("documents").sql("e.name");
-        let r = search(&c, "P", None, docs.as_deref(), 10).unwrap();
+        assert_eq!(search(&c, "P", None, None, false, 10).unwrap().len(), 7);
+        let docs = crate::filetype::TypeFilter::from_id("documents").sql("e.ext");
+        let r = search(&c, "P", None, docs.as_deref(), false, 10).unwrap();
         assert_eq!(r.iter().map(|e| e.name.as_str()).collect::<Vec<_>>(), vec!["c.pdf", "P.txt"]);
     }
 
@@ -1333,10 +1760,10 @@ mod tests {
         let fav = create_tag(&c, "fav", "red").unwrap();
         set_tag(&c, &[a, b], summer, true).unwrap();
         set_tag(&c, &[a], fav, true).unwrap();
-        assert_eq!(search(&c, "tag:\"summer 2024\"", None, None, 10).unwrap().len(), 2);
-        assert_eq!(search(&c, "tag:fav tag:\"Summer 2024\"", None, None, 10).unwrap().len(), 1);
-        assert_eq!(search(&c, "tag:fav b.jpg", None, None, 10).unwrap().len(), 0);
-        assert_eq!(search(&c, "tag:nope", None, None, 10).unwrap().len(), 0);
+        assert_eq!(search(&c, "tag:\"summer 2024\"", None, None, false, 10).unwrap().len(), 2);
+        assert_eq!(search(&c, "tag:fav tag:\"Summer 2024\"", None, None, false, 10).unwrap().len(), 1);
+        assert_eq!(search(&c, "tag:fav b.jpg", None, None, false, 10).unwrap().len(), 0);
+        assert_eq!(search(&c, "tag:nope", None, None, false, 10).unwrap().len(), 0);
         assert_eq!(tags_of(&c, &[a, b]).unwrap()[&a], vec![fav, summer]);
         assert_eq!(tags(&c).unwrap().iter().map(|t| t.count).collect::<Vec<_>>(), vec![1, 2]);
 
@@ -1373,7 +1800,7 @@ mod tests {
         let inv = upsert_entry(&c, v, Some(root), "invoice.txt", "invoice.txt", KIND_FILE, 30, Some(7), 1).unwrap();
         set_note(&c, &[a], "Hotel invoice from Bali\nPaid in cash").unwrap();
         set_note(&c, &[b], "the cat on the roof").unwrap();
-        let names = |q: &str| search(&c, q, None, None, 10).unwrap().into_iter().map(|e| e.name).collect::<Vec<_>>();
+        let names = |q: &str| search(&c, q, None, None, false, 10).unwrap().into_iter().map(|e| e.name).collect::<Vec<_>>();
         // A word matches a name or a note; every word must match one.
         assert_eq!(names("invoice"), vec!["2024.pdf", "invoice.txt"]);
         assert_eq!(names("invoice 2024"), vec!["2024.pdf"]);
@@ -1382,6 +1809,11 @@ mod tests {
         assert_eq!(names("note:\"cat on\""), vec!["b.jpg"]);
         assert_eq!(names("note:at"), vec!["b.jpg"], "short words: LIKE");
         assert!(names("note:nothing").is_empty());
+        assert_eq!(snippet("Pay the INVOICE\nsoon", &[vec!['i', 'n', 'v']]).unwrap(), "Pay the [INV]OICE soon");
+        let long = format!("{} needle {}", "word ".repeat(40), "tail ".repeat(60));
+        let s = snippet(&long, &[vec!['n', 'e', 'e', 'd', 'l', 'e']]).unwrap();
+        assert!(s.starts_with('…') && s.ends_with('…') && s.contains("[needle]") && s.len() < 230, "{s}");
+        assert!(snippet("nothing here", &[vec!['z', 'z', 'z']]).is_none());
         let snip = note_snippets(&c, "invoice", &[a, inv]).unwrap();
         assert_eq!(snip.len(), 1);
         assert!(snip[&a].contains("[invoice]") && !snip[&a].contains('\n'), "{}", snip[&a]);

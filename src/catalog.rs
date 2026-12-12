@@ -143,6 +143,92 @@ impl CatalogDir {
         path.join(DB_FILE).is_file() || crate::db::is_catalogger_db(&path.join(OLD_DB_FILE))
     }
 
+    /// Backs the catalog's database up into a new folder `name` inside
+    /// `parent` (a free name: " (2)" and on if taken), thumbnails left out.
+    /// The backup is a catalog folder of its own: it opens as it is. Made
+    /// with `VACUUM INTO`, one consistent copy even while a scan writes.
+    pub fn backup_to(&self, parent: &Path, name: &str) -> Result<PathBuf, String> {
+        let mut folder = parent.join(name);
+        let mut n = 2;
+        while folder.exists() {
+            folder = parent.join(format!("{name} ({n})"));
+            n += 1;
+        }
+        fs::create_dir_all(&folder).map_err(|e| format!("{}: {e}", folder.display()))?;
+        let r = (|| {
+            let conn = rusqlite::Connection::open(self.db_path())?;
+            conn.busy_timeout(std::time::Duration::from_secs(10))?;
+            conn.execute("VACUUM INTO ?1", [folder.join(DB_FILE).to_string_lossy()])?;
+            Ok::<_, rusqlite::Error>(())
+        })();
+        if let Err(e) = r {
+            // Nothing half-written stays behind.
+            let _ = fs::remove_dir_all(&folder);
+            return Err(e.to_string());
+        }
+        Ok(folder)
+    }
+
+    /// Replaces this catalog's database with the one of the catalog folder
+    /// `backup` (any catalog's: a lost catalog comes back from its backup into
+    /// a new one). The database replaced stays beside it as
+    /// `catalogger.db.before-restore <date>`, the last three kept; thumbnails
+    /// are removed (ids may differ since the backup) and made again. No
+    /// connection to this catalog may be open.
+    pub fn restore_from(&self, backup: &Path, stamp: &str) -> Result<(), String> {
+        let source = CatalogDir::new(backup).db_path();
+        let incoming = self.root.join(format!("{DB_FILE}.restoring"));
+        let _ = fs::remove_file(&incoming);
+        // Through SQLite, not a file copy: a backup's WAL (if any) comes along.
+        let r = (|| {
+            let flags = rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY | rusqlite::OpenFlags::SQLITE_OPEN_NO_MUTEX;
+            let conn = rusqlite::Connection::open_with_flags(&source, flags).or_else(|_| rusqlite::Connection::open(&source))?;
+            conn.execute("VACUUM INTO ?1", [incoming.to_string_lossy()])?;
+            Ok::<_, rusqlite::Error>(())
+        })();
+        if let Err(e) = r {
+            let _ = fs::remove_file(&incoming);
+            return Err(e.to_string());
+        }
+        let side = |p: &Path, s: &str| PathBuf::from(format!("{}{s}", p.display()));
+        let current = self.db_path();
+        if current.exists() {
+            let kept = self.root.join(format!("{DB_FILE}.before-restore {stamp}"));
+            for s in ["", "-wal", "-shm"] {
+                let _ = fs::remove_file(side(&kept, s));
+            }
+            for s in ["", "-wal", "-shm"] {
+                if side(&current, s).exists() {
+                    fs::rename(side(&current, s), side(&kept, s)).map_err(|e| e.to_string())?;
+                }
+            }
+            // The last three replaced databases stay; older ones go.
+            let prefix = format!("{DB_FILE}.before-restore");
+            let mut old: Vec<PathBuf> = fs::read_dir(&self.root)
+                .map(|rd| {
+                    rd.flatten()
+                        .map(|e| e.path())
+                        .filter(|p| p.file_name().is_some_and(|n| {
+                            let n = n.to_string_lossy();
+                            n.starts_with(&prefix) && !n.ends_with("-wal") && !n.ends_with("-shm")
+                        }))
+                        .collect()
+                })
+                .unwrap_or_default();
+            old.sort();
+            while old.len() > 3 {
+                let p = old.remove(0);
+                for s in ["", "-wal", "-shm"] {
+                    let _ = fs::remove_file(side(&p, s));
+                }
+            }
+        }
+        fs::rename(&incoming, self.root.join(DB_FILE)).map_err(|e| e.to_string())?;
+        let _ = fs::remove_dir_all(self.thumbs_root());
+        fs::create_dir_all(self.thumbs_root()).map_err(|e| e.to_string())?;
+        Ok(())
+    }
+
     /// Creates a new, empty catalog folder. The folder may exist if it is empty.
     pub fn create(path: &Path) -> Result<Self, String> {
         if path.exists() {
@@ -177,7 +263,7 @@ mod tests {
         assert!(!dir.root.join("catalog.db").exists() && !dir.root.join("catalog.db-wal").exists());
         assert!(!dir.upgrade_name().unwrap(), "only once");
         let conn = crate::db::open(&dir.db_path()).unwrap();
-        assert_eq!(conn.query_row("PRAGMA user_version", [], |r| r.get::<_, i64>(0)).unwrap(), 5);
+        assert_eq!(conn.query_row("PRAGMA user_version", [], |r| r.get::<_, i64>(0)).unwrap(), 7);
 
         // Another app's catalog.db: not SQLite, or SQLite without our tables.
         let other = tmp.path().join("other");
@@ -187,5 +273,44 @@ mod tests {
         fs::remove_file(other.join("catalog.db")).unwrap();
         rusqlite::Connection::open(other.join("catalog.db")).unwrap().execute_batch("CREATE TABLE items (x);").unwrap();
         assert!(!CatalogDir::is_catalog(&other));
+    }
+
+    #[test]
+    fn backup_and_restore() {
+        let tmp = tempfile::tempdir().unwrap();
+        let dir = CatalogDir::create(&tmp.path().join("c")).unwrap();
+        let conn = crate::db::open(&dir.db_path()).unwrap();
+        let tag = crate::db::create_tag(&conn, "keep", "blue").unwrap();
+        fs::write(dir.thumbs_root().join("x.jpg"), "thumb").unwrap();
+        let shelf = tmp.path().join("backups");
+        fs::create_dir_all(&shelf).unwrap();
+        let b = dir.backup_to(&shelf, "c backup").unwrap();
+        assert!(CatalogDir::is_catalog(&b), "a backup opens as a catalog");
+        assert!(!b.join(THUMBS_DIR).exists(), "without thumbnails");
+        assert_eq!(dir.backup_to(&shelf, "c backup").unwrap(), shelf.join("c backup (2)"));
+        // Changed after the backup, then restored.
+        crate::db::delete_tag(&conn, tag).unwrap();
+        drop(conn);
+        dir.restore_from(&b, "2026-12-12 10.00").unwrap();
+        let conn = crate::db::open(&dir.db_path()).unwrap();
+        assert_eq!(crate::db::tags(&conn).unwrap().len(), 1, "the tag is back");
+        assert!(dir.root.join("catalogger.db.before-restore 2026-12-12 10.00").is_file());
+        assert!(!dir.thumbs_root().join("x.jpg").exists());
+        drop(conn);
+        // Four more restores: the last three replaced databases stay.
+        for m in ["11", "12", "13", "14"] {
+            dir.restore_from(&b, &format!("2026-12-12 {m}.00")).unwrap();
+        }
+        let kept: Vec<String> = {
+            let mut v: Vec<String> = fs::read_dir(&dir.root).unwrap().flatten().map(|e| e.file_name().to_string_lossy().into_owned()).filter(|n| n.contains("before-restore")).collect();
+            v.sort();
+            v
+        };
+        assert_eq!(kept, ["catalogger.db.before-restore 2026-12-12 12.00", "catalogger.db.before-restore 2026-12-12 13.00", "catalogger.db.before-restore 2026-12-12 14.00"]);
+        // Into a new, empty catalog (the original lost).
+        let fresh = CatalogDir::create(&tmp.path().join("again")).unwrap();
+        fresh.restore_from(&b, "x").unwrap();
+        let conn = crate::db::open(&fresh.db_path()).unwrap();
+        assert_eq!(crate::db::tags(&conn).unwrap().len(), 1);
     }
 }

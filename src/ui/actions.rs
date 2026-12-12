@@ -82,6 +82,29 @@ impl App {
                 }
             }
         });
+        self.action("exclude", |app| app.exclude_selected());
+        self.action("include", |app| app.include_selected());
+        {
+            // Show Hidden Files (Ctrl+H): a check item in the folder menus,
+            // and a switch in Preferences.
+            let a = gio::SimpleAction::new_stateful("show-hidden", None, &self.state.borrow().config.show_hidden.to_variant());
+            a.connect_activate(|a, _| {
+                let on = !a.state().and_then(|s| s.get::<bool>()).unwrap_or(false);
+                a.change_state(&on.to_variant());
+            });
+            let weak = Rc::downgrade(self);
+            a.connect_change_state(move |a, v| {
+                let (Some(app), Some(on)) = (weak.upgrade(), v.and_then(|v| v.get::<bool>())) else { return };
+                a.set_state(&on.to_variant());
+                {
+                    let mut st = app.state.borrow_mut();
+                    st.config.show_hidden = on;
+                    st.config.save();
+                }
+                app.reload_view();
+            });
+            self.window.add_action(&a);
+        }
         self.action("go-up", |app| app.go_up());
         self.action("go-back", |app| app.go_history(-1));
         self.action("go-forward", |app| app.go_history(1));
@@ -111,6 +134,8 @@ impl App {
             }
         });
         self.action("tags", |app| app.show_inspector());
+        // Every row of the place, a paged list loaded whole first (`paging.rs`).
+        self.action("select-all", |app| app.select_all_rows());
         self.action("review-dupes", |app| app.show_review(None));
         self.action("show-copies", |app| {
             let hash = app.selected_rows().first().and_then(|r| r.id).and_then(|id| {
@@ -147,15 +172,10 @@ impl App {
                 app.state.borrow_mut().flat = false;
                 app.sync_view_actions();
                 app.navigate(Location::Folder { volume_id: r.volume_id, rel });
-                // The item shown, selected and in view.
-                let pos = r.id.and_then(|id| app.state.borrow().positions.get(&id).copied());
-                if let Some(pos) = pos {
-                    app.br.selection.select_item(pos, true);
-                    if app.state.borrow().config.view == "list" {
-                        app.br.list.scroll_to(pos, None::<&gtk::ColumnViewColumn>, gtk::ListScrollFlags::FOCUS, None);
-                    } else {
-                        app.br.grid.scroll_to(pos, gtk::ListScrollFlags::FOCUS, None);
-                    }
+                // The item shown, selected and in view, once listed (paging
+                // towards it in a long folder).
+                if let Some(id) = r.id {
+                    app.after_load(move |app| app.select_entry(id));
                 }
             }
         });
@@ -217,20 +237,8 @@ impl App {
                 app.run_op(move || ops::rename(&cat, row.volume_id, &root, &row.rel, &name));
             });
         });
-        self.action("trash", |app| app.remove_selected(false));
-        self.action("delete", |app| {
-            let n = app.selected_rows().len();
-            if n == 0 || !app.rows_allowed(&app.selected_rows(), super::protect::Op::Remove) {
-                return;
-            }
-            let what = if n == 1 { format!("“{}”", app.selected_rows()[0].name) } else { format!("{n} items") };
-            app.confirm(
-                &format!("Delete {what} Permanently?"),
-                "They are deleted from the disk and the catalog, and cannot be brought back.",
-                "Delete",
-                |app| app.remove_selected(true),
-            );
-        });
+        self.action("trash", |app| app.confirm_remove(false));
+        self.action("delete", |app| app.confirm_remove(true));
 
         // Keys that act on files only while the file view has the focus, so
         // typing in the search entry keeps Ctrl+C or Delete for itself.
@@ -255,6 +263,8 @@ impl App {
         for accel in ["<Control>Return", "<Control>KP_Enter"] {
             early.add_shortcut(gtk::Shortcut::new(gtk::ShortcutTrigger::parse_string(accel), Some(gtk::NamedAction::new("win.open-in-new-tab"))));
         }
+        // Ahead of the views' own Select All, which only sees the rows held.
+        early.add_shortcut(gtk::Shortcut::new(gtk::ShortcutTrigger::parse_string("<Control>a"), Some(gtk::NamedAction::new("win.select-all"))));
         self.br.stack.add_controller(early);
 
         if let Some(app) = self.window.application() {
@@ -271,6 +281,7 @@ impl App {
                 ("win.toggle-view", &["<Control>1"]),
                 ("win.flat", &["<Control>b"]),
                 ("win.inspector", &["<Control>i"]),
+                ("win.show-hidden", &["<Control>h"]),
                 ("win.new-tab", &["<Control>t"]),
                 ("win.close-tab", &["<Control>w"]),
                 ("win.reopen-tab", &["<Control><Shift>t"]),
@@ -304,8 +315,69 @@ impl App {
         self.update_actions();
     }
 
-    fn remove_selected(self: &Rc<Self>, permanently: bool) {
+    /// Move to Trash and Delete Permanently ask first, saying what the
+    /// catalog loses with the files (their tags and notes). Move to Trash's
+    /// question offers Delete Permanently too.
+    fn confirm_remove(self: &Rc<Self>, permanently: bool) {
         let rows = self.selected_rows();
+        if rows.is_empty() || !self.rows_allowed(&rows, super::protect::Op::Remove) {
+            return;
+        }
+        // Items inside folders, and those with tags or a note.
+        let (inside, marked) = {
+            let st = self.state.borrow();
+            let Some(c) = &st.catalog else { return };
+            rows.iter().fold((0i64, 0i64), |(i, m), r| {
+                let own = i64::from(!r.tags.is_empty() || r.note.is_some());
+                let (below, below_marked) = if r.is_dir() && r.id.is_some() { crate::db::count_below_marked(&c.conn, r.volume_id, &r.rel).unwrap_or((0, 0)) } else { (0, 0) };
+                (i + below, m + own + below_marked)
+            })
+        };
+        let digits = super::sidebar::group_digits;
+        let n = rows.len();
+        let what = if n == 1 { format!("“{}”", rows[0].name) } else { format!("{} Items", digits(n as i64)) };
+        let mut body = if permanently {
+            "They are deleted from the disk and cannot be brought back.".to_string()
+        } else {
+            "They can be restored from the Trash in Files.".to_string()
+        };
+        if inside > 0 {
+            body += &format!(" The folders hold {} {}.", digits(inside), if inside == 1 { "item" } else { "items" });
+        }
+        if marked > 0 {
+            body += &format!(
+                " {} {} tags or notes. These are removed from the catalog with them{}.",
+                if marked == 1 { "One of them".to_string() } else { format!("{} of them", digits(marked)) },
+                if marked == 1 { "has" } else { "have" },
+                if permanently { "" } else { ", and do not come back when the files are restored from the Trash" }
+            );
+        }
+        let heading = if permanently { format!("Delete {what} Permanently?") } else { format!("Move {what} to the Trash?") };
+        let d = adw::AlertDialog::new(Some(&heading), Some(&body));
+        if permanently {
+            d.add_responses(&[("cancel", "Cancel"), ("delete", "Delete Permanently")]);
+            d.set_default_response(Some("cancel"));
+        } else {
+            d.add_responses(&[("cancel", "Cancel"), ("delete", "Delete Permanently"), ("trash", "Move to Trash")]);
+            d.set_response_appearance("trash", adw::ResponseAppearance::Suggested);
+            d.set_default_response(Some("trash"));
+        }
+        d.set_response_appearance("delete", adw::ResponseAppearance::Destructive);
+        d.set_close_response("cancel");
+        let weak = Rc::downgrade(self);
+        d.connect_response(None, move |_, resp| {
+            let Some(app) = weak.upgrade() else { return };
+            match resp {
+                "trash" => app.remove_rows(rows.clone(), false),
+                "delete" => app.remove_rows(rows.clone(), true),
+                _ => {}
+            }
+        });
+        d.present(Some(&self.window));
+    }
+
+    /// Trash or delete these rows (one disk's), in the operations box.
+    fn remove_rows(self: &Rc<Self>, rows: Vec<super::browser::Row>, permanently: bool) {
         if !self.rows_allowed(&rows, super::protect::Op::Remove) {
             return;
         }
@@ -316,31 +388,47 @@ impl App {
         let Some(cat) = self.catalog_dir() else { return };
         let first_name = first.name.clone();
         let all = rels.clone();
-        self.run_op_then(
-            move || Ok(ops::trash(&cat, volume_id, &root, &rels, permanently)),
+        let n = rels.len();
+        let title = match (n, permanently) {
+            (1, false) => format!("Moving “{first_name}” to the Trash"),
+            (1, true) => format!("Deleting “{first_name}”"),
+            (n, false) => format!("Moving {} items to the Trash", super::sidebar::group_digits(n as i64)),
+            (n, true) => format!("Deleting {} items", super::sidebar::group_digits(n as i64)),
+        };
+        let again = (rows.clone(), permanently);
+        if self.queue_if_busy(Box::new(move |app| app.remove_rows(again.0, again.1))) {
+            return;
+        }
+        self.run_op_boxed(
+            title,
+            false,
+            move |report, cancel| Ok(ops::trash_with(&cat, volume_id, &root, &rels, permanently, &mut |d, t, name| report(d, t, name), cancel)),
             move |app, mut out| {
                 let errors = std::mem::take(&mut out.errors);
-                let done = all.len() - errors.len();
+                let stopped = out.stopped;
+                let done = all.iter().filter(|r| !ops::abs_path(&app.volume(volume_id).and_then(|v| v.root).unwrap_or_default(), r).exists()).count();
                 app.apply_outcome(out, false);
-                if done > 0 {
-                    let verb = if permanently { "deleted" } else { "moved to the trash" };
+                let verb = if permanently { "deleted" } else { "moved to the trash" };
+                if stopped {
+                    app.toast(&format!("Stopped: {done} of {} items {verb}", all.len()));
+                } else if done > 0 {
                     app.toast(&if all.len() == 1 { format!("“{first_name}” {verb}") } else { format!("{done} items {verb}") });
                 }
                 if errors.is_empty() {
                     return;
                 }
                 if permanently {
-                    app.error("Some Items Could Not Be Deleted", &errors.join("\n"));
+                    app.error("Some Items Could Not Be Deleted", &ops::summarize(&errors));
                     return;
                 }
                 // Disks without a trash (some removable or network ones):
                 // offer to delete instead, for the items that stayed.
                 let left: Vec<String> = all.iter().filter(|r| ops::abs_path(&app.volume(volume_id).and_then(|v| v.root).unwrap_or_default(), r).exists()).cloned().collect();
                 if left.is_empty() {
-                    app.error("Some Items Could Not Be Moved to the Trash", &errors.join("\n"));
+                    app.error("Some Items Could Not Be Moved to the Trash", &ops::summarize(&errors));
                     return;
                 }
-                let body = format!("{}\n\nDelete them permanently instead? This cannot be undone.", errors.join("\n"));
+                let body = format!("{}\n\nDelete them permanently instead? This cannot be undone.", ops::summarize(&errors));
                 app.confirm("Could Not Move to the Trash", &body, "Delete Permanently", move |app| {
                     let (Some(cat), Some(root)) = (app.catalog_dir(), app.volume(volume_id).and_then(|v| v.root)) else { return };
                     let left = left.clone();
@@ -377,20 +465,20 @@ impl App {
     /// Enables what makes sense for the folder on screen and the selection.
     pub fn update_actions(&self) {
         let rows = self.selected_rows();
-        let (has_catalog, busy, clip, mode, listing, loc_online, has_volumes) = {
+        let (has_catalog, clip, mode, listing, loc_online, has_volumes) = {
             let st = self.state.borrow();
             let loc_online = match &st.location {
                 Location::Folder { volume_id, .. } => st.volumes.iter().any(|v| v.vol.id == *volume_id && v.root.is_some()),
                 Location::Nothing => false,
             };
-            (st.catalog.is_some(), st.busy, st.clipboard.is_some(), st.mode, st.listing, loc_online, !st.volumes.is_empty())
+            (st.catalog.is_some(), st.clipboard.is_some(), st.mode, st.listing, loc_online, !st.volumes.is_empty())
         };
         let browse = mode == Mode::Browse;
         let online_rows = !rows.is_empty() && rows.iter().all(|r| self.volume(r.volume_id).is_some_and(|v| v.root.is_some()));
         let target = browse && loc_online && listing != Listing::None;
         let at_root = matches!(&self.state.borrow().location, Location::Folder { rel, .. } if rel.is_empty());
 
-        for a in ["close-catalog", "preferences", "add-disk"] {
+        for a in ["close-catalog", "preferences", "add-disk", "backup-catalog", "restore-catalog"] {
             self.set_enabled(a, has_catalog);
         }
         self.set_enabled("scan-all", has_catalog && has_volumes);
@@ -427,18 +515,20 @@ impl App {
         self.set_enabled("show-in-files", rows.len() == 1 && online_rows);
         self.set_enabled("copy-path", !rows.is_empty());
         self.set_enabled("tags", !rows.is_empty() && rows.iter().all(|r| r.id.is_some()));
+        self.set_enabled("exclude", has_catalog && super::indexing::can_exclude(&rows));
+        self.set_enabled("include", has_catalog && super::indexing::can_include(&rows));
         self.set_enabled("show-copies", rows.len() == 1 && rows[0].dupes);
         // Catalog folders are shown, never changed (`protect.rs`).
         let catalogs = rows.iter().any(|r| r.is_catalog());
         let online_rows = online_rows && !catalogs;
         self.set_enabled("open-with", online_rows && rows.len() == 1 && !rows[0].is_dir());
-        self.set_enabled("copy", online_rows && !busy);
-        self.set_enabled("cut", online_rows && !busy);
-        self.set_enabled("paste", target && clip && !busy);
-        self.set_enabled("new-folder", target && !busy);
-        self.set_enabled("rename", rows.len() == 1 && online_rows && !busy);
-        self.set_enabled("trash", online_rows && !busy);
-        self.set_enabled("delete", online_rows && !busy);
+        self.set_enabled("copy", online_rows);
+        self.set_enabled("cut", online_rows);
+        self.set_enabled("paste", target && clip);
+        self.set_enabled("new-folder", target);
+        self.set_enabled("rename", rows.len() == 1 && online_rows);
+        self.set_enabled("trash", online_rows);
+        self.set_enabled("delete", online_rows);
         self.set_enabled(
             "scan-selected",
             online_rows && rows.iter().any(|r| r.kind == crate::db::KIND_DIR && r.id.is_some()),

@@ -1,6 +1,6 @@
 # Status
 
-Last updated 2026-12-11. Update this file at the end of every session that
+Last updated 2026-12-12. Update this file at the end of every session that
 changes something.
 
 ## Where it stands
@@ -33,6 +33,44 @@ Built and verified (unit tests + headless snapshots):
   rename, move, copy, delete.
 - Notes (schema v5): written in the inspector, pencil mark, searched with
   names (`note:` for notes only), snippets in results, kept like tags.
+- Exclude from Index… / Include in Index in the item menu: this folder or
+  every folder of its name, contents forgotten at once after a confirmation
+  with counts; include rescans (or waits for the disk).
+- Big catalogs (2026-12-12, measured on 1.84 million entries): lists load on
+  a worker with a second connection and spinners, search limits before
+  sorting, the type filter uses the `ext` column (schema v6, migrated on a
+  worker), only the view in use holds the model, thumbnails decode on a
+  worker. Numbers in `DEVELOPMENT.md`.
+- 2026-12-12: search waits 1 s after the last key (Enter at once, 2
+  characters), This Folder scope and Preferences → Application (Search In,
+  Search While Typing); Identical Files shows its own messages, says which
+  disk to attach and follows changes; settings patterns apply at once; zoom
+  (Ctrl++/−/0, Ctrl + scroll); folders and flat view load by pages as one
+  scrolls (keyset paging as Roost, no cap; Ctrl+A and Show in Folder load
+  what they need).
+- Exclude Hidden Folders (Preferences; on in new catalogs, off in older
+  ones until switched on): dot folders stay listed, not indexed.
+- Show Hidden Files (off by default; Ctrl+H, folder menu, Preferences →
+  Application): dot names hidden from folders, flat view and search.
+- Identical Files chooses the newest copy to keep by default.
+- 2026-12-12: writes during a scan wait for its commit (BEGIN IMMEDIATE; no
+  more "database is locked"); a running scan follows new excludes; the scan
+  can exclude a folder at once; the Add dialog lists top folders
+  with switches (system folders off); removing a disk counts what is lost
+  and refreshes Identical Files; Back Up / Restore (database only); Open
+  With as in Files (own chooser, Always use, defaults per type; Flatpak
+  permission `--talk-name=org.freedesktop.Flatpak`).
+- 2026-12-12: Locate… for a disk not found; WAL kept small (64 MB limit,
+  checkpoints); schema v7 slims the ext index; Restore a Backup… from the
+  start page, dated replaced databases (last three); the operations box
+  (copy, move, trash, delete: bar, speed, time left, Stop, queue); Identical
+  Files' per-set progress and one button for the 100 sets shown; errors
+  summed up by reason.
+- 2026-12-12: Move to Trash asks (Move to Trash / Delete Permanently /
+  Cancel) and says what loses tags or notes; Identical Files has a pill for
+  all sets and a button per set in its header; Stop is a × with tooltips;
+  the scan box's exclude button is gone (the owner found it confusing);
+  Back Up / Restore moved from the main menu to Preferences → Backup.
 - Tabs: own history per tab, open in new tab (middle click, Ctrl+Enter,
   menus), drops on tabs, reopen closed, remembered per catalog.
 - Flat view (Ctrl+B) and the file type filter (folders, flat view, search),
@@ -73,8 +111,13 @@ said whether to keep it).
 
 ## Next
 
-Everything planned is built. Protected catalog folders and notes
-(2026-12-11) are checked by tests and headless only. No plan is waiting.
+Everything planned is built. Protected catalog folders, notes, exclude from
+the menu and the big-catalog work (2026-12-11/12) are checked by tests and
+headless only; everything since the notes commit is not committed yet.
+Open With in the Flatpak (host apps via flatpak-spawn and /run/host) is
+untested: only `cargo run` and headless were tried.
+Seen in headless snapshots, also in the committed build: in the inspector, a
+tag chip can overlap the "Add a tag" field; not checked on a real desktop.
 Defaults taken for open questions are listed in `plans/README.md`; the owner
 should try them with `cargo run` (drag and drop, Open With, Back/Forward
 keys and mouse buttons need a real desktop).

@@ -20,6 +20,27 @@ pub struct Config {
     pub tabs: HashMap<String, SavedTabs>,
     /// Whether the inspector (the right pane) is shown.
     pub inspector: bool,
+    /// Where a new search looks: 0 every disk, 1 this disk, 2 this folder.
+    pub search_in: u32,
+    /// Whether search starts by itself a moment after typing (else on Enter).
+    pub search_while_typing: bool,
+    /// Zoom levels (`ui::zoom`): grid 0–3, list 0–2.
+    pub grid_zoom: u32,
+    pub list_zoom: u32,
+    /// Whether names starting with a dot are listed (Ctrl+H).
+    pub show_hidden: bool,
+    /// Where each catalog (by its folder) was backed up last.
+    pub backup_dirs: HashMap<String, PathBuf>,
+    /// The app chosen in Catalogger per content type.
+    pub default_apps: HashMap<String, ChosenApp>,
+}
+
+/// An app chosen with "Always use": its desktop id, and its name to show.
+#[derive(Clone, Debug, Default, Serialize, Deserialize, PartialEq)]
+#[serde(default)]
+pub struct ChosenApp {
+    pub id: String,
+    pub name: String,
 }
 
 /// One tab as it is remembered: where it was, not its history.
@@ -29,6 +50,7 @@ pub struct SavedTab {
     /// A folder of this disk, or (`None`) a search.
     pub volume_id: Option<i64>,
     pub rel: String,
+    /// A search (with `volume_id` and `rel` where it was made), if not empty.
     pub search: String,
     pub scope: u32,
     pub flat: bool,
@@ -45,7 +67,21 @@ pub struct SavedTabs {
 
 impl Default for Config {
     fn default() -> Self {
-        Self { recent: Vec::new(), view: "grid".into(), width: 1100, height: 720, tabs: HashMap::new(), inspector: false }
+        Self {
+            recent: Vec::new(),
+            view: "grid".into(),
+            width: 1100,
+            height: 720,
+            tabs: HashMap::new(),
+            inspector: false,
+            search_in: 0,
+            search_while_typing: true,
+            grid_zoom: 1,
+            list_zoom: 1,
+            show_hidden: false,
+            backup_dirs: HashMap::new(),
+            default_apps: HashMap::new(),
+        }
     }
 }
 

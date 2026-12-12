@@ -4,6 +4,20 @@
 //! listed, but nothing inside it is indexed.
 
 use globset::{GlobBuilder, GlobSet, GlobSetBuilder};
+use std::sync::atomic::{AtomicU64, Ordering};
+
+/// Bumped whenever exclude patterns change (added, removed, Exclude Hidden
+/// Folders switched), after the change is committed: a running scan reloads
+/// them before the next folder it enters.
+static CHANGES: AtomicU64 = AtomicU64::new(0);
+
+pub fn changed() {
+    CHANGES.fetch_add(1, Ordering::SeqCst);
+}
+
+pub fn changes() -> u64 {
+    CHANGES.load(Ordering::SeqCst)
+}
 
 pub struct Excluder {
     names: GlobSet,
@@ -54,6 +68,18 @@ pub fn validate(pattern: &str) -> Result<String, String> {
         .map_err(|e| format!("“{p}” is not a valid pattern: {}", e.kind()))
 }
 
+/// A pattern that matches `text` only: glob characters escaped.
+pub fn escape(text: &str) -> String {
+    let mut out = String::with_capacity(text.len());
+    for c in text.chars() {
+        if matches!(c, '*' | '?' | '[' | ']' | '{' | '}' | '\\') {
+            out.push('\\');
+        }
+        out.push(c);
+    }
+    out
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -69,5 +95,18 @@ mod tests {
         assert!(ex.is_excluded(".Trash-1000", ".Trash-1000"));
         assert!(validate("[").is_err());
         assert_eq!(validate(" /*.roost/ ").unwrap(), "*.roost");
+    }
+
+    #[test]
+    fn escaped_patterns_match_only_their_text() {
+        let odd = "Photos [2024]/a*b{c,d}?\\x";
+        let ex = Excluder::new(&[escape(odd)]);
+        assert!(ex.is_excluded("a*b{c,d}?\\x", odd));
+        assert!(!ex.is_excluded("aXb", "Photos [2024]/aXbc?\\x"));
+        assert!(!ex.is_excluded("x", "Photos 2/a*bc?\\x"));
+        assert!(validate(&escape(odd)).is_ok());
+        let name = Excluder::new(&[escape("raw [1]")]);
+        assert!(name.is_excluded("raw [1]", "x/raw [1]"));
+        assert!(!name.is_excluded("raw 1", "x/raw 1"));
     }
 }

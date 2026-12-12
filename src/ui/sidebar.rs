@@ -17,6 +17,8 @@ pub struct Widgets {
     pub tag_list: gtk::ListBox,
     pub scan: ProgressBox,
     pub thumbs: ProgressBox,
+    /// Copying, moving, trashing, deleting (`opbox.rs`).
+    pub op: ProgressBox,
 }
 
 pub struct ProgressBox {
@@ -31,8 +33,9 @@ fn progress_box() -> ProgressBox {
     let title = gtk::Label::builder().xalign(0.0).ellipsize(gtk::pango::EllipsizeMode::End).css_classes(["heading"]).build();
     let detail = gtk::Label::builder().xalign(0.0).ellipsize(gtk::pango::EllipsizeMode::Middle).css_classes(["dim-label", "caption"]).build();
     let bar = gtk::ProgressBar::new();
+    // An × in a small circle, as Files shows beside a running job.
     let cancel = gtk::Button::builder()
-        .icon_name("process-stop-symbolic")
+        .icon_name("window-close-symbolic")
         .tooltip_text("Stop")
         .valign(gtk::Align::Center)
         .css_classes(["flat", "circular"])
@@ -90,15 +93,17 @@ pub fn build() -> Widgets {
 
     let scan = progress_box();
     let thumbs = progress_box();
+    let op = progress_box();
     let body = gtk::Box::builder().orientation(gtk::Orientation::Vertical).build();
     body.append(&scroller);
     body.append(&thumbs.root);
+    body.append(&op.root);
     body.append(&scan.root);
 
     let root = adw::ToolbarView::new();
     root.add_top_bar(&header);
     root.set_content(Some(&body));
-    Widgets { root, title, list, dupe_list, dupe_count, tag_header, tag_list, scan, thumbs }
+    Widgets { root, title, list, dupe_list, dupe_count, tag_header, tag_list, scan, thumbs, op }
 }
 
 fn volume_icon(v: &VolumeState) -> &'static str {
@@ -157,8 +162,11 @@ impl App {
             }
         });
         let weak = Rc::downgrade(self);
-        self.side.scan.cancel.connect_clicked(move |_| {
+        self.side.scan.cancel.set_tooltip_text(Some("Stop Scanning"));
+        self.side.scan.cancel.connect_clicked(move |b| {
             if let Some(app) = weak.upgrade() {
+                b.set_sensitive(false);
+                app.side.scan.detail.set_text("Stopping…");
                 app.cancel_scans();
             }
         });
@@ -170,6 +178,7 @@ impl App {
             }
         });
         let weak = Rc::downgrade(self);
+        self.side.thumbs.cancel.set_tooltip_text(Some("Stop Making Thumbnails"));
         self.side.thumbs.cancel.connect_clicked(move |_| {
             if let Some(app) = weak.upgrade() {
                 app.stop_disk_thumbs();
@@ -261,6 +270,10 @@ impl App {
             s1.append_item(&item("Properties", "win.volume-properties"));
             menu.append_section(None, &s1);
             let s2 = gio::Menu::new();
+            // Not found: point at where it is now.
+            if v.root.is_none() {
+                s2.append_item(&item("Locate…", "win.volume-locate"));
+            }
             s2.append_item(&item("Remove from Catalog…", "win.volume-remove"));
             menu.append_section(None, &s2);
             let more = gtk::MenuButton::builder()

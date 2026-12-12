@@ -347,9 +347,13 @@ impl App {
                     t.rel = rel;
                 }
                 PlaceKind::Folder(Location::Nothing) => continue,
-                PlaceKind::Search { query, scope } => {
+                PlaceKind::Search { query, scope, at } => {
                     t.search = query;
                     t.scope = scope;
+                    if let Location::Folder { volume_id, rel } = at {
+                        t.volume_id = Some(volume_id);
+                        t.rel = rel;
+                    }
                 }
             }
             if Some(&page) == tv.selected_page().as_ref() {
@@ -377,13 +381,12 @@ impl App {
             .iter()
             .enumerate()
             .filter_map(|(i, t)| {
-                let kind = match t.volume_id {
-                    Some(v) => {
-                        self.volume(v)?;
-                        PlaceKind::Folder(Location::Folder { volume_id: v, rel: t.rel.clone() })
-                    }
-                    None if !t.search.trim().is_empty() => PlaceKind::Search { query: t.search.clone(), scope: t.scope },
-                    None => return None,
+                // Where it was: a folder of a disk still in the catalog.
+                let at = t.volume_id.filter(|v| self.volume(*v).is_some()).map(|v| Location::Folder { volume_id: v, rel: t.rel.clone() });
+                let kind = if !t.search.trim().is_empty() {
+                    PlaceKind::Search { query: t.search.clone(), scope: t.scope, at: at.unwrap_or(Location::Nothing) }
+                } else {
+                    PlaceKind::Folder(at?)
                 };
                 Some((i, Place { kind, flat: t.flat, filter: TypeFilter::from_id(&t.filter), scroll: 0.0, selected: Vec::new() }))
             })

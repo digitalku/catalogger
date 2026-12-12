@@ -134,3 +134,9 @@ textview.note-view,
 textview.note-view text {
   background: none;
 }
+
+/* A list that takes long to load (ui/loader.rs): the old rows, dimmed. */
+stack.loading {
+  opacity: 0.5;
+  transition: opacity 200ms;
+}

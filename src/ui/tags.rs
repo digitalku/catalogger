@@ -113,43 +113,17 @@ impl App {
 
     /// Lists everything with a tag, on every disk.
     pub fn show_tag(self: &Rc<Self>, name: &str) {
-        self.br.search_scope.set_selected(0);
         self.br.search_bar.set_search_mode(true);
+        self.br.search_scope.set_selected(0);
         self.br.search_entry.set_text(&tag_term(name));
         self.run_search();
     }
 
-    /// The tags of the rows just listed, one query for all of them, and
-    /// whether they have identical copies.
+    /// The tags, notes and identical-copy marks of rows (see `fill_marks`).
     pub fn fill_row_tags(&self, rows: &mut [Row]) {
         let st = self.state.borrow();
         let Some(cat) = &st.catalog else { return };
-        let any_dupes: bool = cat.conn.query_row("SELECT EXISTS (SELECT 1 FROM dupe_sets)", [], |r| r.get(0)).unwrap_or(false);
-        if any_dupes {
-            let ids: Vec<i64> = rows.iter().filter(|r| r.kind == db::KIND_FILE).filter_map(|r| r.id).collect();
-            let with = db::with_copies(&cat.conn, &ids).unwrap_or_default();
-            for r in rows.iter_mut() {
-                r.dupes = r.id.is_some_and(|id| with.contains(&id));
-            }
-        }
-        let any_notes: bool = cat.conn.query_row("SELECT EXISTS (SELECT 1 FROM notes)", [], |r| r.get(0)).unwrap_or(false);
-        if any_notes {
-            let ids: Vec<i64> = rows.iter().filter_map(|r| r.id).collect();
-            let mut notes = db::notes_of(&cat.conn, &ids).unwrap_or_default();
-            for r in rows.iter_mut() {
-                r.note = r.id.and_then(|id| notes.remove(&id));
-            }
-        }
-        if st.tag_list.iter().all(|t| t.count == 0) {
-            return;
-        }
-        let ids: Vec<i64> = rows.iter().filter_map(|r| r.id).collect();
-        let mut map = db::tags_of(&cat.conn, &ids).unwrap_or_default();
-        for r in rows.iter_mut() {
-            if let Some(id) = r.id {
-                r.tags = map.remove(&id).unwrap_or_default();
-            }
-        }
+        fill_marks(&cat.conn, rows);
     }
 
     /// Redraws the selected rows after their tags changed, keeping the selection.
@@ -253,6 +227,35 @@ impl App {
             self.run_search();
         } else {
             self.load_location(false);
+        }
+    }
+}
+
+/// Fills in the tags, notes and identical-copy marks of rows just listed.
+/// Runs on the loader's worker too (any connection to the catalog).
+pub fn fill_marks(conn: &rusqlite::Connection, rows: &mut [Row]) {
+    let exists = |table: &str| conn.query_row(&format!("SELECT EXISTS (SELECT 1 FROM {table})"), [], |r| r.get(0)).unwrap_or(false);
+    if exists("dupe_sets") {
+        let ids: Vec<i64> = rows.iter().filter(|r| r.kind == db::KIND_FILE).filter_map(|r| r.id).collect();
+        let with = db::with_copies(conn, &ids).unwrap_or_default();
+        for r in rows.iter_mut() {
+            r.dupes = r.id.is_some_and(|id| with.contains(&id));
+        }
+    }
+    if exists("notes") {
+        let ids: Vec<i64> = rows.iter().filter_map(|r| r.id).collect();
+        let mut notes = db::notes_of(conn, &ids).unwrap_or_default();
+        for r in rows.iter_mut() {
+            r.note = r.id.and_then(|id| notes.remove(&id));
+        }
+    }
+    if exists("entry_tags") {
+        let ids: Vec<i64> = rows.iter().filter_map(|r| r.id).collect();
+        let mut map = db::tags_of(conn, &ids).unwrap_or_default();
+        for r in rows.iter_mut() {
+            if let Some(id) = r.id {
+                r.tags = map.remove(&id).unwrap_or_default();
+            }
         }
     }
 }

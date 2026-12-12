@@ -98,6 +98,12 @@ Open With); `add:` bypasses the folder chooser. Trash on
 tmpfs fails ("not supported"), which exercises the Delete Permanently offer.
 ptrace is blocked (`gdb -p` fails); run under `gdb -batch -ex run` instead.
 
+Screenshots: `scripts/screenshots.sh <scratch>` draws demo disks
+(`scripts/demo-disks.py`: synthetic landscapes, no licences involved) in
+`/tmp/catalogger-demo`, builds a tagged catalog, and writes
+`docs/screenshots/{library,search,tags,identical}.png` (dark, blue accent,
+1100×720). The metainfo links them at the release tag.
+
 Sample data used so far: a folder with `Photos/2024/*.jpg` (PIL), a PNG with
 alpha, an 8 s H.264 clip (`ffmpeg -f lavfi -i testsrc`), `Docs/`, and
 `Projects/Library.roost/…` + `node_modules` for excludes.
@@ -138,7 +144,9 @@ out 2026-12-12; that repo already has `apps/com.digitalku.catalogger.conf`,
 `site/icons/com.digitalku.catalogger.{png,svg}` and
 `site-src/com.digitalku.catalogger.toml` (the page `/apps/catalogger/`).
 Per release here: bump `Cargo.toml` version, add a `<release>` at the top of
-the metainfo, commit, tag `v<version>`, run `build-release.sh`.
+the metainfo and point its screenshot URLs at the new tag, commit, tag
+`v<version>`, run `build-release.sh`. Copy `docs/screenshots/*.png` to the
+remote's `site/screenshots/com.digitalku.catalogger/` for its page.
 
 ## Git
 

@@ -739,6 +739,12 @@ impl App {
         w.suggestions.set_visible(offered > 0);
         w.offers_label.set_visible(offered > 0);
         self.filter_offers();
+        // libadwaita 1.9's wrap box keeps its old height when its tags change
+        // while it is shown: what follows is drawn over the new lines, and
+        // with its spacing set it can abort the app (`box_allocate:
+        // extra_space >= 0`). Measuring it again avoids both.
+        w.tag_chips.queue_resize();
+        w.suggestions.queue_resize();
         if tags.is_empty() {
             w.tags_note.set_visible(true);
             w.tags_note.set_text("Type a name and press Enter to make the first tag.");

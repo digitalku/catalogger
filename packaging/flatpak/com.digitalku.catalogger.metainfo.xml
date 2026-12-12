@@ -18,7 +18,9 @@
       <li>A catalog is a folder you can keep on any disk and copy anywhere</li>
       <li>Add any disk or folder; disks are recognised by their UUID, wherever they are mounted</li>
       <li>Exclude folders by pattern, such as *.roost or node_modules: they are listed, but not indexed</li>
-      <li>Search every disk at once, by name or with patterns such as *.mkv</li>
+      <li>Search every disk at once, by name, note or tag, with patterns such as *.mkv, OR and -word</li>
+      <li>Coloured tags and notes on any file or folder, kept in the catalog</li>
+      <li>Find identical files across disks and keep one copy</li>
       <li>Copy, move, rename, trash and make folders in Catalogger, and the catalog is updated at once</li>
       <li>Folders are brought up to date as you open them, and a scan catches up with everything else</li>
     </ul>
@@ -35,9 +37,9 @@
     <control>pointing</control>
   </supports>
   <releases>
-    <release version="0.1.0" date="2026-12-10">
+    <release version="0.1.0" date="2026-12-12">
       <description>
-        <p>The first version: catalogs as portable folders, disks recognised by UUID, excluded folders, thumbnails of pictures and videos, search across disks, and file operations that keep the catalog up to date.</p>
+        <p>The first version: catalogs as portable folders, disks recognised by UUID, excluded folders, thumbnails of pictures and videos, search across disks with tags and notes, identical files, tabs, backups, and file operations that keep the catalog up to date.</p>
       </description>
     </release>
   </releases>

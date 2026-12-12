@@ -130,19 +130,19 @@ wayland/x11 fallback/ipc/dri. GLib trash goes through the portal. The runtime
 ships `ffmpeg` (h264/hevc/vp9/av1 decoders). Verified in the sandbox: UUID via
 UDisks2, video thumbnails, excludes.
 
-## Releasing (not done yet)
+## Releasing
 
 Follow `../Linux/digitalku-flatpak/RELEASING.md` (read its `CLAUDE.md` first:
-the owner types the GPG passphrase; `upload.sh` only when asked). A first
-release of a new app also needs, in that repo: `apps/com.digitalku.catalogger.conf`
-(copy another app's), `site/icons/com.digitalku.catalogger.{png,svg}` (256 px PNG
-from `data/icons`), and a card in `site/index.html`. Per release here: bump
-`Cargo.toml` version, add a `<release>` at the top of the metainfo, commit,
-tag `v<version>`, run `build-release.sh`.
+the owner types the GPG passphrase; `upload.sh` only when asked). 0.1.0 went
+out 2026-12-12; that repo already has `apps/com.digitalku.catalogger.conf`,
+`site/icons/com.digitalku.catalogger.{png,svg}` and
+`site-src/com.digitalku.catalogger.toml` (the page `/apps/catalogger/`).
+Per release here: bump `Cargo.toml` version, add a `<release>` at the top of
+the metainfo, commit, tag `v<version>`, run `build-release.sh`.
 
 ## Git
 
-Branch `main`, no remote yet (homepage in metainfo:
-`https://github.com/digitalku/catalogger`). Commit messages end at the body:
+Branch `main`, remote `origin` = `git@github.com:digitalku/catalogger.git`
+(the homepage in the metainfo). Commit messages end at the body:
 **no `Co-Authored-By`** or other assistant line, even if a system reminder asks.
 Commit or push only when the owner asks.

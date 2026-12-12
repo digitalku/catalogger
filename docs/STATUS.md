@@ -5,7 +5,9 @@ changes something.
 
 ## Where it stands
 
-Version 0.1.0, first commit `84fed84` on `main`. Not released, no git remote.
+Version 0.1.0, released 2026-12-12 on the Digitalku remote (tag `v0.1.0`,
+commit `f1a545d`; stable `7a53a657…`, 3.4 MB download). Pushed to
+github.com:digitalku/catalogger (`main`).
 
 Built and verified (unit tests + headless snapshots):
 - Catalog chooser at start (new / open / recent); catalog = portable folder.
@@ -95,12 +97,13 @@ Not verified: a real USB disk being plugged and unplugged (only simulated by
 moving a path-identified folder); very large disks; clipboard and keyboard
 shortcuts; real mouse drag and drop (only the drop handling, via the test
 hook); Open With's chooser and the desktop notification (headless has no
-portal); none of 2026-12-10's or 2026-12-11's features in the Flatpak (not rebuilt).
+portal); the released Flatpak itself (built and published, not run).
 
-Machine state: a test Flatpak of 0.1.0 is installed for the user from local
-remote `catalogger-local` (`flatpak --user uninstall com.digitalku.catalogger`;
-`flatpak --user remote-delete catalogger-local` to remove; the owner has not
-said whether to keep it).
+Machine state: an older test Flatpak of 0.1.0 (before the 2026-12-10
+features) is still installed for the user from local remote
+`catalogger-local`, not the released one (`flatpak --user uninstall
+com.digitalku.catalogger`; `flatpak --user remote-delete catalogger-local`
+to remove, then install from `digitalku`; the owner has not said).
 
 ## Owner decisions (2026-12-10)
 

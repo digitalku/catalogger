@@ -123,7 +123,7 @@ Protected catalog folders, notes, exclude from the menu and the big-catalog
 work (2026-12-11/12) are checked by tests and headless only; all of it is
 committed and pushed to github.com:digitalku/catalogger (main). The later
 2026-12-12 work (notes, path bar, tag layout, Tags page, query search, Tags button) is
-checked by tests and headless only and **not committed yet**; the
+checked by tests and headless only, committed and pushed too; the
 suggestions popover is checked by its printed offers only (headless
 snapshots do not show popovers). The Tags page was taken out for the
 sidebar list and put back the same day: with the Tags button in the search

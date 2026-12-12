@@ -145,7 +145,8 @@ out 2026-12-12; that repo already has `apps/com.digitalku.catalogger.conf`,
 `site-src/com.digitalku.catalogger.toml` (the page `/apps/catalogger/`).
 Per release here: bump `Cargo.toml` version, add a `<release>` at the top of
 the metainfo and point its screenshot URLs at the new tag, commit, tag
-`v<version>`, run `build-release.sh`. Copy `docs/screenshots/*.png` to the
+`v<version>`, **push the tag** (compose drops screenshots whose URL fails),
+then run `build-release.sh`. Copy `docs/screenshots/*.png` to the
 remote's `site/screenshots/com.digitalku.catalogger/` for its page.
 
 ## Git

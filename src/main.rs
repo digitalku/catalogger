@@ -7,6 +7,7 @@ mod exclude;
 mod filetype;
 mod mounts;
 mod ops;
+mod query;
 mod scanner;
 mod thumbjob;
 mod thumbs;

@@ -302,6 +302,7 @@ impl App {
             }
             PlaceKind::Folder(Location::Nothing) => ("No Disk".into(), "No disk".into(), "drive-harddisk-symbolic"),
             PlaceKind::Search { query, .. } => (format!("Search “{query}”"), format!("Search “{query}”"), "system-search-symbolic"),
+            PlaceKind::Tags { .. } => ("Tags".into(), "Tags".into(), "catalogger-tag-symbolic"),
         };
         let mut notes = Vec::new();
         if place.flat && matches!(place.kind, PlaceKind::Folder(_)) {
@@ -347,6 +348,13 @@ impl App {
                     t.rel = rel;
                 }
                 PlaceKind::Folder(Location::Nothing) => continue,
+                PlaceKind::Tags { at } => {
+                    t.tags = true;
+                    if let Location::Folder { volume_id, rel } = at {
+                        t.volume_id = Some(volume_id);
+                        t.rel = rel;
+                    }
+                }
                 PlaceKind::Search { query, scope, at } => {
                     t.search = query;
                     t.scope = scope;
@@ -383,7 +391,9 @@ impl App {
             .filter_map(|(i, t)| {
                 // Where it was: a folder of a disk still in the catalog.
                 let at = t.volume_id.filter(|v| self.volume(*v).is_some()).map(|v| Location::Folder { volume_id: v, rel: t.rel.clone() });
-                let kind = if !t.search.trim().is_empty() {
+                let kind = if t.tags {
+                    PlaceKind::Tags { at: at.unwrap_or(Location::Nothing) }
+                } else if !t.search.trim().is_empty() {
                     PlaceKind::Search { query: t.search.clone(), scope: t.scope, at: at.unwrap_or(Location::Nothing) }
                 } else {
                     PlaceKind::Folder(at?)

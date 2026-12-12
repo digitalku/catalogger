@@ -50,7 +50,13 @@ chooser) `locate:N|FOLDER` `keepall` (Identical Files' all-sets button)
 `snapfast:NAME` (40 ms after the step before, for an operation's box)
 `select:N|all` `unselect` `inspector:1|0` `itag:NAME` (typed in the
 inspector's tag field) `untag:NAME` `note:TEXT` (`\n` for a new line) `action:NAME`
-`vaction:NAME:N` `close` `respond:ID` `wait:S` `idle` (also waits for
+`vaction:NAME:N` `notetype:TEXT` (typed, not yet saved) `pathbar` (prints
+whether the path bar is shown) `suggestions` (prints the search field's
+offers) `tagspage` `tagchoose:A,B` (tags chosen on the Tags page) `tp:ACTION[:ARG]`
+(a Tags page action) `tagtick:NAME` `tagfind:TEXT` (the Tags menu's search,
+then Enter) `tagrule:any|all` `tagview` (prints the query, the Tags
+button and the rule) `dialogtext:TEXT` (the open dialog's
+first entry) `close` `respond:ID` `wait:S` `idle` (also waits for
 thumbnail jobs, list loads and pages being read) `snap:NAME` `snapnow:NAME` (250 ms after the
 step before, to catch a list still loading) `run:SHELL` `quit`. Every step
 but `snapnow` first waits for a list load to finish. Steps are split

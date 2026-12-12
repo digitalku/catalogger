@@ -188,6 +188,14 @@ pub struct Widgets {
     pub search_bar: gtk::SearchBar,
     pub search_entry: gtk::SearchEntry,
     pub search_scope: gtk::DropDown,
+    /// The files ("files": path bar, banner, views) or the Tags page ("tags").
+    pub pages: gtk::Stack,
+    pub tags_page: super::tagspage::Widgets,
+    pub search_error: gtk::Label,
+    /// The Tags button: several tags, Any or All (`tagpick.rs`).
+    pub tag_pick: super::tagpick::Widgets,
+    pub suggest: gtk::Popover,
+    pub suggest_list: gtk::ListBox,
     pub path_bar: gtk::Box,
     pub path_scroller: gtk::ScrolledWindow,
     /// The path bar and, at its end, the chips of flat view and the filter.
@@ -270,7 +278,7 @@ pub fn build(config: &Config) -> Widgets {
     // A search starts a second after the last key (or at once on Enter): one
     // per pause, not one per letter (`search-typing`).
     let search_entry = gtk::SearchEntry::builder()
-        .placeholder_text("Search file names in the catalog (*.mkv and tag:name work too)")
+        .placeholder_text("Search names, notes and tags")
         .search_delay(1000)
         .hexpand(true)
         .build();
@@ -280,8 +288,25 @@ pub fn build(config: &Config) -> Widgets {
     let sbox = gtk::Box::builder().spacing(6).build();
     sbox.append(&search_entry);
     sbox.append(&search_spinner);
+    let tag_pick = super::tagpick::build();
+    sbox.append(&tag_pick.button);
     sbox.append(&search_scope);
-    let sclamp = adw::Clamp::builder().maximum_size(720).child(&sbox).build();
+    // What is wrong with the query, under it (nothing is searched then).
+    let search_error = gtk::Label::builder().xalign(0.0).wrap(true).visible(false).css_classes(["error", "caption"]).build();
+    // Tags and fields offered for the word being typed (`suggest.rs`).
+    let suggest_list = gtk::ListBox::builder().css_classes(["navigation-sidebar"]).build();
+    let suggest = gtk::Popover::builder()
+        .child(&gtk::ScrolledWindow::builder().child(&suggest_list).propagate_natural_height(true).max_content_height(320).hscrollbar_policy(gtk::PolicyType::Never).build())
+        .autohide(false)
+        .has_arrow(false)
+        .halign(gtk::Align::Start)
+        .position(gtk::PositionType::Bottom)
+        .build();
+    suggest.set_parent(&sbox);
+    let scol = gtk::Box::builder().orientation(gtk::Orientation::Vertical).spacing(4).build();
+    scol.append(&sbox);
+    scol.append(&search_error);
+    let sclamp = adw::Clamp::builder().maximum_size(720).child(&scol).build();
     let search_bar = gtk::SearchBar::builder().child(&sclamp).build();
     search_bar.connect_entry(&search_entry);
     search_button.bind_property("active", &search_bar, "search-mode-enabled").bidirectional().build();
@@ -317,10 +342,16 @@ pub fn build(config: &Config) -> Widgets {
     stack.add_named(&status, Some("status"));
 
     let body = gtk::Box::builder().orientation(gtk::Orientation::Vertical).build();
-    body.append(&path_row);
-    body.append(&gtk::Separator::new(gtk::Orientation::Horizontal));
-    body.append(&banner);
-    body.append(&stack);
+    let files = gtk::Box::builder().orientation(gtk::Orientation::Vertical).build();
+    files.append(&path_row);
+    files.append(&gtk::Separator::new(gtk::Orientation::Horizontal));
+    files.append(&banner);
+    files.append(&stack);
+    let tags_page = super::tagspage::build();
+    let pages = gtk::Stack::builder().vexpand(true).build();
+    pages.add_named(&files, Some("files"));
+    pages.add_named(&tags_page.root, Some("tags"));
+    body.append(&pages);
 
     let tab_view = adw::TabView::new();
     let tab_bar = adw::TabBar::builder().view(&tab_view).autohide(true).build();
@@ -356,6 +387,12 @@ pub fn build(config: &Config) -> Widgets {
         search_bar,
         search_entry,
         search_scope,
+        pages,
+        tags_page,
+        search_error,
+        tag_pick,
+        suggest,
+        suggest_list,
         spinner,
         search_spinner,
         path_bar,
@@ -496,7 +533,7 @@ impl App {
             overlay.add_overlay(&emblem(10));
             b.append(&overlay);
             b.append(&label(0.0));
-            b.append(&gtk::Box::builder().spacing(3).css_classes(["tag-dots"]).build());
+            b.append(&gtk::Box::builder().spacing(4).css_classes(["tag-dots"]).build());
             b.upcast()
         });
         self.add_column("Size", false, |_, row, w| {
@@ -587,15 +624,20 @@ impl App {
             if typing && (!app.state.borrow().config.search_while_typing || !long_enough(&text)) {
                 return;
             }
+            // A field's value being picked from the offers (`tag:lo`): not
+            // searched until it is taken, or Enter.
+            if typing && app.br.suggest.is_visible() && crate::query::last_word(&text).1.trim_start_matches('-').contains(':') {
+                return;
+            }
             if !app.search_is_shown() {
                 app.run_search();
             }
         });
         let weak = Rc::downgrade(self);
         self.br.search_entry.connect_activate(move |_| {
-            if let Some(app) = weak.upgrade()
-                && !app.search_is_shown()
-            {
+            let Some(app) = weak.upgrade() else { return };
+            app.hide_suggestions();
+            if !app.search_is_shown() {
                 app.run_search();
             }
         });
@@ -744,7 +786,7 @@ impl App {
             b.append(&overlay);
             b.append(&name);
             b.append(&meta);
-            b.append(&gtk::Box::builder().spacing(3).halign(gtk::Align::Center).css_classes(["tag-dots"]).build());
+            b.append(&gtk::Box::builder().spacing(4).halign(gtk::Align::Center).css_classes(["tag-dots"]).build());
             li.set_child(Some(&b));
             if let Some(app) = weak.upgrade() {
                 app.attach_item_menu(&b, li);
@@ -1123,6 +1165,7 @@ impl App {
     pub fn load_location(self: &Rc<Self>, sync: bool) {
         // A list still loading for the place before is not shown.
         self.cancel_load();
+        self.leave_tags_page();
         let loc = self.state.borrow().location.clone();
         self.br.location_col.set_visible(false);
         self.br.banner.set_revealed(false);
@@ -1388,7 +1431,7 @@ impl App {
     }
 
     /// Adds a step after the current one, dropping the forward ones.
-    fn record_place(&self, kind: PlaceKind) {
+    pub(super) fn record_place(&self, kind: PlaceKind) {
         if self.state.borrow().history.get(self.state.borrow().history_pos).is_some_and(|p| p.kind == kind) {
             return;
         }
@@ -1451,6 +1494,10 @@ impl App {
         self.sync_view_actions();
         match place.kind {
             PlaceKind::Folder(loc) => self.go_to(loc),
+            PlaceKind::Tags { at } => {
+                self.state.borrow_mut().location = at;
+                self.enter_tags_page();
+            }
             PlaceKind::Search { query, scope, at } => {
                 {
                     let mut st = self.state.borrow_mut();
@@ -1500,6 +1547,7 @@ impl App {
                 }
                 PlaceKind::Folder(Location::Nothing) => "No disk".into(),
                 PlaceKind::Search { query, .. } => format!("Search “{query}”"),
+                PlaceKind::Tags { .. } => "Tags".into(),
             };
             let item = gio::MenuItem::new(Some(&label), None);
             item.set_action_and_target_value(Some("win.go-history"), Some(&(i as i64).to_variant()));
@@ -1576,6 +1624,10 @@ impl App {
 
     /// Lists again what is on screen, folder or search results.
     pub fn reload_view(self: &Rc<Self>) {
+        if self.state.borrow().mode == Mode::Tags {
+            self.refresh_tags();
+            return;
+        }
         if self.state.borrow().mode == Mode::Search {
             self.run_search();
         } else {
@@ -1598,6 +1650,16 @@ impl App {
 
     pub fn run_search(self: &Rc<Self>) {
         let text = self.br.search_entry.text().to_string();
+        // The offers make way for the results (a field's value being picked
+        // is not searched meanwhile: see the entry's search-changed).
+        self.hide_suggestions();
+        // A query with a mistake is not searched: the line under the field
+        // says what is wrong, and the results on screen stay.
+        if let Err(e) = crate::query::parse(&text) {
+            self.show_search_error(Some(&e));
+            return;
+        }
+        self.show_search_error(None);
         if text.trim().is_empty() {
             if self.state.borrow().mode == Mode::Search {
                 self.state.borrow_mut().mode = Mode::Browse;
@@ -1649,7 +1711,7 @@ impl App {
             rows
         };
         let kind = PlaceKind::Search { query: text.clone(), scope: self.br.search_scope.selected(), at };
-        let entering = self.state.borrow().mode == Mode::Browse;
+        let entering = self.state.borrow().mode != Mode::Search;
         if entering {
             self.record_place(kind);
         } else {
@@ -1663,6 +1725,7 @@ impl App {
             }
         }
         self.state.borrow_mut().mode = Mode::Search;
+        self.leave_tags_page();
         self.br.banner.set_revealed(false);
         self.br.path_scroller.set_visible(false);
         self.refresh_chips();

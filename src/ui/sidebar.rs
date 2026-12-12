@@ -13,8 +13,9 @@ pub struct Widgets {
     pub list: gtk::ListBox,
     pub dupe_list: gtk::ListBox,
     pub dupe_count: gtk::Label,
-    pub tag_header: gtk::Label,
-    pub tag_list: gtk::ListBox,
+    /// One row, "Tags", opening the Tags page; and its count of tags.
+    pub tags_row_list: gtk::ListBox,
+    pub tags_count: gtk::Label,
     pub scan: ProgressBox,
     pub thumbs: ProgressBox,
     /// Copying, moving, trashing, deleting (`opbox.rs`).
@@ -74,8 +75,13 @@ pub fn build() -> Widgets {
     header.pack_end(&gtk::MenuButton::builder().icon_name("open-menu-symbolic").menu_model(&menu).tooltip_text("Main Menu").primary(true).build());
 
     let list = gtk::ListBox::builder().css_classes(["navigation-sidebar"]).build();
-    let tag_header = gtk::Label::builder().label("Tags").xalign(0.0).css_classes(["heading", "dim-label", "side-header"]).visible(false).build();
-    let tag_list = gtk::ListBox::builder().css_classes(["navigation-sidebar"]).build();
+    let tags_count = gtk::Label::builder().css_classes(["dim-label", "caption"]).build();
+    let tags_box = gtk::Box::builder().spacing(10).css_classes(["volume-row"]).build();
+    tags_box.append(&gtk::Image::from_icon_name("catalogger-tag-symbolic"));
+    tags_box.append(&gtk::Label::builder().label("Tags").xalign(0.0).hexpand(true).build());
+    tags_box.append(&tags_count);
+    let tags_row_list = gtk::ListBox::builder().css_classes(["navigation-sidebar"]).build();
+    tags_row_list.append(&gtk::ListBoxRow::builder().child(&tags_box).tooltip_text("Every tag: find, rename, recolour, delete").build());
     let dupe_count = gtk::Label::builder().css_classes(["dim-label", "caption"]).build();
     let dupe_box = gtk::Box::builder().spacing(10).css_classes(["volume-row"]).build();
     dupe_box.append(&gtk::Image::from_icon_name("edit-copy-symbolic"));
@@ -87,8 +93,7 @@ pub fn build() -> Widgets {
     let lists = gtk::Box::builder().orientation(gtk::Orientation::Vertical).build();
     lists.append(&list);
     lists.append(&dupe_list);
-    lists.append(&tag_header);
-    lists.append(&tag_list);
+    lists.append(&tags_row_list);
     let scroller = gtk::ScrolledWindow::builder().hscrollbar_policy(gtk::PolicyType::Never).vexpand(true).child(&lists).build();
 
     let scan = progress_box();
@@ -103,7 +108,7 @@ pub fn build() -> Widgets {
     let root = adw::ToolbarView::new();
     root.add_top_bar(&header);
     root.set_content(Some(&body));
-    Widgets { root, title, list, dupe_list, dupe_count, tag_header, tag_list, scan, thumbs, op }
+    Widgets { root, title, list, dupe_list, dupe_count, tags_row_list, tags_count, scan, thumbs, op }
 }
 
 fn volume_icon(v: &VolumeState) -> &'static str {

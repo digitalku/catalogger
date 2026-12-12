@@ -192,7 +192,8 @@ impl App {
             chips.append(&chip(&filter.label(), "win.filter", Some("all")));
         }
         // At the end of the row, also when the path bar is hidden (search).
-        let path = self.br.path_scroller.is_visible();
+        // Its own setting: `is_visible` is false while the row holding it is hidden.
+        let path = self.br.path_scroller.get_visible();
         chips.set_hexpand(!path);
         chips.set_halign(gtk::Align::End);
         self.br.path_row.set_visible(path || chips.first_child().is_some());

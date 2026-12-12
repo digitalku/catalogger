@@ -504,9 +504,12 @@ impl App {
         } else {
             "Flat View: every file below this folder (Ctrl+B)"
         }));
-        self.set_enabled("filter", has_catalog);
-        self.set_enabled("inspector", has_catalog);
-        self.set_enabled("filter-all", has_catalog);
+        // The Tags page has no files to filter or inspect.
+        let files = mode != Mode::Tags;
+        self.set_enabled("filter", has_catalog && files);
+        self.set_enabled("inspector", has_catalog && files);
+        self.set_enabled("filter-all", has_catalog && files);
+        self.set_enabled("toggle-view", files);
         self.set_enabled("new-tab", has_catalog);
         self.set_enabled("volume-new-tab", has_catalog);
         self.set_enabled("close-tab", has_catalog && self.br.tab_view.n_pages() > 1);

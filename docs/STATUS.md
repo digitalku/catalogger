@@ -71,6 +71,14 @@ Built and verified (unit tests + headless snapshots):
   all sets and a button per set in its header; Stop is a × with tooltips;
   the scan box's exclude button is gone (the owner found it confusing);
   Back Up / Restore moved from the main menu to Preferences → Backup.
+- 2026-12-12 (later): notes saved when left, with Undo for several items;
+  the path bar no longer goes missing after a search; inspector tags flow
+  side by side ("Show All" past 12), rows show "+N" past five dots; a Tags
+  page replaces the sidebar tag list (rename with merge, colour, delete,
+  new, Add to Search / Search Without); Roost's query language in search
+  (`OR`, `-`, parentheses, `is:`, tag names by plain words) with an error
+  line and tag suggestions while typing; a Tags button in the search bar
+  ticks several tags joined by Any or All, with a search field for tags.
 - Tabs: own history per tab, open in new tab (middle click, Ctrl+Enter,
   menus), drops on tabs, reopen closed, remembered per catalog.
 - Flat view (Ctrl+B) and the file type filter (folders, flat view, search),
@@ -111,13 +119,20 @@ said whether to keep it).
 
 ## Next
 
-Everything planned is built. Protected catalog folders, notes, exclude from
-the menu and the big-catalog work (2026-12-11/12) are checked by tests and
-headless only; everything since the notes commit is not committed yet.
+Protected catalog folders, notes, exclude from the menu and the big-catalog
+work (2026-12-11/12) are checked by tests and headless only; all of it is
+committed and pushed to github.com:digitalku/catalogger (main). The later
+2026-12-12 work (notes, path bar, tag layout, Tags page, query search, Tags button) is
+checked by tests and headless only and **not committed yet**; the
+suggestions popover is checked by its printed offers only (headless
+snapshots do not show popovers). The Tags page was taken out for the
+sidebar list and put back the same day: with the Tags button in the search
+bar, the owner wants no tag list in the sidebar.
+The search bar's Tags button (several tags, Any / All, as Roost) is built
+the same day; its popover is checked through `tagview` only. Nothing waits
+in `plans/`.
 Open With in the Flatpak (host apps via flatpak-spawn and /run/host) is
 untested: only `cargo run` and headless were tried.
-Seen in headless snapshots, also in the committed build: in the inspector, a
-tag chip can overlap the "Add a tag" field; not checked on a real desktop.
 Defaults taken for open questions are listed in `plans/README.md`; the owner
 should try them with `cargo run` (drag and drop, Open With, Back/Forward
 keys and mouse buttons need a real desktop).

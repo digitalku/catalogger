@@ -19,6 +19,9 @@ mod protect;
 mod review;
 mod sidebar;
 mod tabs;
+mod suggest;
+mod tagpick;
+mod tagspage;
 mod tags;
 mod test_hook;
 mod welcome;
@@ -64,6 +67,8 @@ pub enum Location {
 pub enum Mode {
     Browse,
     Search,
+    /// The Tags page (`tagspage.rs`) instead of files.
+    Tags,
 }
 
 /// How the folder on screen is listed.
@@ -99,6 +104,8 @@ pub enum PlaceKind {
     /// A search: its text, scope (0 every disk, 1 this disk, 2 this folder)
     /// and the folder it was made in (which "this disk" and "this folder" mean).
     Search { query: String, scope: u32, at: Location },
+    /// The Tags page, opened from the folder `at`.
+    Tags { at: Location },
 }
 
 #[derive(Clone, Debug)]
@@ -214,6 +221,10 @@ pub struct State {
     pub busy: bool,
     /// Set while the sidebar is rebuilt, so its selection signal is ignored.
     pub rebuilding: bool,
+    /// The Tags page hid the inspector: its switch is not saved meanwhile.
+    pub inspector_away: bool,
+    /// What each row of the search field's suggestions puts in (`suggest.rs`).
+    pub suggest_inserts: Vec<String>,
 }
 
 pub struct App {
@@ -363,10 +374,15 @@ impl App {
                 filter: TypeFilter::All,
                 busy: false,
                 rebuilding: false,
+                inspector_away: false,
+                suggest_inserts: Vec::new(),
             }),
         });
         app.setup_flat();
         app.setup_inspector();
+        app.setup_tags_page();
+        app.setup_suggestions();
+        app.setup_tag_pick();
         app.setup_protect();
         app.setup_backup();
         app.setup_opbox();

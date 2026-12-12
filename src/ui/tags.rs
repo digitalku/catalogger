@@ -4,24 +4,30 @@
 
 use super::browser::{Row, row_of};
 use super::{App, Mode};
-use crate::db::{self, TAG_COLORS};
+use crate::db;
 use adw::prelude::*;
 use gtk::glib;
 use std::rc::Rc;
 
 /// Coloured dots for a row's tags, filled into `dots`.
+/// Tag dots drawn in a row before "+N".
+const MAX_DOTS: usize = 5;
+
 pub fn fill_dots(app: &App, dots: &gtk::Box, row: &Row) {
     while let Some(c) = dots.first_child() {
         dots.remove(&c);
     }
     let st = app.state.borrow();
+    // Five dots at most, then "+N"; the tooltip names every tag.
     let mut names = Vec::new();
-    for id in row.tags.iter().take(6) {
-        if let Some(t) = st.tag_list.iter().find(|t| t.id == *id) {
-            dots.append(&dot(&t.color));
-            names.push(t.name.clone());
-        }
+    let known: Vec<&db::Tag> = row.tags.iter().filter_map(|id| st.tag_list.iter().find(|t| t.id == *id)).collect();
+    for t in known.iter().take(MAX_DOTS) {
+        dots.append(&dot(&t.color));
     }
+    if known.len() > MAX_DOTS {
+        dots.append(&gtk::Label::builder().label(format!("+{}", known.len() - MAX_DOTS)).css_classes(["dim-label", "caption"]).build());
+    }
+    names.extend(known.iter().map(|t| t.name.clone()));
     if row.dupes {
         dots.append(&gtk::Image::builder().icon_name("edit-copy-symbolic").pixel_size(12).css_classes(["dim-label"]).build());
         names.push("Has identical copies".into());
@@ -38,13 +44,11 @@ pub fn dot(color: &str) -> gtk::Widget {
     gtk::Box::builder().css_classes(["tag-dot", &format!("tag-{color}")]).valign(gtk::Align::Center).build().upcast()
 }
 
-/// Quotes a tag name for a search when it has spaces.
-pub fn tag_term(name: &str) -> String {
-    if name.contains(char::is_whitespace) { format!("tag:\"{name}\"") } else { format!("tag:{name}") }
-}
+pub use crate::query::tag_term;
 
 impl App {
-    /// Re-reads the tags and rebuilds the sidebar's Tags section.
+    /// Re-reads the tags: the sidebar's Tags row counts them, and the Tags
+    /// page lists them when it is shown.
     pub fn refresh_tags(self: &Rc<Self>) {
         let tags = {
             let st = self.state.borrow();
@@ -53,65 +57,30 @@ impl App {
                 None => Vec::new(),
             }
         };
-        self.state.borrow_mut().tag_list = tags.clone();
-        let list = &self.side.tag_list;
-        while let Some(c) = list.first_child() {
-            list.remove(&c);
-        }
-        self.side.tag_header.set_visible(!tags.is_empty());
-        for t in &tags {
-            let name = gtk::Label::builder().label(&t.name).xalign(0.0).hexpand(true).ellipsize(gtk::pango::EllipsizeMode::End).build();
-            let count = gtk::Label::builder().label(super::sidebar::group_digits(t.count)).css_classes(["dim-label", "caption"]).build();
-            let menu = gtk::gio::Menu::new();
-            let item = |label: &str, action: &str, target: glib::Variant| {
-                let i = gtk::gio::MenuItem::new(Some(label), None);
-                i.set_action_and_target_value(Some(action), Some(&target));
-                i
-            };
-            let s1 = gtk::gio::Menu::new();
-            s1.append_item(&item("Rename…", "win.tag-rename", t.id.to_variant()));
-            let colors = gtk::gio::Menu::new();
-            for c in TAG_COLORS {
-                let mut label = c.to_string();
-                label[..1].make_ascii_uppercase();
-                colors.append_item(&item(&label, "win.tag-color", format!("{}:{c}", t.id).to_variant()));
-            }
-            s1.append_submenu(Some("Colour"), &colors);
-            menu.append_section(None, &s1);
-            let s2 = gtk::gio::Menu::new();
-            s2.append_item(&item("Delete Tag…", "win.tag-delete", t.id.to_variant()));
-            menu.append_section(None, &s2);
-            let more = gtk::MenuButton::builder()
-                .icon_name("view-more-symbolic")
-                .menu_model(&menu)
-                .valign(gtk::Align::Center)
-                .css_classes(["flat", "circular"])
-                .tooltip_text("Tag Menu")
-                .build();
-            let b = gtk::Box::builder().spacing(10).css_classes(["volume-row"]).build();
-            b.append(&dot(&t.color));
-            b.append(&name);
-            b.append(&count);
-            b.append(&more);
-            let row = gtk::ListBoxRow::builder().child(&b).build();
-            row.set_tooltip_text(Some(&format!("Everything tagged “{}”", t.name)));
-            list.append(&row);
+        self.side.tags_count.set_text(&if tags.is_empty() { String::new() } else { super::sidebar::group_digits(tags.len() as i64) });
+        self.state.borrow_mut().tag_list = tags;
+        if self.state.borrow().mode == Mode::Tags {
+            self.fill_tags_page();
         }
         // A renamed, recoloured or deleted tag shows there too.
         self.refresh_inspector();
+        self.update_tag_button();
+        if self.br.tag_pick.popover.is_visible() {
+            self.fill_tag_pick();
+        }
     }
 
     pub(super) fn setup_tags(self: &Rc<Self>) {
         let weak = Rc::downgrade(self);
-        self.side.tag_list.connect_row_activated(move |_, row| {
+        self.side.tags_row_list.connect_row_activated(move |_, _| {
             let Some(app) = weak.upgrade() else { return };
-            let Some(t) = app.state.borrow().tag_list.get(row.index() as usize).cloned() else { return };
-            app.show_tag(&t.name);
+            if app.state.borrow().mode != Mode::Tags {
+                app.open_tags_page();
+            }
             app.split.set_show_content(true);
         });
     }
 
-    /// Lists everything with a tag, on every disk.
     pub fn show_tag(self: &Rc<Self>, name: &str) {
         self.br.search_bar.set_search_mode(true);
         self.br.search_scope.set_selected(0);
@@ -164,6 +133,8 @@ impl App {
         }
     }
 
+    /// Rename…: a name another tag has (case ignored) merges into that tag,
+    /// and the dialog says so before.
     pub fn rename_tag(self: &Rc<Self>, id: i64) {
         let Some(t) = self.state.borrow().tag_list.iter().find(|t| t.id == id).cloned() else { return };
         let d = adw::AlertDialog::new(Some("Rename Tag"), None);
@@ -175,6 +146,34 @@ impl App {
         d.set_response_appearance("rename", adw::ResponseAppearance::Suggested);
         d.set_default_response(Some("rename"));
         d.set_close_response("cancel");
+        // The tag the typed name belongs to, if another one.
+        let other = {
+            let weak = Rc::downgrade(self);
+            move |name: &str| -> Option<db::Tag> {
+                let app = weak.upgrade()?;
+                let st = app.state.borrow();
+                st.tag_list.iter().find(|o| o.id != id && o.name.to_lowercase() == name.trim().to_lowercase()).cloned()
+            }
+        };
+        {
+            let (d, other, name) = (d.clone(), other.clone(), t.name.clone());
+            let count = t.count;
+            entry.connect_changed(move |e| match other(&e.text()) {
+                Some(o) => {
+                    d.set_response_label("rename", "Merge");
+                    d.set_body(&format!(
+                        "“{}” already exists. Merge: the {} of “{name}” get “{}”, and “{name}” goes.",
+                        o.name,
+                        if count == 1 { "1 item".to_string() } else { format!("{} items", super::sidebar::group_digits(count)) },
+                        o.name
+                    ));
+                }
+                None => {
+                    d.set_response_label("rename", "Rename");
+                    d.set_body("");
+                }
+            });
+        }
         let weak = Rc::downgrade(self);
         d.connect_response(Some("rename"), move |_, _| {
             let Some(app) = weak.upgrade() else { return };
@@ -182,7 +181,10 @@ impl App {
             if name.is_empty() || name == t.name {
                 return;
             }
-            let r = app.state.borrow().catalog.as_ref().map(|c| db::rename_tag(&c.conn, id, &name));
+            let r = app.state.borrow().catalog.as_ref().map(|c| match db::tag_named(&c.conn, &name, id)? {
+                Some(into) => db::merge_tags(&c.conn, id, into),
+                None => db::rename_tag(&c.conn, id, &name),
+            });
             if let Some(Err(e)) = r {
                 app.toast(&format!("Could not rename the tag: {e}"));
                 return;
@@ -220,9 +222,12 @@ impl App {
     }
 
     /// After a tag was renamed, recoloured or deleted.
-    fn tags_changed(self: &Rc<Self>) {
+    pub(super) fn tags_changed(self: &Rc<Self>) {
         self.refresh_tags();
-        if self.state.borrow().mode == Mode::Search {
+        let mode = self.state.borrow().mode;
+        if mode == Mode::Tags {
+            // Listed again by refresh_tags.
+        } else if mode == Mode::Search {
             // A `tag:` search for a renamed or deleted tag finds nothing now.
             self.run_search();
         } else {

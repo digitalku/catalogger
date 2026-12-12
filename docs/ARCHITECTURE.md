@@ -10,7 +10,8 @@ binary, no build script, no GObject subclasses, no `.ui` files.
 | --- | --- | --- |
 | `catalog.rs` | `CatalogDir`: paths inside a catalog folder; thumbnail files (write, remove); `backup_to` / `restore_from` (`VACUUM INTO`, thumbnails left out) | no |
 | `apps.rs` | The computer's apps for Open With: `gio::AppInfo` outside the Flatpak; inside it the host's `.desktop` files (`/run/host`, Flatpak and Snap exports) and `mimeapps.list`, launched with `flatpak-spawn --host gio launch` | gio |
-| `db.rs` | Schema + migrations, all SQL: volumes (overlaps, absorb), excludes, entries, search (`tag:`), subtree ops, tags, hashes and duplicate sets | no |
+| `query.rs` | The search language (Roost's grammar): parser to a `Node` tree, errors with their place, `last_word` for suggestions, `tag_view` / `with_tags` for the Tags button, `tag_term` quoting | no |
+| `db.rs` | Schema + migrations, all SQL: volumes (overlaps, absorb), excludes, entries, search (`query_sql` from a `query::Node`), subtree ops, tags (rename, `merge_tags`), hashes and duplicate sets | no |
 | `exclude.rs` | `Excluder` (glob patterns), `validate`, `escape` | no |
 | `filetype.rs` | `TypeFilter` (all, a `Category` of extensions, typed extensions): `matches(name)`, `sql(col)`, `id`/`from_id` (the `win.filter` state) | no |
 | `thumbs.rs` | `kind_for(name)`, `make(path, kind)`: `image` for pictures, `ffmpeg` CLI for video/HEIC/AVIF | no |
@@ -22,14 +23,17 @@ binary, no build script, no GObject subclasses, no `.ui` files.
 | `config.rs` | Per-machine settings JSON (recent catalogs, view, window size, open tabs per catalog folder) | glib dir |
 | `ui/mod.rs` | `App`, `State`, `run()`, open/create/close catalog | yes |
 | `ui/welcome.rs` | Catalog chooser page | yes |
-| `ui/sidebar.rs` | Disk list, Identical Files row, Tags section, progress boxes (scan, thumbnails), `refresh_volumes` | yes |
+| `ui/sidebar.rs` | Disk list, Identical Files row, Tags row (`tags_row_list`, the count), progress boxes (scan, thumbnails), `refresh_volumes` | yes |
 | `ui/browser.rs` | `Row`, grid/list factories, `navigate`/history (Back/Forward), `load_location`, exclude reasons, path bar, search, open/Open With | yes |
 | `ui/flat.rs` | Flat view (`load_flat`, `db::subtree_files`), the type filter (`set_filter`), chips, `win.flat`/`win.filter` state, thumbnails of long lists by scroll position | yes |
 | `ui/tabs.rs` | Tabs: `AdwTabView` pages with empty boxes, the one `body` moved into the selected page; per-tab history swapped in and out of `State::history`; new/close/reopen, drops on tabs, remembered tabs | yes |
 | `ui/dnd.rs` | Drag sources on cells, drop targets (folder cells, view background, crumbs, disks), move/copy rule, spring-loaded folders | yes |
-| `ui/tags.rs` | Tag dots, sidebar Tags section, tag rename/colour/delete, `redraw_selected_tags` | yes |
+| `ui/tags.rs` | Tag dots (five, then "+N"), `refresh_tags` (the count, `tag_list`, the Tags page), tag rename (merge)/colour/delete, `redraw_selected_tags` | yes |
+| `ui/tagspage.rs` | The Tags page (`pages` stack page `tags`, `Mode::Tags`, history `PlaceKind::Tags`): filter, sort, multiple selection, the `tp.*` actions, New Tag; hides the inspector while shown (`inspector_away`) | yes |
+| `ui/tagpick.rs` | The search bar's Tags button: tick tags, Any / All rule; a view of the query (`query::tag_view`, `with_tags`), the rule in `config.tag_rule_any`; a search field on top (Enter ticks the first match) | yes |
+| `ui/suggest.rs` | The search field's error line and offers popover (tags, fields, `is:` values) | yes |
 | `ui/protect.rs` | Catalog folders (`KIND_CATALOG`): `rows_allowed`/`paths_allowed` (refuse copy, move or delete of a catalog, delete of a folder holding one, any change to the folder holding the open catalog), `refuse_open` (toast with Open Catalog). Detection is `CatalogDir::is_catalog` in the scanner, `ops::folder_kind` and `live_rows`; `load_location` sends places inside a catalog to its parent | yes |
-| `ui/inspector.rs` | The right pane (`AdwOverlaySplitView` around the tabs, `br.inspector_split`, collapsed below 900sp): the selection or the folder on screen, its details, tags set in place (`apply_tag`, `target` ids), the note (`note_ids`, saved 600 ms after typing, on focus out and before the selection or catalog changes: `save_note`, `drop_note`), identical copies; filled 80 ms after selection changes, only while shown | yes |
+| `ui/inspector.rs` | The right pane (`AdwOverlaySplitView` around the tabs, `br.inspector_split`, collapsed below 900sp): the selection or the folder on screen, its details, tags set in place (`apply_tag`, `target` ids), the note (`note_ids`, saved when left: focus out, Escape, Ctrl+Enter, and before the selection or catalog changes: `save_note`, `drop_note`; several items get a toast with Undo), identical copies; filled 80 ms after selection changes, only while shown | yes |
 | `ui/opbox.rs` | The operations box: `run_op_boxed` (worker, progress `Report`, Stop flag, notification when long), `queue_if_busy`/`pump_ops` (one operation at a time, the rest wait), `State::op_listener` for Identical Files' groups |
 | `ui/locate.rs` | Locate…: refusals (catalog folder, another disk's folder), `ops::likeness` on a worker, then `db::set_volume_identity` |
 | `ui/loader.rs` | `Reader` (second connection), `load_rows`/`after_load`/`cancel_load`, the loading spinners |
@@ -61,7 +65,7 @@ The non-GTK modules carry the unit tests (`cargo test`, 34 tests, temp dirs).
 - `State` key fields: `catalog: Option<Catalog>` (dir, main-thread
   `Connection`, and `reader`: a second, query-only connection for lists), `volumes: Vec<VolumeState>` (volume + `root: Option<PathBuf>`
   = where attached now), `location: Location::{Nothing, Folder{volume_id, rel}}`,
-  `listing: Listing::{Catalog, Live, None}`, `mode: Mode::{Browse, Search}`,
+  `listing: Listing::{Catalog, Live, None}`, `mode: Mode::{Browse, Search, Tags}`,
   `scan` + `queue` (scans), `clipboard`, `thumbs` (texture cache, oldest
   dropped past 4000, `thumb_order`), `positions` (entry id → list store position, set in `set_rows`),
   `folder_thumbs` / `disk_thumbs` (thumbnail jobs), `flat` + `filter` +

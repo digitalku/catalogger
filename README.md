@@ -56,10 +56,23 @@ even when the disk sits in a drawer. Files open once their disk is attached.
   screen and what is below it (**This Folder**); where a new search looks is
   set in Preferences → Application (**Search In**). A search starts a second
   after the last key (from two characters on), or at once with Enter; with
-  **Search While Typing** off, only Enter searches. Words of three or more
-  letters use an FTS5 trigram index (substring, case-insensitive); `*` and `?`
-  match whole names (`*.mkv`, `IMG_????.jpg`). At most 2,000 results are
-  listed: with more matches, the first 2,000 found, sorted by name.
+  **Search While Typing** off, only Enter searches. A word finds names, notes
+  and tag names holding it (substring, case-insensitive); `*` and `?` match
+  whole names (`*.mkv`, `IMG_????.jpg`). Words side by side must all match;
+  `OR`, parentheses and a leading `-` combine them, as in Roost:
+  `(tag:bali OR tag:lombok) -tag:wip`. `tag:NAME` (`tag:"two words"`),
+  `note:TEXT`, `is:tagged`, `is:untagged` and `is:noted` narrow it. While
+  typing, a list under the field offers the tags (after `tag:` or `-tag:`)
+  and the fields; Up/Down, then Enter or Tab, takes one. The **Tags** button
+  beside the scope ticks several tags at once: **All** finds only items
+  with every ticked tag (`tag:liburan tag:kerja`), **Any** items with one of
+  them (`(tag:liburan OR tag:kerja)`). A search field at the top of its
+  menu finds a tag; Enter ticks the first one found. It reads the query, so tags typed by
+  hand show ticked, and it rewrites only the tag part of it; the rule is
+  remembered. A query with a
+  mistake (`tga:bali`, an open quote) is not searched: a line under the field
+  says what is wrong. At most 2,000 results are listed: with more matches,
+  the first 2,000 found, sorted by name.
 - **Smooth on big catalogs.** Folders, flat view, search results and
   excluded folders read from a disk are loaded in the background. Long
   folders and flat view load by pages as you scroll: the first 1,000 rows at
@@ -159,13 +172,23 @@ even when the disk sits in a drawer. Files open once their disk is attached.
   name and press Enter to add a tag (it is made if new). Click an offered tag
   to add it, or × to take one off. With several items selected, a tag on only
   some of them shows "1 of 4", and + puts it on the rest. Tags are kept
-  in the catalog, so they work with the disk away. Tagged items show dots; the
-  sidebar lists the tags, and a click lists everything with one, on every disk.
-  Search understands `tag:name` (`tag:"two words"`), alone or with names.
+  in the catalog, so they work with the disk away. Tags sit side by side in the
+  inspector; past twelve offered tags, **Show All** lists the rest. Tagged
+  items show up to five dots, then "+N".
+- **Tags page**: the sidebar's **Tags** row opens a page listing every tag
+  with its colour and how many items carry it, filtered by name and sorted by
+  name or use. Tags are chosen as files are; their menu (right click or ⋮)
+  has **Show Items** (also double click), **Add to Search** (joined by the
+  Tags button's rule), **Search Without**, **Rename…** (F2; a name another
+  tag has merges the two), **Colour** and **Delete…** (the Delete key).
+  **New Tag…** makes one with no items. The page is a place of its own for
+  Back, Forward and tabs.
   Tags follow files moved, renamed or copied through Catalogger, and files
   renamed outside it when they can be recognised (same size and date).
 - **Notes**: a free-text note on any file or folder, written in the
-  inspector (saved as you type). Notes live in the catalog like tags and follow
+  inspector, saved when the note is left (another selection, the files, Escape
+  or Ctrl+Enter); a line under it says so. A note written for several items
+  shows a toast with **Undo**. Notes live in the catalog like tags and follow
   files the same way. Items with a note show a small pencil, and the tooltip
   shows its first line. Search looks in notes as well as names: each word
   must match one or the other. Results found by a note show the matching
@@ -208,6 +231,8 @@ even when the disk sits in a drawer. Files open once their disk is attached.
 | Ctrl+B | Flat View |
 | Ctrl+H | Show or hide hidden files (also in the folder menu and Preferences) |
 | Ctrl+I | Inspector (shows it with the tag field focused; Escape in it, in the tag field or the note, goes back to the files) |
+| Escape, Ctrl+Enter in the note | Save the note and go back to the files |
+| F2, Delete on the Tags page | Rename, delete the chosen tags |
 | Ctrl+T, Ctrl+W | New tab (a copy of this one), close tab |
 | Ctrl+Shift+T | Reopen the tab closed last |
 | Ctrl+Enter, middle click | Open a folder in a new tab |

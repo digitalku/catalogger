@@ -1013,14 +1013,10 @@ pub fn set_note(conn: &Connection, entry_ids: &[i64], text: &str) -> Result<()> 
 /// For search results found by a note: the matching part of it, with
 /// `[` `]` around the match, by entry id.
 pub fn note_snippets(conn: &Connection, query: &str, entry_ids: &[i64]) -> Result<std::collections::HashMap<i64, String>> {
-    let words: Vec<String> = query_words(query)
-        .into_iter()
-        .filter_map(|w| match w.strip_prefix("note:") {
-            Some(n) => Some(n.to_string()),
-            None => (!w.starts_with("tag:") && !w.contains(['*', '?'])).then_some(w),
-        })
-        .filter(|w| w.chars().count() >= 3)
-        .collect();
+    let words: Vec<String> = match crate::query::parse(query) {
+        Ok(Some(node)) => crate::query::note_words(&node).into_iter().filter(|w| w.chars().count() >= 3).collect(),
+        _ => Vec::new(),
+    };
     let mut out = std::collections::HashMap::new();
     if words.is_empty() {
         return Ok(out);
@@ -1282,6 +1278,21 @@ pub fn rename_tag(conn: &Connection, id: i64, name: &str) -> Result<()> {
     Ok(())
 }
 
+/// The tag of that name (case ignored) other than `except`, if any.
+pub fn tag_named(conn: &Connection, name: &str, except: i64) -> Result<Option<i64>> {
+    conn.query_row("SELECT id FROM tags WHERE name = ?1 AND id <> ?2", params![name, except], |r| r.get(0)).optional()
+}
+
+/// Merges tag `from` into `into`: what carries `from` gets `into`, and
+/// `from` goes.
+pub fn merge_tags(conn: &Connection, from: i64, into: i64) -> Result<()> {
+    in_tx(conn, |tx| {
+        tx.execute("INSERT OR IGNORE INTO entry_tags (entry_id, tag_id) SELECT entry_id, ?2 FROM entry_tags WHERE tag_id = ?1", params![from, into])?;
+        tx.execute("DELETE FROM tags WHERE id = ?1", [from])?;
+        Ok(())
+    })
+}
+
 pub fn set_tag_color(conn: &Connection, id: i64, color: &str) -> Result<()> {
     conn.execute("UPDATE tags SET color = ?2 WHERE id = ?1", params![id, color])?;
     Ok(())
@@ -1371,35 +1382,9 @@ fn like_escape(s: &str) -> String {
     out
 }
 
-/// Searches names. Every word must match. Words of three or more characters
-/// use the trigram index; shorter ones, and words with `*` or `?` (matched
-/// against the whole name, as in `*.mkv`), fall back to `LIKE`.
-/// Splits a query into words; double quotes keep spaces in one
-/// (`tag:"summer 2024"`).
 /// A word as an FTS5 phrase (quoted, so its characters are not syntax).
 fn fts_phrase(word: &str) -> String {
     format!("\"{}\"", word.replace('"', "\"\""))
-}
-
-fn query_words(query: &str) -> Vec<String> {
-    let mut words = Vec::new();
-    let mut cur = String::new();
-    let mut quoted = false;
-    for c in query.chars() {
-        match c {
-            '"' => quoted = !quoted,
-            c if c.is_whitespace() && !quoted => {
-                if !cur.is_empty() {
-                    words.push(std::mem::take(&mut cur));
-                }
-            }
-            c => cur.push(c),
-        }
-    }
-    if !cur.is_empty() {
-        words.push(cur);
-    }
-    words
 }
 
 /// What flat view lists below a folder.
@@ -1479,45 +1464,63 @@ pub fn count_below(conn: &Connection, volume_id: i64, path: &str) -> Result<i64>
     conn.query_row("SELECT COUNT(*) FROM entries WHERE volume_id = ?1 AND path > ?2 AND path < ?3", params![volume_id, lo, hi], |r| r.get(0))
 }
 
-/// Searches names and notes: every word must match a name or a note;
-/// `tag:NAME` keeps entries with that tag, `note:TEXT` those whose note has
-/// it. `filter` (an SQL condition on `e.ext`) keeps only files of those types.
-pub fn search(conn: &Connection, query: &str, within: Option<(i64, &str)>, filter: Option<&str>, hide_hidden: bool, limit: usize) -> Result<Vec<Entry>> {
-    // Each word narrows the results: a name or a note matching it.
-    let mut conds: Vec<String> = Vec::new();
-    let mut args: Vec<rusqlite::types::Value> = Vec::new();
-    for word in query_words(query) {
-        let word = word.as_str();
-        if let Some(t) = word.strip_prefix("tag:").filter(|t| !t.is_empty()) {
-            conds.push("e.id IN (SELECT et.entry_id FROM entry_tags et JOIN tags t ON t.id = et.tag_id WHERE t.name = ?)".into());
-            args.push(t.to_string().into());
-        } else if let Some(n) = word.strip_prefix("note:").filter(|n| !n.is_empty()) {
+/// The SQL condition (on `entries e`) of a query tree; values go in `args`.
+fn query_sql(node: &crate::query::Node, args: &mut Vec<rusqlite::types::Value>) -> String {
+    use crate::query::{Flag, Node, Term};
+    match node {
+        Node::And(v) => v.iter().map(|n| query_sql(n, args)).collect::<Vec<_>>().join(" AND "),
+        Node::Or(v) => format!("({})", v.iter().map(|n| query_sql(n, args)).collect::<Vec<_>>().join(" OR ")),
+        // Total: items with no tags or notes at all are "without" too.
+        Node::Not(n) => format!("NOT ({})", query_sql(n, args)),
+        Node::Term(Term::Tag(t)) => {
+            args.push(t.clone().into());
+            "e.id IN (SELECT et.entry_id FROM entry_tags et JOIN tags t ON t.id = et.tag_id WHERE t.name = ?)".into()
+        }
+        Node::Term(Term::Note(n)) => {
             if n.chars().count() < 3 {
-                conds.push("e.id IN (SELECT entry_id FROM notes WHERE text LIKE ? ESCAPE '\\')".into());
                 args.push(format!("%{}%", like_escape(n)).into());
+                "e.id IN (SELECT entry_id FROM notes WHERE text LIKE ? ESCAPE '\\')".into()
             } else {
-                conds.push("e.id IN (SELECT rowid FROM notes_fts WHERE notes_fts MATCH ?)".into());
                 args.push(fts_phrase(n).into());
+                "e.id IN (SELECT rowid FROM notes_fts WHERE notes_fts MATCH ?)".into()
             }
-        } else if word.contains(['*', '?']) {
-            conds.push("e.name LIKE ? ESCAPE '\\'".into());
-            args.push(like_escape(word).into());
-        } else if word.chars().count() < 3 {
-            conds.push("e.name LIKE ? ESCAPE '\\'".into());
-            args.push(format!("%{}%", like_escape(word)).into());
-        } else {
-            conds.push(
-                "(e.id IN (SELECT rowid FROM entries_fts WHERE entries_fts MATCH ?) OR e.id IN (SELECT rowid FROM notes_fts WHERE notes_fts MATCH ?))"
-                    .into(),
-            );
-            args.push(fts_phrase(word).into());
-            args.push(fts_phrase(word).into());
+        }
+        Node::Term(Term::Is(Flag::Tagged)) => "e.id IN (SELECT entry_id FROM entry_tags)".into(),
+        Node::Term(Term::Is(Flag::Untagged)) => "e.id NOT IN (SELECT entry_id FROM entry_tags)".into(),
+        Node::Term(Term::Is(Flag::Noted)) => "e.id IN (SELECT entry_id FROM notes)".into(),
+        Node::Term(Term::Word { text, pattern: true }) => {
+            args.push(like_escape(text).into());
+            "e.name LIKE ? ESCAPE '\\'".into()
+        }
+        Node::Term(Term::Word { text, pattern: false }) => {
+            // A name or note holding it (trigram index from three
+            // characters, names by LIKE below that), or a tag name.
+            let tag = "e.id IN (SELECT et.entry_id FROM entry_tags et JOIN tags t ON t.id = et.tag_id WHERE t.name LIKE ? ESCAPE '\\')";
+            let like = format!("%{}%", like_escape(text));
+            if text.chars().count() < 3 {
+                args.push(like.clone().into());
+                args.push(like.into());
+                format!("(e.name LIKE ? ESCAPE '\\' OR {tag})")
+            } else {
+                args.push(fts_phrase(text).into());
+                args.push(fts_phrase(text).into());
+                args.push(like.into());
+                format!("(e.id IN (SELECT rowid FROM entries_fts WHERE entries_fts MATCH ?) OR e.id IN (SELECT rowid FROM notes_fts WHERE notes_fts MATCH ?) OR {tag})")
+            }
         }
     }
-    if conds.is_empty() {
-        return Ok(Vec::new());
-    }
-    let mut sql = format!("SELECT {ENTRY_COLS} FROM entries e WHERE {}", conds.join(" AND "));
+}
+
+/// Searches with the query language of `query.rs`: names, notes and tag
+/// names by word, `tag:`, `note:`, `is:`, `OR`, `-` and parentheses. A
+/// query that does not parse finds nothing (the search bar says why before
+/// it gets here). `filter` (an SQL condition on `e.ext`) keeps only files of
+/// those types.
+pub fn search(conn: &Connection, query: &str, within: Option<(i64, &str)>, filter: Option<&str>, hide_hidden: bool, limit: usize) -> Result<Vec<Entry>> {
+    let Ok(Some(node)) = crate::query::parse(query) else { return Ok(Vec::new()) };
+    let mut args: Vec<rusqlite::types::Value> = Vec::new();
+    let cond = query_sql(&node, &mut args);
+    let mut sql = format!("SELECT {ENTRY_COLS} FROM entries e WHERE ({cond})");
     sql.push_str(" AND e.path <> ''");
     if let Some(f) = filter {
         sql.push_str(&format!(" AND e.kind IN (0, 3) AND {f}"));
@@ -1749,6 +1752,22 @@ mod tests {
     }
 
     #[test]
+    fn rename_merges_tags() {
+        let (_d, c, v) = setup();
+        let root = upsert_entry(&c, v, None, "", "", KIND_DIR, 0, None, 1).unwrap();
+        let a = upsert_entry(&c, v, Some(root), "a.jpg", "a.jpg", KIND_FILE, 10, Some(5), 1).unwrap();
+        let b = upsert_entry(&c, v, Some(root), "b.jpg", "b.jpg", KIND_FILE, 20, Some(6), 1).unwrap();
+        let fav = create_tag(&c, "fav", "red").unwrap();
+        let bali = create_tag(&c, "bali", "blue").unwrap();
+        set_tag(&c, &[a], fav, true).unwrap();
+        set_tag(&c, &[a, b], bali, true).unwrap();
+        assert_eq!(tag_named(&c, "FAV", bali).unwrap(), Some(fav));
+        assert_eq!(tag_named(&c, "Bali", bali).unwrap(), None, "its own name in another case");
+        merge_tags(&c, bali, fav).unwrap();
+        assert_eq!(tags(&c).unwrap().iter().map(|t| (t.name.as_str(), t.count)).collect::<Vec<_>>(), vec![("fav", 2)]);
+    }
+
+    #[test]
     fn tags_search_carry_copy() {
         let (_d, c, v) = setup();
         let root = upsert_entry(&c, v, None, "", "", KIND_DIR, 0, None, 1).unwrap();
@@ -1764,6 +1783,19 @@ mod tests {
         assert_eq!(search(&c, "tag:fav tag:\"Summer 2024\"", None, None, false, 10).unwrap().len(), 1);
         assert_eq!(search(&c, "tag:fav b.jpg", None, None, false, 10).unwrap().len(), 0);
         assert_eq!(search(&c, "tag:nope", None, None, false, 10).unwrap().len(), 0);
+        // The query language: OR, negation (total), is:, words finding tag names.
+        let names = |q: &str| {
+            let mut v: Vec<String> = search(&c, q, None, None, false, 10).unwrap().into_iter().map(|e| e.name).collect();
+            v.sort();
+            v
+        };
+        assert_eq!(names("tag:fav OR b.jpg"), vec!["a.jpg", "b.jpg"]);
+        assert_eq!(names("jpg -tag:fav"), vec!["b.jpg"]);
+        assert_eq!(names("is:untagged"), vec!["Trip"]);
+        assert_eq!(names("is:tagged -(tag:fav)"), vec!["b.jpg"]);
+        assert_eq!(names("summer"), vec!["a.jpg", "b.jpg"], "a word finds tag names");
+        assert_eq!(names("fa"), vec!["a.jpg"], "short words too");
+        assert_eq!(names("tga:fav"), Vec::<String>::new(), "a query with a mistake finds nothing");
         assert_eq!(tags_of(&c, &[a, b]).unwrap()[&a], vec![fav, summer]);
         assert_eq!(tags(&c).unwrap().iter().map(|t| t.count).collect::<Vec<_>>(), vec![1, 2]);
 

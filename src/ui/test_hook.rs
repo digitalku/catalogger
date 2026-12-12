@@ -43,6 +43,17 @@
 //! snapnow:NAME         the same 250 ms after the step before, while a list may still load
 //! snapfast:NAME        the same 40 ms after (an operation's box while it runs)
 //! run:COMMAND          run a shell command and wait for it
+//! notetype:TEXT      type TEXT into the inspector's note without leaving it
+//! tagtick:NAME        tick or untick NAME in the search bar's Tags menu
+//! tagfind:TEXT        type TEXT in the Tags menu's search and press Enter
+//! tagrule:any|all      switch that menu's rule
+//! tagview               print the query, the Tags button and the rule
+//! tagspage             open the Tags page
+//! tagchoose:A,B         choose tags A and B on the Tags page
+//! tp:ACTION[:ARG]       run a Tags page action (show, rename, delete, color:red, …)
+//! dialogtext:TEXT    type TEXT into the first entry of the alert on top
+//! suggestions        print what the search field offers
+//! pathbar              print whether the path bar is shown
 //! quit                 close the window
 //! ```
 
@@ -136,7 +147,9 @@ pub fn start(app: &Rc<App>) {
                 "type" => {
                     // As typed: the entry's own pause decides when to search.
                     app.br.search_bar.set_search_mode(true);
+                    app.br.search_entry.grab_focus();
                     app.br.search_entry.set_text(arg);
+                    app.br.search_entry.set_position(-1);
                 }
                 "enter" => {
                     app.br.search_entry.emit_activate();
@@ -215,6 +228,12 @@ pub fn start(app: &Rc<App>) {
                     if let Some(id) = id {
                         app.apply_tag(id, false);
                     }
+                }
+                "notetype" => {
+                    // Typed into the note, not saved: the note keeps the focus.
+                    app.show_inspector();
+                    app.insp.note_view.grab_focus();
+                    app.insp.note_view.buffer().set_text(&arg.replace("\\n", "\n"));
                 }
                 "note" => {
                     app.show_inspector();
@@ -296,10 +315,52 @@ pub fn start(app: &Rc<App>) {
                         let _ = WidgetExt::activate_action(&app.window, &format!("win.{name}"), Some(&id.to_variant()));
                     }
                 }
+                "tagspage" => app.open_tags_page(),
+                "tagchoose" => {
+                    // Chooses the listed tags named (comma separated) on the Tags page.
+                    let names: Vec<String> = arg.split(',').map(|n| n.trim().to_lowercase()).collect();
+                    app.choose_tags_named(&names);
+                }
+                "tp" => {
+                    let (name, target) = arg.split_once(':').map_or((arg, None), |(n, t)| (n, Some(t.to_variant())));
+                    app.tags_page_action(name, target.as_ref());
+                }
+                "tagtick" => {
+                    // Ticks or unticks a tag in the search bar's Tags menu.
+                    let on = !crate::query::tag_view(&app.br.search_entry.text()).tags.iter().any(|t| t.eq_ignore_ascii_case(arg));
+                    app.tick_tag(arg, on);
+                }
+                "tagfind" => {
+                    // Typed into the Tags menu's search, then Enter.
+                    app.fill_tag_pick();
+                    app.br.tag_pick.filter.set_text(arg);
+                    app.br.tag_pick.filter.emit_activate();
+                }
+                "tagrule" => app.br.tag_pick.rule.set_active_name(Some(arg)),
+                "tagview" => {
+                    // The query and what the Tags button and its menu say.
+                    app.fill_tag_pick();
+                    let v = crate::query::tag_view(&app.br.search_entry.text());
+                    eprintln!(
+                        "catalogger: tagview query={:?} button={:?} rule={:?} editable={}",
+                        app.br.search_entry.text(),
+                        app.br.tag_pick.button.label().unwrap_or_default(),
+                        app.br.tag_pick.rule.active_name().unwrap_or_default(),
+                        v.editable
+                    );
+                }
+                "dialogtext" => {
+                    // Types into the first entry row of the alert on top.
+                    let row = app.window.visible_dialog().and_downcast::<adw::AlertDialog>().and_then(|d| d.extra_child()).and_then(|c| c.first_child()).and_downcast::<adw::EntryRow>();
+                    if let Some(r) = row {
+                        r.set_text(arg);
+                    }
+                }
                 "respond" => {
                     // Answer the alert on top as if its button ID were pressed.
                     if let Some(d) = app.window.visible_dialog().and_downcast::<adw::AlertDialog>() {
-                        d.emit_by_name::<()>("response", &[&arg]);
+                        // With its detail, so `connect_response(Some(id))` hears it.
+                        d.emit_by_name_with_details::<()>("response", glib::Quark::from_str(arg), &[&arg]);
                         d.force_close();
                     }
                 }
@@ -343,6 +404,15 @@ pub fn start(app: &Rc<App>) {
                 "run" => {
                     let st = std::process::Command::new("sh").arg("-c").arg(arg).status();
                     eprintln!("catalogger: run → {st:?}");
+                }
+                "suggestions" => {
+                    // What the search field offers now (a popover is not in snapshots).
+                    let shown = app.br.suggest.is_visible();
+                    eprintln!("catalogger: suggestions {} {:?}", if shown { "shown" } else { "hidden" }, app.state.borrow().suggest_inserts);
+                }
+                "pathbar" => {
+                    let shown = app.br.path_row.is_visible() && app.br.path_scroller.is_visible();
+                    eprintln!("catalogger: path bar {}", if shown { "shown" } else { "hidden" });
                 }
                 "quit" => app.window.close(),
                 other => eprintln!("catalogger: unknown step {other}"),

@@ -82,11 +82,18 @@ bottom-up; a folder scan adjusts its ancestors by the size difference.
 
 ## Search
 
-Words are ANDed; each is one condition. A word of 3+ characters without
-wildcards matches a name **or a note** (FTS5 trigram on `entries_fts` or
-`notes_fts`: substring, case-insensitive). Shorter words use `LIKE '%w%'` on
-names; words with `*`/`?` are whole-name patterns via `LIKE`. `tag:NAME` and
+`query::parse` reads the query (grammar in `src/query.rs`: AND by
+juxtaposition, `OR`, parentheses, `-`, `tag:`, `note:`, `is:`); a query
+that does not parse is not searched. `db::query_sql` turns the tree into one
+`WHERE` condition with bound parameters only. A plain word of 3+ characters
+without wildcards matches a name, a note (FTS5 trigram on `entries_fts` or
+`notes_fts`: substring, case-insensitive) **or a tag name** (`LIKE`).
+Shorter words use `LIKE '%w%'` on names and tag names; words with `*`/`?`
+are whole-name patterns via `LIKE`. `tag:NAME` (names are `NOCASE`) and
 `note:TEXT` (FTS, or `LIKE` under 3 characters) match tags or notes only.
+`-` is `NOT (…)`, so items with no tags or notes count as "without".
+Renaming a tag to another tag's name merges them (`db::merge_tags`: the
+items get the other tag, the old one goes).
 `db::note_snippets` gives the matching part of each result's note (cut in
 Rust from the notes of the rows shown, `[match]`), shown under the location.
 `within` limits it to a disk, or to a folder and what is below it (the

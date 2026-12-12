@@ -24,6 +24,9 @@ pub struct Config {
     pub search_in: u32,
     /// Whether search starts by itself a moment after typing (else on Enter).
     pub search_while_typing: bool,
+    /// How tags ticked in the search bar's Tags menu are joined while fewer
+    /// than two say it: Any (true) or All.
+    pub tag_rule_any: bool,
     /// Zoom levels (`ui::zoom`): grid 0–3, list 0–2.
     pub grid_zoom: u32,
     pub list_zoom: u32,
@@ -56,6 +59,8 @@ pub struct SavedTab {
     pub flat: bool,
     /// `filetype::TypeFilter::id`.
     pub filter: String,
+    /// The Tags page (with `volume_id` and `rel` where it was opened).
+    pub tags: bool,
 }
 
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
@@ -76,6 +81,7 @@ impl Default for Config {
             inspector: false,
             search_in: 0,
             search_while_typing: true,
+            tag_rule_any: false,
             grid_zoom: 1,
             list_zoom: 1,
             show_hidden: false,

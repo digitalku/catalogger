@@ -70,6 +70,18 @@ Each was built with the default shown; the owner may still decide otherwise.
 | Operations started while one runs; time left; notification | Wait in line; after 3 s; when it took over 10 s and the window is not focused |
 | Identical Files: sets per page, the all-sets button | 100 sets (the owner's choice); asks first with count and size |
 | Exclude from the scan box stops the scan going in | Yes, at once |
+| Move to Trash: ask even with no tags or notes; "Don't ask again"; Enter | Always asks; no such switch; Enter is Move to Trash |
+| Note: Escape saves or throws away what was typed? | Saves and leaves (nothing typed is lost) |
+| Note on several items: ask first, or Undo? | A toast with Undo (8 s) |
+| Inspector: offered tags before "Show All" | 12 |
+| Tag dots in a row before "+N" | 5 |
+| Search: plain words also match tag names? | Yes, as Roost |
+| Tags button: the rule at first | All |
+| Tags button: counts under All | The whole catalog's (not narrowed to the results) |
+| Tags button: a key | None |
+| Tags page: tag groups (Roost's left column) | No; one flat list |
+| Tags page: a key to open it | None; the sidebar row |
+| Search: `ext:`, `size:`, `modified:`, `disk:` fields | Not built; a plan of its own if wanted |
 
 ## Ideas mentioned, not planned
 
@@ -78,4 +90,3 @@ Each was built with the default shown; the owner may still decide otherwise.
 - Tags written to the disk as extended attributes (`user.xdg.tags`).
 - Bookmarks in the sidebar for quick access to folders.
 - Picture and video details in the inspector (dimensions, camera, duration).
-| Move to Trash: ask even with no tags or notes; "Don't ask again"; Enter | Always asks; no such switch; Enter is Move to Trash |

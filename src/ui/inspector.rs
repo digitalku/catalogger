@@ -34,9 +34,13 @@ pub struct Widgets {
     excluded_row: adw::ActionRow,
     protected_row: adw::ActionRow,
     tags_group: adw::PreferencesGroup,
-    tag_chips: gtk::FlowBox,
+    tag_chips: adw::WrapBox,
     pub tag_entry: gtk::Entry,
-    suggestions: gtk::FlowBox,
+    offers_label: gtk::Label,
+    suggestions: adw::WrapBox,
+    /// "Show All (30)" past the first offered tags, and whether it was used.
+    offers_more: gtk::Button,
+    offers_all: Cell<bool>,
     tags_note: gtk::Label,
     notes_group: adw::PreferencesGroup,
     pub note_view: gtk::TextView,
@@ -44,12 +48,13 @@ pub struct Widgets {
     note_differ: gtk::Box,
     note_differ_label: gtk::Label,
     note_hint: gtk::Label,
+    /// "Saved when you leave the note", while the text is not saved yet.
+    note_pending: gtk::Label,
     /// The entries the note being edited belongs to, and its text as last
     /// loaded or saved.
     note_ids: RefCell<Vec<i64>>,
     note_saved: RefCell<String>,
     note_loading: Cell<bool>,
-    note_timer: RefCell<Option<glib::SourceId>>,
     copies_group: adw::PreferencesGroup,
     copies_list: gtk::ListBox,
     pending: RefCell<Option<glib::SourceId>>,
@@ -61,15 +66,20 @@ fn row(title: &str) -> adw::ActionRow {
     adw::ActionRow::builder().title(title).css_classes(["property"]).subtitle_selectable(true).build()
 }
 
-fn flow() -> gtk::FlowBox {
-    gtk::FlowBox::builder()
-        .selection_mode(gtk::SelectionMode::None)
-        .row_spacing(6)
-        .column_spacing(6)
-        .max_children_per_line(20)
-        .homogeneous(false)
-        .build()
+/// Tags side by side, each as wide as its name, wrapping like words.
+fn flow() -> adw::WrapBox {
+    adw::WrapBox::builder().child_spacing(8).line_spacing(8).build()
 }
+
+/// Empties a wrap box (`remove_all` needs libadwaita 1.8).
+fn clear(b: &adw::WrapBox) {
+    while let Some(c) = b.first_child() {
+        b.remove(&c);
+    }
+}
+
+/// Offered tags shown before "Show All".
+const OFFERS_SHOWN: usize = 12;
 
 pub fn build() -> Widgets {
     let preview = gtk::Image::builder().pixel_size(128).css_classes(["inspector-preview"]).margin_top(6).build();
@@ -111,12 +121,16 @@ pub fn build() -> Widgets {
     let tag_chips = flow();
     let tag_entry = gtk::Entry::builder().placeholder_text("Add a tag").secondary_icon_name("list-add-symbolic").build();
     tag_entry.set_secondary_icon_tooltip_text(Some("Add (Enter)"));
+    let offers_label = gtk::Label::builder().label("Add").xalign(0.0).css_classes(["dim-label", "caption"]).build();
     let suggestions = flow();
+    let offers_more = gtk::Button::builder().css_classes(["flat", "tag-offer"]).halign(gtk::Align::Start).visible(false).build();
     let tags_note = gtk::Label::builder().wrap(true).xalign(0.0).css_classes(["dim-label"]).build();
     let tbox = gtk::Box::builder().orientation(gtk::Orientation::Vertical).spacing(10).build();
     tbox.append(&tag_chips);
     tbox.append(&tag_entry);
+    tbox.append(&offers_label);
     tbox.append(&suggestions);
+    tbox.append(&offers_more);
     tbox.append(&tags_note);
     tags_group.add(&tbox);
 
@@ -145,8 +159,10 @@ pub fn build() -> Widgets {
         &gtk::Button::builder().label("Replace for All…").action_name("win.note-replace-all").halign(gtk::Align::Start).build(),
     );
     let note_hint = gtk::Label::builder().wrap(true).xalign(0.0).css_classes(["dim-label"]).build();
+    let note_pending = gtk::Label::builder().wrap(true).xalign(0.0).visible(false).css_classes(["dim-label", "caption"]).build();
     let nbox = gtk::Box::builder().orientation(gtk::Orientation::Vertical).spacing(8).build();
     nbox.append(&note_card);
+    nbox.append(&note_pending);
     nbox.append(&note_differ);
     nbox.append(&note_hint);
     notes_group.add(&nbox);
@@ -191,7 +207,10 @@ pub fn build() -> Widgets {
         tags_group,
         tag_chips,
         tag_entry,
+        offers_label,
         suggestions,
+        offers_more,
+        offers_all: Cell::new(false),
         tags_note,
         notes_group,
         note_view,
@@ -199,10 +218,10 @@ pub fn build() -> Widgets {
         note_differ,
         note_differ_label,
         note_hint,
+        note_pending,
         note_ids: RefCell::new(Vec::new()),
         note_saved: RefCell::new(String::new()),
         note_loading: Cell::new(false),
-        note_timer: RefCell::new(None),
         copies_group,
         copies_list,
         pending: RefCell::new(None),
@@ -257,10 +276,16 @@ impl App {
             if let Some(a) = app.window.lookup_action("inspector").and_downcast::<gio::SimpleAction>() {
                 a.set_state(&on.to_variant());
             }
-            let mut st = app.state.borrow_mut();
-            if st.config.inspector != on {
-                st.config.inspector = on;
-                st.config.save();
+            {
+                let mut st = app.state.borrow_mut();
+                // Hidden by the Tags page: the owner's choice stays as it was.
+                if !st.inspector_away && st.config.inspector != on {
+                    st.config.inspector = on;
+                    st.config.save();
+                }
+            }
+            if !on {
+                app.save_note();
             }
         });
 
@@ -277,16 +302,17 @@ impl App {
             }
         });
         // Typing narrows the tags offered below.
-        let entry = self.insp.tag_entry.downgrade();
-        self.insp.suggestions.set_filter_func(move |child| {
-            let Some(e) = entry.upgrade() else { return true };
-            let typed = e.text().trim().to_lowercase();
-            typed.is_empty() || child.child().is_some_and(|w| w.widget_name().to_lowercase().contains(&typed))
-        });
-        let sugg = self.insp.suggestions.downgrade();
+        let weak = Rc::downgrade(self);
         self.insp.tag_entry.connect_changed(move |_| {
-            if let Some(s) = sugg.upgrade() {
-                s.invalidate_filter();
+            if let Some(app) = weak.upgrade() {
+                app.filter_offers();
+            }
+        });
+        let weak = Rc::downgrade(self);
+        self.insp.offers_more.connect_clicked(move |_| {
+            if let Some(app) = weak.upgrade() {
+                app.insp.offers_all.set(true);
+                app.filter_offers();
             }
         });
         // Escape goes back to the files.
@@ -307,24 +333,16 @@ impl App {
         });
         self.insp.tag_entry.add_controller(keys);
 
-        // Notes save a moment after typing stops, and when the focus leaves.
+        // Notes are saved when the note is left (focus elsewhere, Escape,
+        // Ctrl+Enter, another selection), never while typing: with several
+        // items selected a half-typed note would go on all of them.
         let weak = Rc::downgrade(self);
         self.insp.note_view.buffer().connect_changed(move |_| {
-            let Some(app) = weak.upgrade() else { return };
-            if app.insp.note_loading.get() {
-                return;
+            if let Some(app) = weak.upgrade()
+                && !app.insp.note_loading.get()
+            {
+                app.show_note_pending();
             }
-            if let Some(id) = app.insp.note_timer.borrow_mut().take() {
-                id.remove();
-            }
-            let weak = Rc::downgrade(&app);
-            let id = glib::timeout_add_local_once(Duration::from_millis(600), move || {
-                if let Some(app) = weak.upgrade() {
-                    app.insp.note_timer.borrow_mut().take();
-                    app.save_note();
-                }
-            });
-            *app.insp.note_timer.borrow_mut() = Some(id);
         });
         let focus = gtk::EventControllerFocus::new();
         let weak = Rc::downgrade(self);
@@ -336,9 +354,10 @@ impl App {
         self.insp.note_view.add_controller(focus);
         let keys = gtk::EventControllerKey::new();
         let weak = Rc::downgrade(self);
-        keys.connect_key_pressed(move |_, key, _, _| {
+        keys.connect_key_pressed(move |_, key, _, state| {
             let Some(app) = weak.upgrade() else { return glib::Propagation::Proceed };
-            if key != gdk::Key::Escape {
+            let ctrl_enter = matches!(key, gdk::Key::Return | gdk::Key::KP_Enter) && state.contains(gdk::ModifierType::CONTROL_MASK);
+            if key != gdk::Key::Escape && !ctrl_enter {
                 return glib::Propagation::Proceed;
             }
             app.save_note();
@@ -368,26 +387,80 @@ impl App {
         w.note_loading.set(false);
         *w.note_ids.borrow_mut() = ids;
         *w.note_saved.borrow_mut() = text.to_string();
+        w.note_pending.set_visible(false);
     }
 
-    /// Saves the note being edited, if it changed.
-    pub fn save_note(self: &Rc<Self>) {
-        if let Some(id) = self.insp.note_timer.borrow_mut().take() {
-            id.remove();
-        }
-        let ids = self.insp.note_ids.borrow().clone();
+    fn note_text(&self) -> String {
         let buffer = self.insp.note_view.buffer();
-        let text = buffer.text(&buffer.start_iter(), &buffer.end_iter(), false).to_string();
+        buffer.text(&buffer.start_iter(), &buffer.end_iter(), false).to_string()
+    }
+
+    /// Under the note while what is typed is not saved yet.
+    fn show_note_pending(&self) {
+        let w = &self.insp;
+        let n = w.note_ids.borrow().len();
+        let changed = n > 0 && self.note_text() != *w.note_saved.borrow();
+        w.note_pending.set_visible(changed);
+        w.note_pending.set_text(&if n > 1 {
+            format!("Goes on all {} items when you leave the note", super::sidebar::group_digits(n as i64))
+        } else {
+            "Saved when you leave the note".to_string()
+        });
+    }
+
+    /// Saves the note being edited, if it changed, on the items it was
+    /// written for. On several items a toast offers Undo.
+    pub fn save_note(self: &Rc<Self>) {
+        let ids = self.insp.note_ids.borrow().clone();
+        let text = self.note_text();
         if ids.is_empty() || text == *self.insp.note_saved.borrow() {
             return;
         }
-        let r = self.state.borrow().catalog.as_ref().map(|c| db::set_note(&c.conn, &ids, &text));
-        if let Some(Err(e)) = r {
-            self.toast(&format!("Could not save the note: {e}"));
-            return;
-        }
-        *self.insp.note_saved.borrow_mut() = text;
+        let r = self.state.borrow().catalog.as_ref().map(|c| {
+            let before = if ids.len() > 1 { db::notes_of(&c.conn, &ids)? } else { Default::default() };
+            db::set_note(&c.conn, &ids, &text).map(|_| before)
+        });
+        let before = match r {
+            Some(Ok(b)) => b,
+            Some(Err(e)) => {
+                self.toast(&format!("Could not save the note: {e}"));
+                return;
+            }
+            None => return,
+        };
+        *self.insp.note_saved.borrow_mut() = text.clone();
+        self.insp.note_pending.set_visible(false);
         self.redraw_rows(&ids);
+        if ids.len() > 1 {
+            let what = if text.trim().is_empty() { "Note removed from" } else { "Note saved on" };
+            let t = adw::Toast::builder()
+                .title(format!("{what} {} items", super::sidebar::group_digits(ids.len() as i64)))
+                .button_label("Undo")
+                .priority(adw::ToastPriority::High)
+                .timeout(8)
+                .build();
+            let weak = Rc::downgrade(self);
+            t.connect_button_clicked(move |_| {
+                if let Some(app) = weak.upgrade() {
+                    app.undo_note(&ids, &before);
+                }
+            });
+            self.toasts.add_toast(t);
+        }
+    }
+
+    /// Puts back each item's note as it was before a note went on all of them.
+    fn undo_note(self: &Rc<Self>, ids: &[i64], before: &HashMap<i64, String>) {
+        let r = self.state.borrow().catalog.as_ref().map(|c| {
+            ids.iter().try_for_each(|id| db::set_note(&c.conn, &[*id], before.get(id).map(String::as_str).unwrap_or("")))
+        });
+        if let Some(Err(e)) = r {
+            self.toast(&format!("Could not put the notes back: {e}"));
+        }
+        // The inspector shows the notes as they are now.
+        self.insp.note_ids.borrow_mut().clear();
+        self.redraw_rows(ids);
+        self.fill_inspector();
     }
 
     /// Forgets the note being edited (after saving it), before the catalog
@@ -443,7 +516,7 @@ impl App {
             "Replace",
             move |app| {
                 let w = &app.insp;
-                // Saved as it is typed; left empty, nothing changes.
+                // Saved when the note is left; left empty, nothing changes.
                 app.load_note(ids.clone(), "");
                 w.note_differ.set_visible(false);
                 w.note_card.set_visible(true);
@@ -625,8 +698,8 @@ impl App {
     fn inspect_tags(self: &Rc<Self>, rows: &[Row]) {
         let w = &self.insp;
         w.tags_group.set_visible(true);
-        w.tag_chips.remove_all();
-        w.suggestions.remove_all();
+        clear(&w.tag_chips);
+        clear(&w.suggestions);
         let indexed = rows.iter().all(|r| r.id.is_some());
         *w.target.borrow_mut() = if indexed { rows.iter().filter_map(|r| r.id).collect() } else { Vec::new() };
         w.tag_entry.set_visible(indexed);
@@ -664,10 +737,30 @@ impl App {
         }
         w.tag_chips.set_visible(on > 0);
         w.suggestions.set_visible(offered > 0);
+        w.offers_label.set_visible(offered > 0);
+        self.filter_offers();
         if tags.is_empty() {
             w.tags_note.set_visible(true);
             w.tags_note.set_text("Type a name and press Enter to make the first tag.");
         }
+    }
+
+    /// Shows the offered tags whose name has what is typed; with nothing
+    /// typed, the first few and "Show All (N)" for the rest.
+    fn filter_offers(&self) {
+        let w = &self.insp;
+        let typed = w.tag_entry.text().trim().to_lowercase();
+        let mut matching = 0;
+        let mut child = w.suggestions.first_child();
+        while let Some(c) = child {
+            let fits = typed.is_empty() || c.widget_name().to_lowercase().contains(&typed);
+            c.set_visible(fits && (!typed.is_empty() || w.offers_all.get() || matching < OFFERS_SHOWN));
+            matching += usize::from(fits);
+            child = c.next_sibling();
+        }
+        let hidden = typed.is_empty() && !w.offers_all.get() && matching > OFFERS_SHOWN;
+        w.offers_more.set_visible(hidden);
+        w.offers_more.set_label(&format!("Show All ({matching})"));
     }
 
     /// A tag that is on the items: × takes it off; on only some of them

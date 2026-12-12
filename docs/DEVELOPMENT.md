@@ -37,7 +37,7 @@ cargo build && TMPDIR=<scratch> WAIT=40 scripts/headless.sh \
 ```
 
 Steps (full list in `src/ui/test_hook.rs`): `open:` `new:` `add:PATH|NAME|PATS`
-`adddialog:` `disk:N` `go:REL` `meta:KEY=VALUE` `search:TEXT` `view`
+`adddialog:` `disk:N` `diskclick:N` (as a click on its sidebar row) `go:REL` `meta:KEY=VALUE` `search:TEXT` `view`
 `drop:PATHS>REL` `tag:NAME` `showtag:NAME` `keep:N` `flat:1|0`
 `tab:new|close|reopen|N|open:REL`
 `filter:KIND|.EXT,.EXT` `scroll:FRACTION`

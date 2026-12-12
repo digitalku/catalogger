@@ -131,10 +131,10 @@ even when the disk sits in a drawer. Files open once their disk is attached.
   deleting show in their own box in the sidebar: a real bar, "1,234 of 5,000"
   or "1.2 GB of 4.5 GB · 35 MB/s · about 2 minutes left" (a moving bar for a
   single item), and a × to stop (what is done stays done). An operation
-  started meanwhile waits its turn. In Identical Files, **Trash N Extra
-  Copies…** at the top handles every set shown (100 at a time) in one go,
-  each set has its own **Trash Other Copy** beside Ignore, and each shows
-  where it stands while it is handled.
+  started meanwhile waits its turn. In Identical Files, **Keep Selected…**
+  at the top handles every set shown (100 at a time) in one go, each set has
+  its own **Keep Selected** beside Ignore (the other copies go to the
+  Trash), and each shows where it stands while it is handled.
 - **Move to Trash asks first:** Move to Trash, Delete Permanently or Cancel,
   saying how many items the folders hold and how many have tags or notes:
   those are removed from the catalog with the files and do not come back
@@ -209,7 +209,8 @@ even when the disk sits in a drawer. Files open once their disk is attached.
   from Files into Catalogger. Same filesystem moves, another copies; Ctrl
   copies, Shift moves. Holding a drag over a folder opens it.
 - Grid of thumbnails or a list with size and date; the disk list shows which
-  disks are attached, and notices when one comes or goes.
+  disks are attached, and notices when one comes or goes. A click on a disk
+  opens its top folder, also from a folder inside it.
 
 ### Keys
 

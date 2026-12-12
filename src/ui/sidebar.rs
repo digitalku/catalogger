@@ -151,19 +151,18 @@ impl App {
     pub(super) fn setup_sidebar(self: &Rc<Self>) {
         let weak = Rc::downgrade(self);
         self.side.list.connect_row_selected(move |_, row| {
-            let Some(app) = weak.upgrade() else { return };
-            if app.state.borrow().rebuilding {
-                return;
+            if let Some(app) = weak.upgrade()
+                && let Some(row) = row
+            {
+                app.open_disk_row(row);
             }
-            let Some(row) = row else { return };
-            let id = app.state.borrow().volumes.get(row.index() as usize).map(|v| v.vol.id);
-            if let Some(id) = id {
-                let same = matches!(&app.state.borrow().location, Location::Folder { volume_id, rel } if *volume_id == id && rel.is_empty());
-                if !same || app.state.borrow().mode == super::Mode::Search {
-                    app.br.search_bar.set_search_mode(false);
-                    app.navigate(Location::Folder { volume_id: id, rel: String::new() });
-                }
-                app.split.set_show_content(true);
+        });
+        // A click on the disk already chosen (no selection change): its top
+        // folder too, from any folder of it.
+        let weak = Rc::downgrade(self);
+        self.side.list.connect_row_activated(move |_, row| {
+            if let Some(app) = weak.upgrade() {
+                app.open_disk_row(row);
             }
         });
         let weak = Rc::downgrade(self);
@@ -189,6 +188,21 @@ impl App {
                 app.stop_disk_thumbs();
             }
         });
+    }
+
+    /// The disk of `row`, at its top folder (nothing if already there).
+    fn open_disk_row(self: &Rc<Self>, row: &gtk::ListBoxRow) {
+        if self.state.borrow().rebuilding {
+            return;
+        }
+        let id = self.state.borrow().volumes.get(row.index() as usize).map(|v| v.vol.id);
+        let Some(id) = id else { return };
+        let same = matches!(&self.state.borrow().location, Location::Folder { volume_id, rel } if *volume_id == id && rel.is_empty());
+        if !same || self.state.borrow().mode != super::Mode::Browse {
+            self.br.search_bar.set_search_mode(false);
+            self.navigate(Location::Folder { volume_id: id, rel: String::new() });
+        }
+        self.split.set_show_content(true);
     }
 
     /// Re-reads the disks from the catalog, finds which are attached, and

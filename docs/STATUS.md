@@ -78,7 +78,9 @@ Built and verified (unit tests + headless snapshots):
   new, Add to Search / Search Without); Roost's query language in search
   (`OR`, `-`, parentheses, `is:`, tag names by plain words) with an error
   line and tag suggestions while typing; a Tags button in the search bar
-  ticks several tags joined by Any or All, with a search field for tags.
+  ticks several tags joined by Any or All, with a search field for tags;
+  a click on the disk already chosen opens its top folder; Identical
+  Files' buttons read Keep Selected.
 - Tabs: own history per tab, open in new tab (middle click, Ctrl+Enter,
   menus), drops on tabs, reopen closed, remembered per catalog.
 - Flat view (Ctrl+B) and the file type filter (folders, flat view, search),

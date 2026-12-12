@@ -8,6 +8,7 @@
 //! add:PATH|NAME|PAT,…  add a folder as a disk (no dialog) and scan it
 //! adddialog:PATH       show the Add dialog for a folder
 //! disk:N               show the N-th disk (from 0)
+//! diskclick:N        click the sidebar's disk row N
 //! go:REL               open a folder of the current disk
 //! meta:KEY=VALUE       set a catalog setting and list again
 //! search:TEXT          search ("" ends the search)
@@ -128,6 +129,13 @@ pub fn start(app: &Rc<App>) {
                     Ok(id) => app.confirm_add_disk(id),
                     Err(e) => eprintln!("catalogger: identify failed: {e}"),
                 },
+                "diskclick" => {
+                    // As a click on the sidebar's disk row N: chosen, then activated.
+                    if let Some(row) = app.side.list.row_at_index(arg.parse().unwrap_or(0)) {
+                        app.side.list.select_row(Some(&row));
+                        row.activate();
+                    }
+                }
                 "disk" => {
                     let id = app.state.borrow().volumes.get(arg.parse::<usize>().unwrap_or(0)).map(|v| v.vol.id);
                     if let Some(id) = id {

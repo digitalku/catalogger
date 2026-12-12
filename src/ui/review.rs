@@ -134,9 +134,10 @@ impl App {
             let extra: usize = sets.iter().take(PAGE).map(|s| s.copies.len() - 1).sum();
             let all = adw::PreferencesGroup::new();
             let button = gtk::Button::builder()
-                .label(format!("Trash {} Extra {}…", super::sidebar::group_digits(extra as i64), if extra == 1 { "Copy" } else { "Copies" }))
+                .label("Keep Selected…")
+                .tooltip_text(format!("{} extra {} to the Trash", super::sidebar::group_digits(extra as i64), if extra == 1 { "copy goes" } else { "copies go" }))
                 .halign(gtk::Align::Center)
-                .css_classes(["pill", "destructive-action"])
+                .css_classes(["pill", "suggested-action"])
                 .build();
             let note = gtk::Label::builder()
                 .label(format!("Keeps the selected copy of each of the {shown} sets shown and moves the others to the Trash, each checked first."))
@@ -209,8 +210,9 @@ impl App {
             ))
             .build();
         let ignore = gtk::Button::builder().label("Ignore").valign(gtk::Align::Center).css_classes(["flat"]).tooltip_text("Not reported again unless a further copy appears").build();
-        // The set's action, a real button beside Ignore: "Trash Other Copy".
-        let trash = gtk::Button::builder().valign(gtk::Align::Center).css_classes(["destructive-action"]).build();
+        // The set's action, a real button beside Ignore: "Keep Selected" (the
+        // others go to the Trash).
+        let trash = gtk::Button::builder().valign(gtk::Align::Center).css_classes(["suggested-action"]).build();
         // While the set is handled: a spinner and where it stands instead.
         let spinner = adw::Spinner::builder().visible(false).build();
         let status = gtk::Label::builder().visible(false).css_classes(["dim-label"]).build();
@@ -253,17 +255,17 @@ impl App {
                 away.dedup();
                 let names = away.iter().map(|n| format!("“{n}”")).collect::<Vec<_>>().join(" and ");
                 let here = others.iter().filter(|d| d.1).count();
-                trash.set_label(&if here == 1 { "Trash Other Copy".to_string() } else { format!("Trash {here} Other Copies") });
+                trash.set_label("Keep Selected");
+                let moved = if here == 1 { "the other copy".to_string() } else { format!("the {here} other copies") };
                 if away.is_empty() {
                     trash.set_sensitive(true);
-                    trash.set_tooltip_text(Some("Keeps the selected copy and moves the others to the Trash, each checked first"));
+                    trash.set_tooltip_text(Some(&format!("Keeps the selected copy and moves {moved} to the Trash, each checked first")));
                 } else if here == 0 {
                     trash.set_sensitive(false);
-                    trash.set_label("Trash Other Copy");
                     trash.set_tooltip_text(Some(&format!("Attach {names} to trash {}", if others.len() == 1 { "its copy" } else { "the other copies" })));
                 } else {
                     trash.set_sensitive(true);
-                    trash.set_tooltip_text(Some(&format!("The copies on {names} stay: not attached")));
+                    trash.set_tooltip_text(Some(&format!("Moves {moved} to the Trash; the copies on {names} stay: not attached")));
                 }
             })
         };

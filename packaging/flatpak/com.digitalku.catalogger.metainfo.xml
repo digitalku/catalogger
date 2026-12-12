@@ -28,6 +28,24 @@
   <launchable type="desktop-id">com.digitalku.catalogger.desktop</launchable>
   <url type="homepage">https://github.com/digitalku/catalogger</url>
   <url type="vcs-browser">https://github.com/digitalku/catalogger</url>
+  <screenshots>
+    <screenshot type="default">
+      <caption>A disk in the catalog, with tags on each file and the details of the selected one</caption>
+      <image>https://raw.githubusercontent.com/digitalku/catalogger/v0.1.1/docs/screenshots/library.png</image>
+    </screenshot>
+    <screenshot>
+      <caption>Searching every disk at once for files with either of two tags</caption>
+      <image>https://raw.githubusercontent.com/digitalku/catalogger/v0.1.1/docs/screenshots/search.png</image>
+    </screenshot>
+    <screenshot>
+      <caption>The tags page, with how many files carry each tag</caption>
+      <image>https://raw.githubusercontent.com/digitalku/catalogger/v0.1.1/docs/screenshots/tags.png</image>
+    </screenshot>
+    <screenshot>
+      <caption>Copies of the same file found across disks, with the one to keep selected</caption>
+      <image>https://raw.githubusercontent.com/digitalku/catalogger/v0.1.1/docs/screenshots/identical.png</image>
+    </screenshot>
+  </screenshots>
   <content_rating type="oars-1.1"/>
   <requires>
     <display_length compare="ge">360</display_length>
@@ -37,6 +55,11 @@
     <control>pointing</control>
   </supports>
   <releases>
+    <release version="0.1.1" date="2026-12-12">
+      <description>
+        <p>Fixes a crash, and the tag field drawn over the tags, when the details pane was open and an item with more tags was selected. Screenshots for software centres.</p>
+      </description>
+    </release>
     <release version="0.1.0" date="2026-12-12">
       <description>
         <p>The first version: catalogs as portable folders, disks recognised by UUID, excluded folders, thumbnails of pictures and videos, search across disks with tags and notes, identical files, tabs, backups, and file operations that keep the catalog up to date.</p>

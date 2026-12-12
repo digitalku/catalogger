@@ -5,9 +5,13 @@ changes something.
 
 ## Where it stands
 
-Version 0.1.0, released 2026-12-12 on the Digitalku remote (tag `v0.1.0`,
-commit `f1a545d`; stable `7a53a657…`, 3.4 MB download). Pushed to
-github.com:digitalku/catalogger (`main`).
+Version 0.1.1 (tag `v0.1.1`), after 0.1.0 (released 2026-12-12 on the
+Digitalku remote, tag `v0.1.0`). 0.1.1 fixes the inspector's tag box: with
+the inspector open, selecting an item with more tags than the one before left
+it at its old height (the field drawn over the tags) and could abort the app
+in libadwaita 1.9's wrap layout (`box_allocate: extra_space >= 0`); the boxes
+are now measured again after filling. It also adds four screenshots
+(`docs/screenshots`, from `scripts/screenshots.sh`) to the metainfo.
 
 Built and verified (unit tests + headless snapshots):
 - Catalog chooser at start (new / open / recent); catalog = portable folder.

@@ -5,14 +5,11 @@ changes something.
 
 ## Where it stands
 
-Version 0.1.1, released 2026-12-12 on the Digitalku remote (tag `v0.1.1`,
-commit `fc40e6a`, pushed; stable `aa1ba511…`), after 0.1.0 the same day
-(tag `v0.1.0`). 0.1.1 fixes the inspector's tag box: with
-the inspector open, selecting an item with more tags than the one before left
-it at its old height (the field drawn over the tags) and could abort the app
-in libadwaita 1.9's wrap layout (`box_allocate: extra_space >= 0`); the boxes
-are now measured again after filling. It also adds four screenshots
-(`docs/screenshots`, from `scripts/screenshots.sh`) to the metainfo.
+Version 0.2.0, being released 2026-12-13 on the Digitalku remote (tag
+`v0.2.0`): star ratings, custom thumbnails, folder covers, smoother loading,
+several windows, the grid's subfolder divider and Clean Up Catalog. Before it
+0.1.1 (2026-12-12, tag `v0.1.1`, stable `aa1ba511…`), a fix for the
+inspector's tag box, and 0.1.0 the same day.
 
 Built and verified (unit tests + headless snapshots):
 - Catalog chooser at start (new / open / recent); catalog = portable folder.

@@ -5,8 +5,8 @@ changes something.
 
 ## Where it stands
 
-Version 0.2.0, being released 2026-12-13 on the Digitalku remote (tag
-`v0.2.0`): star ratings, custom thumbnails, folder covers, smoother loading,
+Version 0.2.0, released 2026-12-13 on the Digitalku remote (tag `v0.2.0`,
+commit `eb01a73`, pushed; stable `653d5725…`, delta from 0.1.1 1.1 MB): star ratings, custom thumbnails, folder covers, smoother loading,
 several windows, the grid's subfolder divider and Clean Up Catalog. Before it
 0.1.1 (2026-12-12, tag `v0.1.1`, stable `aa1ba511…`), a fix for the
 inspector's tag box, and 0.1.0 the same day.

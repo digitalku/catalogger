@@ -161,7 +161,7 @@ UDisks2, video thumbnails, excludes.
 
 Follow `../Linux/digitalku-flatpak/RELEASING.md` (read its `CLAUDE.md` first:
 the owner types the GPG passphrase; `upload.sh` only when asked). 0.1.0 went
-out 2026-12-12; that repo already has `apps/com.digitalku.catalogger.conf`,
+out 2026-12-12, 0.2.0 on 2026-12-13; that repo already has `apps/com.digitalku.catalogger.conf`,
 `site/icons/com.digitalku.catalogger.{png,svg}` and
 `site-src/com.digitalku.catalogger.toml` (the page `/apps/catalogger/`).
 Per release here: bump `Cargo.toml` version, add a `<release>` at the top of

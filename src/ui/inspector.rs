@@ -62,11 +62,13 @@ pub struct Widgets {
     note_ids: RefCell<Vec<i64>>,
     note_saved: RefCell<String>,
     note_loading: Cell<bool>,
+    /// Where it came from (`sources.rs`).
+    pub source: super::sources::Widgets,
     copies_group: adw::PreferencesGroup,
     copies_list: gtk::ListBox,
     pending: RefCell<Option<glib::SourceId>>,
     /// The entry ids the tags are set on: the selection, or the folder.
-    target: RefCell<Vec<i64>>,
+    pub target: RefCell<Vec<i64>>,
 }
 
 fn row(title: &str) -> adw::ActionRow {
@@ -203,6 +205,8 @@ pub fn build() -> Widgets {
     body.append(&details);
     body.append(&tags_group);
     body.append(&notes_group);
+    let source = super::sources::build();
+    body.append(&source.group);
     body.append(&copies_group);
     let root = gtk::ScrolledWindow::builder().hscrollbar_policy(gtk::PolicyType::Never).child(&body).css_classes(["inspector"]).build();
 
@@ -244,6 +248,7 @@ pub fn build() -> Widgets {
         note_ids: RefCell::new(Vec::new()),
         note_saved: RefCell::new(String::new()),
         note_loading: Cell::new(false),
+        source,
         copies_group,
         copies_list,
         pending: RefCell::new(None),
@@ -308,6 +313,7 @@ impl App {
             }
             if !on {
                 app.save_note();
+                app.save_source();
             }
         });
 
@@ -399,6 +405,7 @@ impl App {
             }
         });
         self.window.add_action(&replace);
+        self.setup_sources();
     }
 
     /// Shows a note for editing, as the note of `ids`.
@@ -596,6 +603,8 @@ impl App {
                 note_snippet: None,
                 beneath: false,
                 rating: None,
+                source: None,
+                source_from_file: false,
                 custom_thumb: false,
                 band: false,
             },
@@ -618,8 +627,9 @@ impl App {
         if !self.br.inspector_split.shows_sidebar() {
             return;
         }
-        // A note being typed belongs to what was shown until now.
+        // A note or source being typed belongs to what was shown until now.
         self.save_note();
+        self.save_source();
         let mut rows = self.selected_rows();
         if rows.is_empty() {
             let (mode, loc) = {
@@ -669,6 +679,7 @@ impl App {
         self.inspect_rating(&rows);
         self.inspect_tags(&rows);
         self.inspect_notes(&rows);
+        self.inspect_source(&rows);
         self.inspect_copies(&rows);
     }
 
@@ -683,6 +694,7 @@ impl App {
         w.tags_group.set_visible(false);
         w.notes_group.set_visible(false);
         w.note_ids.borrow_mut().clear();
+        self.hide_source();
         w.copies_group.set_visible(false);
         w.target.borrow_mut().clear();
     }

@@ -13,6 +13,7 @@ blake3 = "1.8.9"
 globset = { version = "0.4.22", default-features = false }
 gtk = { version = "0.11", package = "gtk4", features = ["v4_14"] }
 image = { version = "0.25", default-features = false, features = ["jpeg", "png", "gif", "webp", "bmp", "tiff", "rayon"] }
+libc = "0.2"
 rayon = "1.11"
 rusqlite = { version = "0.43.0", features = ["bundled"] }
 serde = { version = "1.0.230", features = ["derive"] }

@@ -2,7 +2,7 @@
 //! available.
 
 use super::{App, Listing, Location, Mode};
-use crate::ops;
+use crate::{db, ops};
 use adw::prelude::*;
 use gtk::{gio, glib};
 use std::rc::Rc;
@@ -209,9 +209,8 @@ impl App {
                 app.toast("Open a folder on an attached disk to paste into");
                 return;
             };
-            // Paths: from this catalog's disks, or (another window's) from outside it.
-            let Some((paths, cut)) = super::windows::clipboard() else { return };
-            app.drop_paths(paths, dest, cut);
+            // Catalogger's own Copy/Cut, or files another app copied (`clipboard.rs`).
+            app.paste_clipboard(dest);
         });
         self.action("new-folder", |app| {
             let Some(dest) = app.current_target() else { return };
@@ -219,6 +218,26 @@ impl App {
                 let Some(cat) = app.catalog_dir() else { return };
                 let dest = dest.clone();
                 app.run_op(move || ops::create_folder(&cat, dest.volume_id, &dest.root, &dest.rel, &name));
+            });
+        });
+        self.action("new-file", |app| {
+            let Some(dest) = app.current_target() else { return };
+            app.ask_name("New File", "New File.txt", "Create", move |app, name| {
+                let Some(cat) = app.catalog_dir() else { return };
+                let dest = dest.clone();
+                let rel = ops::join_rel(&dest.rel, ops::validate_name(&name).unwrap_or(&name));
+                app.run_op_then(
+                    move || ops::create_file(&cat, dest.volume_id, &dest.root, &dest.rel, &name),
+                    move |app, out| {
+                        let volume_id = dest.volume_id;
+                        app.apply_outcome(out, true);
+                        // The new file selected, so Enter opens it.
+                        let id = app.state.borrow().catalog.as_ref().and_then(|c| db::entry_by_path(&c.conn, volume_id, &rel).ok().flatten()).map(|e| e.id);
+                        if let Some(id) = id {
+                            app.after_load(move |app| app.select_entry(id));
+                        }
+                    },
+                );
             });
         });
         self.action("rename", |app| {
@@ -272,6 +291,7 @@ impl App {
                 ("win.go-back", &["<Alt>Left"]),
                 ("win.go-forward", &["<Alt>Right"]),
                 ("win.new-folder", &["<Control><Shift>n"]),
+                ("win.new-file", &["<Control><Alt>n"]),
                 ("win.scan-folder", &["F5"]),
                 ("win.open-catalog", &["<Control>o"]),
                 ("win.preferences", &["<Control>comma"]),
@@ -307,6 +327,7 @@ impl App {
             return;
         }
         let n = paths.len();
+        self.files_to_desktop(&paths, cut);
         super::windows::set_clipboard(Some((paths, cut)));
         let what = if n == 1 { "1 item".to_string() } else { format!("{n} items") };
         self.toast(&format!("{what} ready to {}. Open a folder and paste.", if cut { "move" } else { "copy" }));
@@ -321,12 +342,12 @@ impl App {
         if rows.is_empty() || !self.rows_allowed(&rows, super::protect::Op::Remove) {
             return;
         }
-        // Items inside folders, and those with tags or a note.
+        // Items inside folders, and those with tags, a note, a rating or a source.
         let (inside, marked) = {
             let st = self.state.borrow();
             let Some(c) = &st.catalog else { return };
             rows.iter().fold((0i64, 0i64), |(i, m), r| {
-                let own = i64::from(!r.tags.is_empty() || r.note.is_some());
+                let own = i64::from(!r.tags.is_empty() || r.note.is_some() || r.rating.is_some() || r.source.is_some());
                 let (below, below_marked) = if r.is_dir() && r.id.is_some() { crate::db::count_below_marked(&c.conn, r.volume_id, &r.rel).unwrap_or((0, 0)) } else { (0, 0) };
                 (i + below, m + own + below_marked)
             })
@@ -344,7 +365,7 @@ impl App {
         }
         if marked > 0 {
             body += &format!(
-                " {} {} tags or notes. These are removed from the catalog with them{}.",
+                " {} {} tags, notes, ratings or sources. These are removed from the catalog with them{}.",
                 if marked == 1 { "One of them".to_string() } else { format!("{} of them", digits(marked)) },
                 if marked == 1 { "has" } else { "have" },
                 if permanently { "" } else { ", and do not come back when the files are restored from the Trash" }
@@ -469,7 +490,7 @@ impl App {
                 Location::Folder { volume_id, .. } => st.volumes.iter().any(|v| v.vol.id == *volume_id && v.root.is_some()),
                 Location::Nothing => false,
             };
-            (st.catalog.is_some(), super::windows::clipboard().is_some(), st.mode, st.listing, loc_online, !st.volumes.is_empty())
+            (st.catalog.is_some(), self.clipboard_has_files(), st.mode, st.listing, loc_online, !st.volumes.is_empty())
         };
         let browse = mode == Mode::Browse;
         let online_rows = !rows.is_empty() && rows.iter().all(|r| self.volume(r.volume_id).is_some_and(|v| v.root.is_some()));
@@ -535,9 +556,11 @@ impl App {
         self.set_enabled("cut", online_rows);
         self.set_enabled("paste", target && clip);
         self.set_enabled("new-folder", target);
+        self.set_enabled("new-file", target);
         self.set_enabled("rename", rows.len() == 1 && online_rows);
         self.set_enabled("trash", online_rows);
         self.set_enabled("delete", online_rows);
+        self.update_roost_props_actions(has_catalog); // roost-props (temporary)
         self.set_enabled(
             "scan-selected",
             online_rows && rows.iter().any(|r| r.kind == crate::db::KIND_DIR && r.id.is_some()),

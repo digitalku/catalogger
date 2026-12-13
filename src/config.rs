@@ -38,6 +38,8 @@ pub struct Config {
     pub backup_dirs: HashMap<String, PathBuf>,
     /// The app chosen in Catalogger per content type.
     pub default_apps: HashMap<String, ChosenApp>,
+    /// The list view's columns shown besides Name (`ui::columns::OPTIONAL`).
+    pub columns: Vec<String>,
 }
 
 /// An app chosen with "Always use": its desktop id, and its name to show.
@@ -76,6 +78,10 @@ pub struct SavedTabs {
     pub selected: usize,
 }
 
+/// The list columns shown at first besides Name; Source is turned on from
+/// the Columns menu.
+pub const DEFAULT_COLUMNS: &[&str] = &["Size", "Modified", "Rating"];
+
 impl Default for Config {
     fn default() -> Self {
         Self {
@@ -94,6 +100,7 @@ impl Default for Config {
             folder_covers: true,
             backup_dirs: HashMap::new(),
             default_apps: HashMap::new(),
+            columns: DEFAULT_COLUMNS.iter().map(|c| c.to_string()).collect(),
         }
     }
 }
@@ -138,9 +145,9 @@ impl Config {
     /// Preferences. How this window shows its files (view, zoom, inspector,
     /// hidden files, size) stays its own.
     pub fn adopt(&mut self, other: &Config) {
-        let keep = (self.view.clone(), self.width, self.height, self.inspector, self.grid_zoom, self.list_zoom, self.show_hidden);
+        let keep = (self.view.clone(), self.width, self.height, self.inspector, self.grid_zoom, self.list_zoom, self.show_hidden, self.columns.clone());
         *self = other.clone();
-        (self.view, self.width, self.height, self.inspector, self.grid_zoom, self.list_zoom, self.show_hidden) = keep;
+        (self.view, self.width, self.height, self.inspector, self.grid_zoom, self.list_zoom, self.show_hidden, self.columns) = keep;
     }
 
     pub fn add_recent(&mut self, p: &Path) {

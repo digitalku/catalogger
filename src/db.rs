@@ -18,7 +18,7 @@ pub fn is_dir_kind(kind: i64) -> bool {
     kind == KIND_DIR || kind == KIND_EXCLUDED
 }
 
-pub const SCHEMA_VERSION: i64 = 10;
+pub const SCHEMA_VERSION: i64 = 11;
 
 /// Folders listed but never indexed in a new catalog. The owner can remove them.
 pub const DEFAULT_EXCLUDES: &[&str] = &[
@@ -348,6 +348,36 @@ fn migrate(conn: &Connection) -> Result<()> {
              COMMIT;",
         )?;
     }
+    if version < 11 {
+        // Where an item came from (a link, or any text): typed, or read from
+        // the file's own `user.xdg.origin.url` (`from_file`). An empty `url`
+        // is a source cleared by hand: shown as none, and the file's own is
+        // not read into it again.
+        conn.execute_batch(
+            "BEGIN;
+             CREATE TABLE sources (
+               entry_id INTEGER PRIMARY KEY REFERENCES entries(id) ON DELETE CASCADE,
+               url TEXT NOT NULL,
+               from_file INTEGER NOT NULL DEFAULT 0,
+               updated_at INTEGER NOT NULL
+             );
+             CREATE VIRTUAL TABLE sources_fts USING fts5 (
+               url, content = 'sources', content_rowid = 'entry_id', tokenize = 'trigram'
+             );
+             CREATE TRIGGER sources_ai AFTER INSERT ON sources BEGIN
+               INSERT INTO sources_fts (rowid, url) VALUES (new.entry_id, new.url);
+             END;
+             CREATE TRIGGER sources_ad AFTER DELETE ON sources BEGIN
+               INSERT INTO sources_fts (sources_fts, rowid, url) VALUES ('delete', old.entry_id, old.url);
+             END;
+             CREATE TRIGGER sources_au AFTER UPDATE ON sources BEGIN
+               INSERT INTO sources_fts (sources_fts, rowid, url) VALUES ('delete', old.entry_id, old.url);
+               INSERT INTO sources_fts (rowid, url) VALUES (new.entry_id, new.url);
+             END;
+             PRAGMA user_version = 11;
+             COMMIT;",
+        )?;
+    }
     Ok(())
 }
 
@@ -429,7 +459,6 @@ pub fn volumes(conn: &Connection) -> Result<Vec<Volume>> {
     rows.collect()
 }
 
-#[cfg(test)]
 pub fn volume(conn: &Connection, id: i64) -> Result<Option<Volume>> {
     conn.query_row(&format!("SELECT {VOLUME_COLS} FROM volumes WHERE id = ?1"), [id], volume_from_row)
         .optional()
@@ -594,7 +623,7 @@ pub fn remove_volume(conn: &Connection, id: i64) -> Result<()> {
 }
 
 /// What removing a volume loses: files (and links), folders, entries with
-/// tags or a note, and identical sets with a copy on it.
+/// tags, a note, a rating or a source, and identical sets with a copy on it.
 pub fn volume_losses(conn: &Connection, id: i64) -> Result<(i64, i64, i64, i64)> {
     let (files, folders): (i64, i64) = conn.query_row(
         "SELECT COALESCE(SUM(kind IN (0, 3)), 0), COALESCE(SUM(kind IN (1, 2, 4) AND path <> ''), 0) FROM entries WHERE volume_id = ?1",
@@ -603,7 +632,8 @@ pub fn volume_losses(conn: &Connection, id: i64) -> Result<(i64, i64, i64, i64)>
     )?;
     let marked: i64 = conn.query_row(
         "SELECT COUNT(*) FROM entries e WHERE e.volume_id = ?1
-           AND (EXISTS (SELECT 1 FROM entry_tags t WHERE t.entry_id = e.id) OR EXISTS (SELECT 1 FROM notes n WHERE n.entry_id = e.id))",
+           AND (EXISTS (SELECT 1 FROM entry_tags t WHERE t.entry_id = e.id) OR EXISTS (SELECT 1 FROM notes n WHERE n.entry_id = e.id)
+                OR EXISTS (SELECT 1 FROM ratings r WHERE r.entry_id = e.id) OR EXISTS (SELECT 1 FROM sources o WHERE o.entry_id = e.id AND o.url <> ''))",
         [id],
         |r| r.get(0),
     )?;
@@ -926,13 +956,14 @@ pub fn delete_below(conn: &Connection, volume_id: i64, path: &str) -> Result<Vec
 }
 
 /// How many entries are below the folder `path`, and how many of them have
-/// tags or a note.
+/// tags, a note, a rating or a source.
 pub fn count_below_marked(conn: &Connection, volume_id: i64, path: &str) -> Result<(i64, i64)> {
     let (lo, hi) = below_range(path);
     conn.query_row(
         "SELECT count(*),
                 coalesce(sum(EXISTS (SELECT 1 FROM entry_tags t WHERE t.entry_id = e.id)
-                          OR EXISTS (SELECT 1 FROM notes n WHERE n.entry_id = e.id)), 0)
+                          OR EXISTS (SELECT 1 FROM notes n WHERE n.entry_id = e.id)
+                          OR EXISTS (SELECT 1 FROM ratings r WHERE r.entry_id = e.id) OR EXISTS (SELECT 1 FROM sources o WHERE o.entry_id = e.id AND o.url <> '')), 0)
          FROM entries e WHERE e.volume_id = ?1 AND e.path > ?2 AND e.path < ?3",
         params![volume_id, lo, hi],
         |r| Ok((r.get(0)?, r.get(1)?)),
@@ -1050,8 +1081,9 @@ pub fn max_entry_id(conn: &Connection) -> Result<i64> {
 }
 
 /// Before the entries of `path` not seen in this scan (`generation`) are
-/// forgotten: the tags and note of each that has exactly one look-alike
-/// (kind, size, mtime) among the entries added since `max_before` move to it,
+/// forgotten: the tags, note, rating and source of each that has exactly one
+/// look-alike (kind, size, mtime) among the entries added since `max_before`
+/// move to it,
 /// so a file renamed or moved outside Catalogger keeps them. Ambiguous
 /// matches carry nothing.
 pub fn carry_marks(conn: &Connection, volume_id: i64, path: &str, generation: i64, max_before: i64) -> Result<usize> {
@@ -1060,7 +1092,8 @@ pub fn carry_marks(conn: &Connection, volume_id: i64, path: &str, generation: i6
          JOIN entries n ON n.volume_id = s.volume_id AND n.id > ?4 AND n.kind = s.kind
                        AND n.size = s.size AND n.mtime IS s.mtime
          WHERE s.volume_id = ?1 AND s.generation < ?3 AND {}
-           AND (EXISTS (SELECT 1 FROM entry_tags WHERE entry_id = s.id) OR EXISTS (SELECT 1 FROM notes WHERE entry_id = s.id))",
+           AND (EXISTS (SELECT 1 FROM entry_tags WHERE entry_id = s.id) OR EXISTS (SELECT 1 FROM notes WHERE entry_id = s.id)
+                OR EXISTS (SELECT 1 FROM ratings WHERE entry_id = s.id) OR EXISTS (SELECT 1 FROM sources WHERE entry_id = s.id))",
         subtree_cond(2).replace("path", "s.path")
     ))?;
     let pairs: Vec<(i64, i64)> = st.query_map(params![volume_id, path, generation, max_before], |r| Ok((r.get(0)?, r.get(1)?)))?.collect::<Result<_>>()?;
@@ -1071,6 +1104,14 @@ pub fn carry_marks(conn: &Connection, volume_id: i64, path: &str, generation: i6
             conn.execute("UPDATE OR IGNORE entry_tags SET entry_id = ?2 WHERE entry_id = ?1", params![s, n])?;
             conn.execute("UPDATE OR IGNORE notes SET entry_id = ?2 WHERE entry_id = ?1", params![s, n])?;
             conn.execute("UPDATE OR IGNORE ratings SET entry_id = ?2 WHERE entry_id = ?1", params![s, n])?;
+            // The new entry may have read its file's own source; a typed one
+            // (or one cleared by hand) wins.
+            conn.execute(
+                "DELETE FROM sources WHERE entry_id = ?2 AND from_file = 1
+                   AND EXISTS (SELECT 1 FROM sources WHERE entry_id = ?1 AND from_file = 0)",
+                params![s, n],
+            )?;
+            conn.execute("UPDATE OR IGNORE sources SET entry_id = ?2 WHERE entry_id = ?1", params![s, n])?;
             moved += 1;
         }
     }
@@ -1078,9 +1119,23 @@ pub fn carry_marks(conn: &Connection, volume_id: i64, path: &str, generation: i6
 }
 
 /// Gives the entries copied from `from` (volume, path) to `to` the tags,
-/// notes and ratings of their originals, matched by their path below the
-/// copied item.
+/// notes, ratings and sources of their originals, matched by their path
+/// below the copied item. What a copy has already is kept, but a source it
+/// read from its own file gives way to the original's.
 pub fn copy_marks(conn: &Connection, from: (i64, &str), to: (i64, &str)) -> Result<()> {
+    conn.execute(
+        &format!(
+            "INSERT INTO sources (entry_id, url, from_file, updated_at)
+             SELECT d.id, t.url, t.from_file, t.updated_at FROM sources t
+             JOIN entries s ON s.id = t.entry_id
+             JOIN entries d ON d.volume_id = ?3 AND d.path = ?4 || substr(s.path, length(?2) + 1)
+             WHERE s.volume_id = ?1 AND {}
+             ON CONFLICT (entry_id) DO UPDATE SET url = excluded.url, from_file = excluded.from_file, updated_at = excluded.updated_at
+             WHERE sources.from_file = 1",
+            subtree_cond(2).replace("path", "s.path")
+        ),
+        params![from.0, from.1, to.0, to.1],
+    )?;
     conn.execute(
         &format!(
             "INSERT OR IGNORE INTO ratings (entry_id, stars, updated_at)
@@ -1114,6 +1169,42 @@ pub fn copy_marks(conn: &Connection, from: (i64, &str), to: (i64, &str)) -> Resu
         ),
         params![from.0, from.1, to.0, to.1],
     )?;
+    Ok(())
+}
+
+/// Gives one entry the marks of another (a merge): tags are joined; the
+/// note, rating and source are `from`'s where `to` has none, or with
+/// `incoming_wins` wherever `from` has one (a source read from the file is
+/// always replaced, as in `copy_marks`).
+pub fn merge_marks(conn: &Connection, from: i64, to: i64, incoming_wins: bool) -> Result<()> {
+    // An upsert, not INSERT OR REPLACE, so the notes' search triggers run.
+    let wins = |set: &str| if incoming_wins { format!("DO UPDATE SET {set}, updated_at = excluded.updated_at") } else { "DO NOTHING".into() };
+    conn.execute(
+        &format!("INSERT INTO ratings (entry_id, stars, updated_at) SELECT ?2, stars, updated_at FROM ratings WHERE entry_id = ?1 ON CONFLICT (entry_id) {}", wins("stars = excluded.stars")),
+        params![from, to],
+    )?;
+    conn.execute(
+        &format!("INSERT INTO notes (entry_id, text, updated_at) SELECT ?2, text, updated_at FROM notes WHERE entry_id = ?1 ON CONFLICT (entry_id) {}", wins("text = excluded.text")),
+        params![from, to],
+    )?;
+    conn.execute("INSERT OR IGNORE INTO entry_tags (entry_id, tag_id) SELECT ?2, tag_id FROM entry_tags WHERE entry_id = ?1", params![from, to])?;
+    conn.execute(
+        &format!(
+            "INSERT INTO sources (entry_id, url, from_file, updated_at)
+             SELECT ?2, url, from_file, updated_at FROM sources WHERE entry_id = ?1
+             ON CONFLICT (entry_id) DO UPDATE SET url = excluded.url, from_file = excluded.from_file, updated_at = excluded.updated_at
+             WHERE {}",
+            if incoming_wins { "excluded.url <> '' OR sources.from_file = 1" } else { "sources.from_file = 1" }
+        ),
+        params![from, to],
+    )?;
+    Ok(())
+}
+
+/// Forgets an entry's hashes (its content changed under the same size and
+/// time, as a replaced file can).
+pub fn clear_hashes(conn: &Connection, id: i64) -> Result<()> {
+    conn.prepare_cached("UPDATE entries SET quick_hash = NULL, content_hash = NULL, inode = NULL WHERE id = ?1")?.execute([id])?;
     Ok(())
 }
 
@@ -1176,6 +1267,85 @@ pub fn rating_counts(conn: &Connection) -> Result<[i64; 5]> {
 /// An SQL condition (on `entries e`): rated `min` stars or more.
 pub fn rated_at_least(min: u8) -> String {
     format!("e.id IN (SELECT entry_id FROM ratings WHERE stars >= {})", min.clamp(1, 5))
+}
+
+// ---- sources ----------------------------------------------------------------
+
+/// Where an item came from, as stored.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Source {
+    /// Empty: cleared by hand (shown as none).
+    pub url: String,
+    /// Read from the file's own attributes, not typed.
+    pub from_file: bool,
+}
+
+/// The stored sources of each of `entry_ids` that has a row, cleared ones
+/// (empty) included.
+pub fn sources_of(conn: &Connection, entry_ids: &[i64]) -> Result<std::collections::HashMap<i64, Source>> {
+    let mut st = conn.prepare_cached("SELECT url, from_file FROM sources WHERE entry_id = ?1")?;
+    let mut out = std::collections::HashMap::new();
+    for id in entry_ids {
+        if let Some(s) = st.query_row([id], |r| Ok(Source { url: r.get(0)?, from_file: r.get(1)? })).optional()? {
+            out.insert(*id, s);
+        }
+    }
+    Ok(out)
+}
+
+/// Types the same source on entries (trimmed). A blank one clears it: an
+/// entry that had a source keeps an empty row, so its file's own is not
+/// read into it again.
+pub fn set_source(conn: &Connection, entry_ids: &[i64], text: &str) -> Result<()> {
+    let text = text.trim();
+    in_tx(conn, |tx| {
+        let mut clear = tx.prepare_cached("UPDATE sources SET url = '', from_file = 0, updated_at = ?2 WHERE entry_id = ?1 AND (url <> '' OR from_file = 1)")?;
+        let mut put = tx.prepare_cached(
+            "INSERT INTO sources (entry_id, url, from_file, updated_at) VALUES (?1, ?2, 0, ?3)
+             ON CONFLICT (entry_id) DO UPDATE SET url = excluded.url, from_file = 0, updated_at = excluded.updated_at
+             WHERE sources.url <> excluded.url OR sources.from_file = 1",
+        )?;
+        for id in entry_ids {
+            if text.is_empty() {
+                clear.execute(params![id, now()])?;
+            } else {
+                put.execute(params![id, text, now()])?;
+            }
+        }
+        Ok(())
+    })
+}
+
+/// Puts back sources as `sources_of` gave them before a change (`None`:
+/// no row).
+pub fn restore_sources(conn: &Connection, before: &[(i64, Option<Source>)]) -> Result<()> {
+    in_tx(conn, |tx| {
+        let mut del = tx.prepare_cached("DELETE FROM sources WHERE entry_id = ?1")?;
+        let mut put = tx.prepare_cached(
+            "INSERT INTO sources (entry_id, url, from_file, updated_at) VALUES (?1, ?2, ?3, ?4)
+             ON CONFLICT (entry_id) DO UPDATE SET url = excluded.url, from_file = excluded.from_file, updated_at = excluded.updated_at",
+        )?;
+        for (id, s) in before {
+            match s {
+                None => del.execute([id])?,
+                Some(s) => put.execute(params![id, s.url, s.from_file, now()])?,
+            };
+        }
+        Ok(())
+    })
+}
+
+/// The source a file says it came from (its attributes), for its entry: set
+/// when it has none, or replaces one read from the file before; a typed or
+/// cleared source stays.
+pub fn source_from_file(conn: &Connection, entry_id: i64, url: &str) -> Result<()> {
+    conn.prepare_cached(
+        "INSERT INTO sources (entry_id, url, from_file, updated_at) VALUES (?1, ?2, 1, ?3)
+         ON CONFLICT (entry_id) DO UPDATE SET url = excluded.url, updated_at = excluded.updated_at
+         WHERE sources.from_file = 1 AND sources.url <> excluded.url",
+    )?
+    .execute(params![entry_id, url, now()])?;
+    Ok(())
 }
 
 // ---- notes ------------------------------------------------------------------
@@ -1697,6 +1867,17 @@ fn query_sql(node: &crate::query::Node, args: &mut Vec<rusqlite::types::Value>) 
         Node::Term(Term::Is(Flag::Tagged)) => "e.id IN (SELECT entry_id FROM entry_tags)".into(),
         Node::Term(Term::Is(Flag::Untagged)) => "e.id NOT IN (SELECT entry_id FROM entry_tags)".into(),
         Node::Term(Term::Is(Flag::Noted)) => "e.id IN (SELECT entry_id FROM notes)".into(),
+        Node::Term(Term::Source(t)) => {
+            if t.chars().count() < 3 {
+                args.push(format!("%{}%", like_escape(t)).into());
+                "e.id IN (SELECT entry_id FROM sources WHERE url LIKE ? ESCAPE '\\')".into()
+            } else {
+                args.push(fts_phrase(t).into());
+                "e.id IN (SELECT rowid FROM sources_fts WHERE sources_fts MATCH ?)".into()
+            }
+        }
+        Node::Term(Term::Is(Flag::Sourced)) => "e.id IN (SELECT entry_id FROM sources WHERE url <> '')".into(),
+        Node::Term(Term::Is(Flag::Unsourced)) => "e.id NOT IN (SELECT entry_id FROM sources WHERE url <> '')".into(),
         Node::Term(Term::Is(Flag::Rated)) => "e.id IN (SELECT entry_id FROM ratings)".into(),
         Node::Term(Term::Is(Flag::Unrated)) => "e.id NOT IN (SELECT entry_id FROM ratings)".into(),
         Node::Term(Term::Rating(cmp, n)) => {
@@ -2167,5 +2348,74 @@ mod tests {
         assert_eq!(rating_counts(&c).unwrap(), [0, 0, 0, 0, 1]);
         set_rating(&c, &[a2], None).unwrap();
         assert_eq!(rating_counts(&c).unwrap(), [0; 5]);
+    }
+
+    #[test]
+    fn sources_set_undo_search_carry_copy() {
+        let (_d, c, v) = setup();
+        let root = upsert_entry(&c, v, None, "", "", KIND_DIR, 0, None, 1).unwrap();
+        let trip = upsert_entry(&c, v, Some(root), "Trip", "Trip", KIND_DIR, 0, None, 1).unwrap();
+        let a = upsert_entry(&c, v, Some(trip), "a.jpg", "Trip/a.jpg", KIND_FILE, 10, Some(5), 1).unwrap();
+        let b = upsert_entry(&c, v, Some(trip), "b.jpg", "Trip/b.jpg", KIND_FILE, 20, Some(5), 1).unwrap();
+        let only_rated = upsert_entry(&c, v, Some(root), "r.png", "r.png", KIND_FILE, 30, Some(7), 1).unwrap();
+        let names = |q: &str| search(&c, q, None, None, false, 10).unwrap().into_iter().map(|e| e.name).collect::<Vec<_>>();
+        let src = |id: i64| sources_of(&c, &[id]).unwrap().remove(&id);
+        let typed = |u: &str| Some(Source { url: u.into(), from_file: false });
+        let read = |u: &str| Some(Source { url: u.into(), from_file: true });
+
+        // Read from the file; typed over it; a file never replaces typed.
+        source_from_file(&c, a, "https://cdn.example.com/a.jpg").unwrap();
+        assert_eq!(src(a), read("https://cdn.example.com/a.jpg"));
+        source_from_file(&c, a, "https://cdn.example.com/a2.jpg").unwrap();
+        assert_eq!(src(a), read("https://cdn.example.com/a2.jpg"));
+        set_source(&c, &[a], "  https://www.pinterest.com/pin/1  ").unwrap();
+        source_from_file(&c, a, "https://cdn.example.com/a.jpg").unwrap();
+        assert_eq!(src(a), typed("https://www.pinterest.com/pin/1"));
+        // Cleared by hand: an empty row the file does not fill again; an
+        // item that never had one gets no row.
+        source_from_file(&c, b, "https://example.org/b").unwrap();
+        set_source(&c, &[b, trip], "").unwrap();
+        assert_eq!(src(b), typed(""));
+        assert_eq!(src(trip), None);
+        source_from_file(&c, b, "https://example.org/b").unwrap();
+        assert_eq!(src(b), typed(""));
+
+        // Several at once, then Undo.
+        let before: Vec<(i64, Option<Source>)> = [a, b, trip].iter().map(|&id| (id, src(id))).collect();
+        set_source(&c, &[a, b, trip], "Budi's phone").unwrap();
+        assert_eq!(names("source:\"budi's\""), vec!["a.jpg", "b.jpg", "Trip"]);
+        restore_sources(&c, &before).unwrap();
+        assert_eq!(src(a), typed("https://www.pinterest.com/pin/1"));
+        assert_eq!(src(b), typed(""));
+        assert_eq!(src(trip), None);
+
+        // Search: `source:` (trigram, LIKE when short, colons in the value),
+        // flags; plain words do not look in sources.
+        assert_eq!(names("source:pinterest"), vec!["a.jpg"]);
+        assert_eq!(names("source:https://www.pinterest.com/pin"), vec!["a.jpg"]);
+        assert_eq!(names("source:pi"), vec!["a.jpg"]);
+        assert!(names("pinterest").is_empty());
+        assert_eq!(names("is:sourced"), vec!["a.jpg"]);
+        assert_eq!(names("is:unsourced -source:pin"), vec!["b.jpg", "r.png", "Trip"]);
+
+        // Copied: the copy gets the original's, over what its file said.
+        let trip2 = upsert_entry(&c, v, Some(root), "Trip 2", "Trip 2", KIND_DIR, 0, None, 1).unwrap();
+        let a2 = upsert_entry(&c, v, Some(trip2), "a.jpg", "Trip 2/a.jpg", KIND_FILE, 10, Some(5), 1).unwrap();
+        source_from_file(&c, a2, "https://cdn.example.com/a.jpg").unwrap();
+        copy_marks(&c, (v, "Trip"), (v, "Trip 2")).unwrap();
+        assert_eq!(src(a2), typed("https://www.pinterest.com/pin/1"));
+
+        // Renamed outside: the source moves to the one look-alike, over what
+        // the new entry read; an item with only a rating keeps it too.
+        set_rating(&c, &[only_rated], Some(4)).unwrap();
+        let before = max_entry_id(&c).unwrap();
+        c.execute("UPDATE entries SET generation = 2 WHERE id NOT IN (?1, ?2)", [a, only_rated]).unwrap();
+        let moved = upsert_entry(&c, v, Some(root), "moved.jpg", "moved.jpg", KIND_FILE, 10, Some(5), 2).unwrap();
+        source_from_file(&c, moved, "https://cdn.example.com/a.jpg").unwrap();
+        let renamed = upsert_entry(&c, v, Some(root), "q.png", "q.png", KIND_FILE, 30, Some(7), 2).unwrap();
+        assert_eq!(carry_marks(&c, v, "", 2, before).unwrap(), 2);
+        delete_stale(&c, v, "", 2).unwrap();
+        assert_eq!(src(moved), typed("https://www.pinterest.com/pin/1"));
+        assert_eq!(ratings_of(&c, &[renamed]).unwrap()[&renamed], 4);
     }
 }

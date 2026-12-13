@@ -303,7 +303,8 @@ impl CatalogDir {
         step("Tidying the search indexes…");
         conn.execute_batch(
             "INSERT INTO entries_fts(entries_fts) VALUES ('optimize');
-             INSERT INTO notes_fts(notes_fts) VALUES ('optimize');",
+             INSERT INTO notes_fts(notes_fts) VALUES ('optimize');
+             INSERT INTO sources_fts(sources_fts) VALUES ('optimize');",
         )
         .map_err(e)?;
 
@@ -499,6 +500,7 @@ mod tests {
         db::set_tag(&conn, &[photo], tag, true).unwrap();
         db::set_note(&conn, &[photo], "sunset at the beach").unwrap();
         db::set_rating(&conn, &[photo], Some(5)).unwrap();
+        db::set_source(&conn, &[photo], "https://example.com/photo").unwrap();
         let kind = dir.write_thumb(keep, photo, false, b"chosen").unwrap();
         db::set_custom_thumb(&conn, photo, Some(kind)).unwrap();
         // A big disk, then removed: its rows leave unused pages behind.
@@ -536,6 +538,7 @@ mod tests {
         assert!(e.thumb_custom && fs::read(dir.thumb_path(keep, photo, kind).unwrap()).unwrap() == b"chosen");
         assert_eq!(db::tags_of(&conn, &[photo]).unwrap()[&photo].len(), 1);
         assert_eq!(db::ratings_of(&conn, &[photo]).unwrap()[&photo], 5);
+        assert_eq!(db::sources_of(&conn, &[photo]).unwrap()[&photo].url, "https://example.com/photo");
         let names = |q: &str| db::search(&conn, q, None, None, false, 10).unwrap().into_iter().map(|e| e.name).collect::<Vec<_>>();
         assert_eq!(names("sunset"), vec!["bali.jpg"]);
         assert_eq!(names("bali"), vec!["bali.jpg"]);

@@ -56,7 +56,8 @@ Built and verified (unit tests + headless snapshots):
   ones until switched on): dot folders stay listed, not indexed.
 - Show Hidden Files (off by default; Ctrl+H, folder menu, Preferences →
   Application): dot names hidden from folders, subfolder contents and search.
-- Identical Files chooses the newest copy to keep by default.
+- Identical Files chooses the copy modified longest ago to keep by default
+  (the owner's choice 2026-12-13; it was the newest before).
 - 2026-12-12: writes during a scan wait for its commit (BEGIN IMMEDIATE; no
   more "database is locked"); a running scan follows new excludes; the scan
   can exclude a folder at once; the Add dialog lists top folders
@@ -93,7 +94,7 @@ Built and verified (unit tests + headless snapshots):
   name (grid). The file type filter (folders, subfolder contents, search),
   chips, kept per history place; long lists get thumbnails by scroll position.
 - 2026-12-13, the six plans of the day built (tests, headless snapshots;
-  not committed): a divider across the grid for subfolder contents; star
+  released in 0.2.0): a divider across the grid for subfolder contents; star
   ratings (schema v8: inspector, keys 0–5, item menu, list column, sidebar
   Ratings group, "★★★★ and up" in the filter, `rating:` / `is:rated`
   search, Undo); custom thumbnails (schema v9: from the clipboard or a file,
@@ -106,6 +107,52 @@ Built and verified (unit tests + headless snapshots):
   desktop action `--new-window`); Clean Up Catalog (Preferences →
   Maintenance: check, search index tidy, unused thumbnails, compact; offered
   after a big removal).
+- 2026-12-13 (after 0.2.0, committed, not pushed): a double click that sometimes
+  did nothing (the row was redrawn between the presses, e.g. a thumbnail or
+  cover just read, and GTK lost the count) is now counted by the view
+  (`ui/dblclick.rs`), by event times, so a busy window no longer loses it
+  either. The owner tried it with `cargo run`: normal clicks work; the busy
+  case is not tried yet. Rename selects the name without its extension
+  again (the dialog's focus selected all of it; `ask_name`), checked in a
+  headless snapshot. New File… (Ctrl+Alt+N, folder menus: empty file,
+  `New File.txt`, selected after) and Copy/Cut/Paste with other apps
+  (`ui/clipboard.rs`) built with the plans' defaults; checked headless
+  (another GTK app's copy and cut pasted in, Catalogger's cut read by it),
+  not yet with the real Files.
+- 2026-12-13 (after 0.2.0, committed, not pushed): **Source** built from its plan
+  with the proposed defaults (the owner: "kerjakan rencana source dengan
+  default yang diusulkan"): schema v11 (`sources`, `sources_fts`), the
+  inspector's Source field (several items, Undo), Open Source / Copy Source
+  Address, a Source list column hidden at first with a new Columns menu
+  (header right click, folder menu), `source:` / `is:sourced` search, kept
+  through copies and outside renames, and filled from files' own
+  `user.xdg.origin.url` (Chrome, wget, yt-dlp; Firefox writes none) by
+  scans, folder sync and Catalogger's copies, which carry the attribute
+  along. Checked by unit tests (attributes on tmpfs and ext4) and headless
+  snapshots; opening a link (portal / browser) and the header right-click
+  menu need a real desktop. `carry_marks` now also carries an item with
+  only a rating (it lost it before); delete and remove questions count
+  ratings and sources as marks. Not one file on this machine carries the
+  attribute today (Firefox).
+- 2026-12-13 (after 0.2.0, committed, not pushed): **merging folders** built from
+  its plan with the defaults (the owner: "kerjakan semua dengan jawaban
+  bawaan"). A paste or drop whose names are taken asks first: Cancel /
+  Keep Both / Merge, with “Files with the same name”: Rename (default),
+  Replace, Skip; files alone: Skip / Replace / Rename. Merged items keep
+  tags, notes, ratings, sources, thumbnails and hashes; a merged move
+  removes the source folder only once empty; Replace writes beside and
+  renames over. Unit tests (copy, move, another disk, from outside, Skip,
+  a stopped Replace, catalog folders) and headless (both questions, Merge
+  with Skip, Replace, Keep Both, Cancel); not yet with a real mouse drag.
+- 2026-12-13 (after 0.2.0, committed, not pushed): **Import File Properties…**,
+  temporary (the owner: "ikut semua jawaban bawaan, kerjakan"): a folder's
+  menus read Roost Electron's new **Export file properties…** (tags, source,
+  note, timeline into the note, subtitles written beside their files); every
+  file must be found or nothing changes (Import Stopped lists them). Format
+  and removal in `ARCHITECTURE.md`; the Roost half is in `../roost-electron`
+  (ADR-0081, committed there, not pushed). Checked by unit tests and a headless run
+  (the stop dialog, tags, note, `film.srt` written and cataloged); the file
+  chooser needs a real desktop.
 - Identical files (schema v3): staged hashing as the last phase of a scan (no
   job of its own), notice with the scan's toast, sidebar row, Review window
   (keep one with byte check / ignore), badge, smallest size in Preferences.
@@ -163,7 +210,7 @@ tried for its band and dropped: they crash GTK 4.22 when the rows change
 (`ARCHITECTURE.md`). The six plans written the same day were built on the
 owner's word ("kerjakan semua perencanaan tadi"), in this order: grid
 divider, ratings, custom thumbnails, folder covers, smoother loading,
-several windows. Nothing of it is committed yet. Needs a real desktop
+several windows, all released in 0.2.0. Needs a real desktop
 (`cargo run`): keys 0–5, Set Thumbnail from Clipboard and from File… (the
 headless check sets a file directly), Open in New Window on a recent row,
 the desktop icon's New Window, dragging between windows, closing a window

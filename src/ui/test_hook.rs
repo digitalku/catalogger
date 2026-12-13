@@ -29,6 +29,8 @@
 //! itag:NAME            type NAME in the inspector's tag field and press Enter
 //! untag:NAME           take tag NAME off what the inspector shows (its ×)
 //! note:TEXT            type TEXT as the note in the inspector (\n: new line) and save it
+//! source:TEXT          type TEXT as the source in the inspector and save it
+//! columns:A,B          the list columns shown besides Name (Size, Modified, Rating, Source)
 //! unselect             clear the selection
 //! showtag:NAME         list what carries the tag NAME
 //! keep:N               keep copy N of the first set of identical files, trash the rest
@@ -54,7 +56,9 @@
 //! tagspage             open the Tags page
 //! tagchoose:A,B         choose tags A and B on the Tags page
 //! tp:ACTION[:ARG]       run a Tags page action (show, rename, delete, color:red, …)
-//! dialogtext:TEXT    type TEXT into the first entry of the alert on top
+//! dialogtext:TEXT    type TEXT into the first entry (or entry row) of the alert on top
+//! roostprops:PATH     Import File Properties from PATH into the folder on screen (roost-props, temporary)
+//! combo:N          choose item N of the first combo row of the alert on top
 //! suggestions        print what the search field offers
 //! pathbar              print whether the path bar is shown
 //! quit                 close the window
@@ -279,6 +283,22 @@ pub fn start(app: &Rc<App>) {
                     app.insp.note_view.buffer().set_text(&arg.replace("\\n", "\n"));
                     app.save_note();
                 }
+                "source" => {
+                    // Typed into the inspector's Source and saved (after
+                    // `action:source-replace-all;respond:ok` too).
+                    if !app.br.inspector_split.shows_sidebar() {
+                        app.show_inspector();
+                    }
+                    app.insp.source.entry.set_text(arg);
+                    app.save_source();
+                }
+                "columns" => {
+                    // The list columns shown besides Name, e.g. `Size,Source`.
+                    let on: Vec<&str> = arg.split(',').map(str::trim).collect();
+                    for c in super::columns::OPTIONAL {
+                        app.show_column(c, on.contains(c));
+                    }
+                }
                 "unselect" => {
                     app.br.selection.unselect_all();
                 }
@@ -377,6 +397,16 @@ pub fn start(app: &Rc<App>) {
                     }
                 }
                 "tagspage" => app.open_tags_page(),
+                // roost-props (temporary): import an export into the folder on screen (no chooser).
+                "roostprops" => {
+                    let here = match &app.state.borrow().location {
+                        super::Location::Folder { volume_id, rel } => Some((*volume_id, rel.clone())),
+                        _ => None,
+                    };
+                    if let Some((v, rel)) = here {
+                        app.import_properties(v, rel, PathBuf::from(arg));
+                    }
+                }
                 "tagchoose" => {
                     // Chooses the listed tags named (comma separated) on the Tags page.
                     let names: Vec<String> = arg.split(',').map(|n| n.trim().to_lowercase()).collect();
@@ -410,10 +440,21 @@ pub fn start(app: &Rc<App>) {
                         v.editable
                     );
                 }
-                "dialogtext" => {
-                    // Types into the first entry row of the alert on top.
-                    let row = app.window.visible_dialog().and_downcast::<adw::AlertDialog>().and_then(|d| d.extra_child()).and_then(|c| c.first_child()).and_downcast::<adw::EntryRow>();
+                "combo" => {
+                    // Chooses item N of the first combo row of the alert on top.
+                    let row = app.window.visible_dialog().and_downcast::<adw::AlertDialog>().and_then(|d| d.extra_child()).and_then(|c| c.first_child()).and_downcast::<adw::ComboRow>();
                     if let Some(r) = row {
+                        r.set_selected(arg.parse().unwrap_or(0));
+                        eprintln!("catalogger: combo {}", r.selected());
+                    }
+                }
+                "dialogtext" => {
+                    // Types into the first entry row of the alert on top, or
+                    // its entry (a name asked for: `ask_name`).
+                    let extra = app.window.visible_dialog().and_downcast::<adw::AlertDialog>().and_then(|d| d.extra_child());
+                    if let Some(e) = extra.as_ref().and_then(|c| c.downcast_ref::<gtk::Entry>()) {
+                        e.set_text(arg);
+                    } else if let Some(r) = extra.and_then(|c| c.first_child()).and_downcast::<adw::EntryRow>() {
                         r.set_text(arg);
                     }
                 }

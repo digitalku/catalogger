@@ -50,7 +50,7 @@ ids listed twice, the header)
 `backup:PARENT` `restore:FOLDER` `restorenew:BACKUP>PARENT` (no folder
 chooser) `locate:N|FOLDER` `keepall` (Identical Files' all-sets button)
 `snapfast:NAME` (40 ms after the step before, for an operation's box)
-`rate:N` (the selection; 0 removes) `ratingrow:N` (the sidebar's Ratings
+`rate:N` (the selection; 0 removes) `source:TEXT` (typed into the inspector's Source and saved; after `action:source-replace-all;respond:ok` for several differing items) `columns:Size,Source` (the list columns shown besides Name) `ratingrow:N` (the sidebar's Ratings
 row) `minstars:N` (the filter's rating part) `customthumb:FILE` (on the
 selection, no file chooser) `window:new|N` (open a window, or act on the
 Nth; the steps after act there) `closewindow` `windows` (prints them)
@@ -63,7 +63,8 @@ offers) `tagspage` `tagchoose:A,B` (tags chosen on the Tags page) `tp:ACTION[:AR
 (a Tags page action) `tagtick:NAME` `tagfind:TEXT` (the Tags menu's search,
 then Enter) `tagrule:any|all` `tagview` (prints the query, the Tags
 button and the rule) `dialogtext:TEXT` (the open dialog's
-first entry) `close` `respond:ID` `wait:S` `idle` (also waits for
+first entry) `combo:N` (its first combo row, e.g. the merge question's
+file rule) `close` `respond:ID` `wait:S` `idle` (also waits for
 thumbnail jobs, list loads and pages being read) `snap:NAME` `snapnow:NAME` (250 ms after the
 step before, to catch a list still loading) `run:SHELL` `quit`. Every step
 but `snapnow` first waits for a list load to finish. Steps are split

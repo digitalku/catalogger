@@ -31,7 +31,7 @@ pub(super) fn set_clipboard(c: Option<(Vec<PathBuf>, bool)>) {
     }
 }
 
-fn windows() -> Vec<Rc<App>> {
+pub(super) fn windows() -> Vec<Rc<App>> {
     WINDOWS.with(|w| w.try_borrow().map(|w| w.clone()).unwrap_or_default())
 }
 

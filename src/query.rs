@@ -9,7 +9,10 @@
 //! - `tag:NAME` (`tag:"two words"`): has that tag;
 //! - `note:TEXT`: a note holding it;
 //! - `rating:4`, `rating:>=4`, `rating:<=2`: star ratings (1 to 5);
-//! - `is:tagged`, `is:untagged`, `is:noted`, `is:rated`, `is:unrated`.
+//! - `source:TEXT`: a source (where an item came from) holding it; plain
+//!   words do not look in sources (nearly every address holds `com`);
+//! - `is:tagged`, `is:untagged`, `is:noted`, `is:rated`, `is:unrated`,
+//!   `is:sourced`, `is:unsourced`.
 //!
 //! Inside quotes `""` is a quote. A word with a colon that is not a field
 //! is an error unless quoted (`"re:play"`), so a mistyped field never
@@ -17,9 +20,9 @@
 //! SQL with bound parameters only.
 
 /// The fields a term can name, for errors and suggestions.
-pub const FIELDS: &[&str] = &["tag", "note", "rating", "is"];
+pub const FIELDS: &[&str] = &["tag", "note", "rating", "source", "is"];
 /// What `is:` takes.
-pub const FLAGS: &[&str] = &["tagged", "untagged", "noted", "rated", "unrated"];
+pub const FLAGS: &[&str] = &["tagged", "untagged", "noted", "rated", "unrated", "sourced", "unsourced"];
 
 #[derive(Clone, Debug, PartialEq)]
 pub enum Node {
@@ -35,6 +38,8 @@ pub enum Term {
     Word { text: String, pattern: bool },
     Tag(String),
     Note(String),
+    /// Where it came from: a source holding the text.
+    Source(String),
     /// A star rating compared with 1 to 5.
     Rating(Cmp, u8),
     Is(Flag),
@@ -54,6 +59,8 @@ pub enum Flag {
     Noted,
     Rated,
     Unrated,
+    Sourced,
+    Unsourced,
 }
 
 /// What is wrong with a query, and where (a character offset).
@@ -242,6 +249,7 @@ fn term(at: usize, field: Option<&str>, value: String, quoted: bool) -> Result<T
         Some(f) if empty => Err(err(at, format!("Type what to look for after “{f}:”"))),
         Some("tag") => Ok(Term::Tag(value)),
         Some("note") => Ok(Term::Note(value)),
+        Some("source") => Ok(Term::Source(value.trim().to_string())),
         Some("rating") => {
             let v = value.trim();
             let (cmp, n) = if let Some(n) = v.strip_prefix(">=") {
@@ -262,6 +270,8 @@ fn term(at: usize, field: Option<&str>, value: String, quoted: bool) -> Result<T
             "noted" => Ok(Term::Is(Flag::Noted)),
             "rated" => Ok(Term::Is(Flag::Rated)),
             "unrated" => Ok(Term::Is(Flag::Unrated)),
+            "sourced" => Ok(Term::Is(Flag::Sourced)),
+            "unsourced" => Ok(Term::Is(Flag::Unsourced)),
             _ => Err(err(at, format!("“is:” takes {}", FLAGS.join(", ")))),
         },
     }
@@ -532,7 +542,8 @@ mod tests {
         assert_eq!(e("a OR").message, "“OR” needs something on both sides");
         assert_eq!(e("OR a").message, "“OR” needs something on both sides");
         assert_eq!(e("tag:").message, "Type what to look for after “tag:”");
-        assert_eq!(e("is:big").message, "“is:” takes tagged, untagged, noted, rated, unrated");
+        assert_eq!(e("is:big").message, "“is:” takes tagged, untagged, noted, rated, unrated, sourced, unsourced");
+        assert_eq!(parse("source:https://a.example/b").unwrap(), Some(Node::Term(Term::Source("https://a.example/b".into()))));
         assert!(e("rating:6").message.starts_with("“rating:” takes 1 to 5"));
         assert!(e("rating:>x").message.starts_with("“rating:” takes 1 to 5"));
         assert_eq!(parse("rating:>=4").unwrap(), Some(Node::Term(Term::Rating(Cmp::Ge, 4))));

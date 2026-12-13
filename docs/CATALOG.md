@@ -18,7 +18,7 @@ catalog renames `catalog.db` (and a crash's `-wal`/`-shm`, together) to
 which `db_path` still finds. The folder's own name is free. A new catalog
 folder must be empty or new. Thumbnails are written via a `.tmp` file and renamed.
 
-## Schema (`PRAGMA user_version = 10`)
+## Schema (`PRAGMA user_version = 11`)
 
 | Table | Columns that matter |
 | --- | --- |
@@ -39,6 +39,8 @@ first page). Written by nothing; the migration only builds the index (about 2 s 
 | `entries_fts` | FTS5 external content on `entries.name`, `tokenize='trigram'`, kept by triggers (insert, delete, update of name) |
 | `ratings` (v8) | `entry_id` (PK) → entries ON DELETE CASCADE, `stars` (1–5, CHECK), `updated_at`; unrated = no row; index `ratings_stars` |
 | `entries` (v9) | adds `thumb_custom` (0/1): the thumbnail is one somebody chose (from the clipboard or a file); scans and file changes keep it |
+| `sources` (v11) | `entry_id` (PK) → entries ON DELETE CASCADE, `url` (any text; a link when `http(s)://`), `from_file` (1: read from the file's attributes, 0: typed), `updated_at`; no source = no row, but a source cleared by hand stays as an empty `url` with `from_file = 0`, so the file's own is not read into it again |
+| `sources_fts` (v11) | FTS5 external content on `sources.url`, `trigram`, kept by triggers |
 | indexes (v10) | `entries_cover (volume_id, path)` and `entries_cover_parent (parent_id, mtime)`, both `WHERE kind = 0 AND has_thumb IN (1, 3)`: folder covers read a folder's pictures as a short range (400 folders in under 2 ms; 4.7 s for 110 without) |
 
 - `kind`: 0 file, 1 folder, 2 excluded folder (listed, contents never
@@ -66,12 +68,34 @@ first page). Written by nothing; the migration only builds the index (about 2 s 
   catalogs from before 2026-12-10 (night); it is no longer read.
 - Indexes: `(volume_id, parent_id)`, partial `(volume_id, has_thumb) WHERE kind = 0`,
   `(size) WHERE kind = 0`, `(content_hash) WHERE content_hash IS NOT NULL`.
-- Tags, notes and ratings hang on entry ids, so they survive rescans and moves on one disk.
-  Copies through Catalogger get the originals' tags (`db::copy_marks`, tags, notes and ratings, after
-  the copied folder is scanned at once). Outside renames: a scan moves the
-  tags of a vanished entry to its single new look-alike (kind, size, mtime;
-  `db::carry_marks`, tags and notes); folder sync goes further and gives a vanished entry the
+- Tags, notes, ratings and sources hang on entry ids, so they survive rescans and moves on one disk.
+  Copies through Catalogger get the originals' tags (`db::copy_marks`, tags, notes, ratings and sources, after
+  the copied folder is scanned at once; a copy keeps what it has, but a source read from its own file
+  gives way to the original's). A merge (`ops::Paster`) puts one entry's
+  marks on another with `db::merge_marks`: a merged folder joins the
+  incoming folder's tags and takes its note, rating and source only where
+  it has none; a replaced file keeps the entry there (new size, hashes
+  cleared then copied from the original, made thumbnail dropped) and takes
+  the incoming file's note, rating, source and custom thumbnail where it
+  has them, tags joined; a move on one disk keeps the moved entry instead
+  and gives it the old one's marks where it has none. Outside renames: a scan moves the
+  marks of a vanished entry to its single new look-alike (kind, size, mtime;
+  `db::carry_marks`, tags, notes, ratings and sources; before 2026-12-13 an entry with only a
+  rating lost it); folder sync goes further and gives a vanished entry the
   new name in place (`move_subtree`), keeping ids, thumbnails and tags.
+
+**Sources from the files** (`sources.rs`): a scan reads every file's
+attributes (one `llistxattr`, then only the names present:
+`user.xdg.origin.url`, else `user.xdg.referrer.url`, else `HostUrl=` /
+`ReferrerUrl=` of `user.Zone.Identifier`); only `http(s)` links count, cut at
+2,048 characters. `db::source_from_file` sets it when there is none or
+replaces one read before; a typed or cleared source stays; a file that says
+nothing any more keeps what was read. Not read on network and FUSE disks
+(`fs_uuid` holding `://`), nor after the filesystem answers `ENOTSUP`. Folder
+sync and `record_new` read new and changed files; Catalogger's copies carry
+the two `user.xdg.*` attributes along (`copy_attrs`, best effort). Cost: about
+0.9 µs a file with none (1.58 million files in 1.4 s, warm cache, release),
+so every scan reads all files instead of only new and changed ones.
 
 **WAL:** every connection sets `journal_size_limit` 64 MB; a scan's end and
 closing a catalog (or the window) run `wal_checkpoint(TRUNCATE)`
@@ -82,7 +106,7 @@ closing a catalog (or the window) run `wal_checkpoint(TRUNCATE)`
 never gives them back, so a catalog that lost a big disk keeps its size
 until cleaned up. With the catalog closed (no other connection) it runs
 `quick_check` (damage stops it, nothing changed), FTS5 `optimize` on
-`entries_fts` and `notes_fts`, removes thumbnail files no entry uses (and
+`entries_fts`, `notes_fts` and `sources_fts`, removes thumbnail files no entry uses (and
 `.tmp` files, folders of removed disks), sets `meta` `last_cleanup_at`, then
 `VACUUM INTO catalogger.db.compacting` beside the database and renames it
 over `catalogger.db`: nothing goes through `/tmp` or the `-wal`, and the old
@@ -115,7 +139,10 @@ Shorter words use `LIKE '%w%'` on names and tag names; words with `*`/`?`
 are whole-name patterns via `LIKE`. `tag:NAME` (names are `NOCASE`) and
 `note:TEXT` (FTS, or `LIKE` under 3 characters) match tags or notes only.
 `rating:4` (exactly), `rating:>=4`, `rating:<=2`, `is:rated`, `is:unrated`
-read `ratings`. The folder's rating filter ("★★★★ and up") is
+read `ratings`. `source:TEXT` (FTS on `sources_fts`, `LIKE` under 3
+characters; the value may hold colons, `source:https://…`), `is:sourced`,
+`is:unsourced` read `sources` (an empty, cleared one counts as none); plain
+words do not look in sources. The folder's rating filter ("★★★★ and up") is
 `db::rated_at_least`, joined to the type filter's condition
 (`State::files_cond`); folders stay listed.
 `-` is `NOT (…)`, so items with no tags or notes count as "without".

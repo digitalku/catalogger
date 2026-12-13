@@ -41,7 +41,8 @@ even when the disk sits in a drawer. Files open once their disk is attached.
   (**Show Excluded Folders**, on by default).
   A folder's menu has **Exclude from Index…**: only that folder (a path
   pattern for its disk) or every folder of its name on the disk. After a
-  confirmation that says how many items, and how many with tags or notes, the
+  confirmation that says how many items, and how many with tags, notes,
+  ratings or sources, the
   catalog forgets what is inside at once; the folder keeps its own tags and
   notes. **Include in Index** undoes it and indexes the folder again (at the
   next scan if the disk is away); a folder kept out by a name pattern or one
@@ -61,7 +62,8 @@ even when the disk sits in a drawer. Files open once their disk is attached.
   whole names (`*.mkv`, `IMG_????.jpg`). Words side by side must all match;
   `OR`, parentheses and a leading `-` combine them, as in Roost:
   `(tag:bali OR tag:lombok) -tag:wip`. `tag:NAME` (`tag:"two words"`),
-  `note:TEXT`, `is:tagged`, `is:untagged` and `is:noted` narrow it. While
+  `note:TEXT`, `source:TEXT`, `is:tagged`, `is:untagged`, `is:noted`,
+  `is:sourced` and `is:unsourced` narrow it. While
   typing, a list under the field offers the tags (after `tag:` or `-tag:`)
   and the fields; Up/Down, then Enter or Tab, takes one. The **Tags** button
   beside the scope ticks several tags at once: **All** finds only items
@@ -126,6 +128,28 @@ even when the disk sits in a drawer. Files open once their disk is attached.
   filter button narrows a folder to "★★★★ and up"; search knows
   `rating:4`, `rating:>=4`, `is:rated`, `is:unrated`. Rating several items
   shows a toast with **Undo**.
+- **Source**: where an item came from, a link or any text (“Budi's
+  phone”), as Roost. Written in the inspector's **Source** field (saved when
+  left or with Enter; several items as notes, with **Undo**); a link gets an
+  **Open in Browser** button there, and **Open Source** / **Copy Source
+  Address** in the item menu. Files downloaded with Chrome, Brave or Edge,
+  `wget --xattr`, `curl --xattr` or `yt-dlp --xattrs` carry their address
+  with them (`user.xdg.origin.url`, else the page in
+  `user.xdg.referrer.url`; Windows' `Zone.Identifier` on NTFS): scans and
+  Catalogger's own file operations read it into the catalog, where it stays
+  even when a program saves the file again without it. Firefox writes none.
+  A typed source is never replaced by the file's; one cleared by hand does
+  not come back. The list has a **Source** column (hidden at first: the
+  **Columns** menu, a right click on the list header or the folder menu,
+  shows it and hides the others) with the site's name, which opens the link
+  with a click. `source:pinterest` finds them; plain words do not look in
+  sources. Copies made in Catalogger keep the file's address too.
+- **Import File Properties…** (temporary, to be removed): in a folder's
+  menu, reads what Roost's **Export file properties…** wrote for that folder
+  and gives each file its tags, source and note, with Roost's timeline under
+  the note, and puts its subtitles beside it (`film.srt`). Every file of the
+  export must be found under the folder, or nothing changes and a list says
+  which were not.
 - **Several windows** (Ctrl+N, the main menu, or the desktop icon's menu):
   each with a catalog of its own, so two catalogs are open at once. A
   catalog open in one window is brought to the front instead of opening
@@ -152,7 +176,8 @@ even when the disk sits in a drawer. Files open once their disk is attached.
   `catalogger.db.before-restore <date>`, the last three). **Restore a
   Backup…** on the start page makes a new catalog from a backup, for when the
   catalog itself is lost. The group shows when the last one was made.
-  Removing a disk says how many items, and how many with tags or notes, are
+  Removing a disk says how many items, and how many with tags, notes,
+  ratings or sources, are
   lost with it.
 - **Clean Up Catalog** (Preferences → This Catalog → Maintenance): the
   database does not shrink by itself when items are removed; this gives the
@@ -174,16 +199,26 @@ even when the disk sits in a drawer. Files open once their disk is attached.
   its own **Keep Selected** beside Ignore (the other copies go to the
   Trash), and each shows where it stands while it is handled.
 - **Move to Trash asks first:** Move to Trash, Delete Permanently or Cancel,
-  saying how many items the folders hold and how many have tags or notes:
+  saying how many items the folders hold and how many have tags, notes,
+  ratings or sources:
   those are removed from the catalog with the files and do not come back
   when the files are restored from the Trash in Files.
 - **Excluding while scanning.** Exclude from Index… on a folder during a
   scan skips it at once while the scan goes on. Adding a disk lists its top
   folders with switches (system folders such as `Windows`, `Program Files`
   and `node_modules` start off) so they are never scanned at all.
-- **A file explorer that keeps the catalog up to date.** New Folder, Rename,
-  Cut/Copy/Paste (also between disks), Move to Trash and Delete, done in
-  Catalogger, change the disk and the catalog together. Files changed outside
+- **A file explorer that keeps the catalog up to date.** New Folder, New
+  File (an empty file, `New File.txt` to start with), Rename (the name is
+  selected without its extension), Cut/Copy/Paste (also between disks, and
+  with Files or any app that copies files, both ways), Move to Trash and
+  Delete, done in Catalogger, change the disk and the catalog together.
+  When a pasted or dropped item's name is taken there, Catalogger asks
+  first: folders of one name can be **merged** (or both kept, the incoming
+  one as “Name (2)”), with a rule for files of one name inside them:
+  **Rename** (the default, “a (2).jpg”), **Replace** or **Skip**; files
+  alone get Skip / Rename / Replace. Merged items keep their tags, notes,
+  ratings, sources and thumbnails; a merged move removes the source folder
+  only once it is empty. Files changed outside
   Catalogger are caught up with in two ways: every folder of an attached disk is
   compared with the disk when it is opened (new, changed and removed files are
   recorded; changed subfolders are rescanned), and **Update This Folder** (F5) or
@@ -194,8 +229,8 @@ even when the disk sits in a drawer. Files open once their disk is attached.
   in the catalog, so unchanged files are never read again and copies on
   detached disks count too; copies made in Catalogger take their originals'
   fingerprints. The scan's notice and the sidebar's **Identical Files** row
-  open a Review window: keep one copy (the newest is chosen until you pick
-  another) and trash the others (each checked byte for byte first), or ignore a set (until a further copy appears). Files with
+  open a Review window: keep one copy (the one modified longest ago is chosen
+  until you pick another) and trash the others (each checked byte for byte first), or ignore a set (until a further copy appears). Files with
   copies carry a small mark; **Show Identical Copies** in the item menu.
   Preferences: smallest file checked (1 MB). Only copies on attached disks
   can be trashed: when the others are all away, the button says which disk to
@@ -263,6 +298,7 @@ even when the disk sits in a drawer. Files open once their disk is attached.
 | F2 | Rename |
 | Delete / Shift+Delete | Move to trash / delete permanently |
 | Ctrl+Shift+N | New folder |
+| Ctrl+Alt+N | New file |
 | F5 | Update this folder |
 | Ctrl+Shift+C | Copy path |
 | Ctrl+1 | Grid or list |

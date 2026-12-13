@@ -8,7 +8,9 @@ mod filetype;
 mod mounts;
 mod ops;
 mod query;
+mod roostprops; // roost-props (temporary)
 mod scanner;
+mod sources;
 mod thumbjob;
 mod thumbs;
 mod ui;

@@ -109,6 +109,10 @@ struct Walker<'a> {
     last_report: Instant,
     /// The `exclude::changes()` the patterns were read at.
     patterns_seen: u64,
+    /// Whether files' own sources are read: not on network and FUSE disks
+    /// (a round trip each), and no more once the filesystem says it keeps
+    /// no attributes.
+    read_sources: bool,
 }
 
 impl Walker<'_> {
@@ -218,7 +222,14 @@ impl Walker<'_> {
                 self.summary.files += 1;
                 self.summary.bytes += size as u64;
                 total += size;
-                self.upsert(id, &name, &child_rel, KIND_FILE, size, mtime)?;
+                let fid = self.upsert(id, &name, &child_rel, KIND_FILE, size, mtime)?;
+                if self.read_sources {
+                    match crate::sources::read(&ent.path()) {
+                        Ok(Some(url)) => db::source_from_file(self.conn, fid, &url)?,
+                        Ok(None) => {}
+                        Err(crate::sources::Unsupported) => self.read_sources = false,
+                    }
+                }
             }
         }
         Ok(Some(total))
@@ -238,6 +249,7 @@ fn walk_phase(
     let patterns_seen = crate::exclude::changes();
     let patterns_at_start = patterns_seen;
     let excluder = Excluder::new(&db::patterns_for(conn, job.volume_id)?);
+    let read_sources = !db::volume(conn, job.volume_id)?.and_then(|v| v.fs_uuid).is_some_and(|u| u.contains("://"));
 
     conn.execute_batch("BEGIN IMMEDIATE")?;
     let max_before = db::max_entry_id(conn)?;
@@ -265,6 +277,7 @@ fn walk_phase(
         last_commit: Instant::now(),
         last_report: Instant::now(),
         patterns_seen,
+        read_sources,
     };
     let walked = walker.walk(&dir, sub, sub_id)?;
     let walker_patterns = walker.patterns_seen;

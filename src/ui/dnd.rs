@@ -24,7 +24,7 @@ fn paths_of(list: &gdk::FileList) -> Vec<PathBuf> {
 
 impl App {
     /// A path as an item of an attached disk, when it lies on one.
-    fn item_for_path(&self, p: &Path) -> Option<ops::Item> {
+    pub(super) fn item_for_path(&self, p: &Path) -> Option<ops::Item> {
         let st = self.state.borrow();
         st.volumes
             .iter()

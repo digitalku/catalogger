@@ -235,6 +235,7 @@ dependencies = [
  "gtk4",
  "image",
  "libadwaita",
+ "libc",
  "rayon",
  "rusqlite",
  "serde",

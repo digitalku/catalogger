@@ -443,7 +443,29 @@ impl App {
 
     /// Paste (and drops: `outside` are files from outside the catalog), with
     /// its progress shown where scans show theirs.
+    /// Names taken in the target folder are asked about first (`merge.rs`).
     pub fn run_paste(self: &Rc<Self>, items: Vec<ops::Item>, outside: Vec<PathBuf>, dest: ops::Item, cut: bool) {
+        let paths: Vec<PathBuf> = items.iter().map(|i| ops::abs_path(&i.root, &i.rel)).chain(outside.iter().cloned()).collect();
+        if !self.paths_allowed(&paths, if cut { super::protect::Op::Move } else { super::protect::Op::Copy }) {
+            return;
+        }
+        let clashes = ops::clashes(&paths, &ops::abs_path(&dest.root, &dest.rel));
+        if clashes.is_empty() {
+            self.run_paste_with(items, outside, dest, cut, ops::OnClash::KeepBoth);
+            return;
+        }
+        let to = self.folder_title(&dest);
+        self.ask_clash(clashes, &to, move |app, on_clash| app.run_paste_with(items.clone(), outside.clone(), dest.clone(), cut, on_clash));
+    }
+
+    /// The name of a target folder (the disk's at its top).
+    fn folder_title(&self, dest: &ops::Item) -> String {
+        dest.rel.rsplit('/').next().filter(|s| !s.is_empty()).map(str::to_string).or_else(|| self.volume(dest.volume_id).map(|v| v.vol.name)).unwrap_or_default()
+    }
+
+    /// The paste itself, with the answer about taken names; one that has to
+    /// wait in line keeps that answer.
+    fn run_paste_with(self: &Rc<Self>, items: Vec<ops::Item>, outside: Vec<PathBuf>, dest: ops::Item, cut: bool, on_clash: ops::OnClash) {
         let Some(cat) = self.catalog_dir() else { return };
         let paths: Vec<PathBuf> = items.iter().map(|i| ops::abs_path(&i.root, &i.rel)).chain(outside.iter().cloned()).collect();
         if !self.paths_allowed(&paths, if cut { super::protect::Op::Move } else { super::protect::Op::Copy }) {
@@ -451,7 +473,7 @@ impl App {
         }
         let n = items.len() + outside.len();
         let verb = if cut { "Moving" } else { "Copying" };
-        let to = dest.rel.rsplit('/').next().filter(|s| !s.is_empty()).map(str::to_string).or_else(|| self.volume(dest.volume_id).map(|v| v.vol.name)).unwrap_or_default();
+        let to = self.folder_title(&dest);
         let title = if n == 1 {
             let name = match items.first() {
                 Some(i) => i.rel.rsplit('/').next().unwrap_or("").to_string(),
@@ -462,7 +484,7 @@ impl App {
             format!("{verb} {n} items to “{to}”")
         };
         let again = (items.clone(), outside.clone(), dest.clone());
-        if self.queue_if_busy(Box::new(move |app| app.run_paste(again.0, again.1, again.2, cut))) {
+        if self.queue_if_busy(Box::new(move |app| app.run_paste_with(again.0, again.1, again.2, cut, on_clash))) {
             return;
         }
         self.run_op_boxed(
@@ -486,18 +508,28 @@ impl App {
                     done += bytes;
                     report(done, total.max(done), name);
                 };
-                let mut out = ops::paste(&cat, &items, &dest, cut, &mut progress, cancel);
+                let mut out = ops::paste(&cat, &items, &dest, cut, on_clash, &mut progress, cancel);
                 if !outside.is_empty() && !out.stopped {
-                    out.merge(ops::paste_external(&cat, &outside, &dest, cut, &mut progress, cancel));
+                    out.merge(ops::paste_external(&cat, &outside, &dest, cut, on_clash, &mut progress, cancel));
                 }
                 Ok(out)
             },
             move |app, out| {
                 if cut {
                     super::windows::set_clipboard(None);
+                    app.clear_desktop_files();
                 }
                 if out.stopped {
                     app.toast("Stopped: what was copied stays");
+                } else if out.skipped > 0 {
+                    let n = out.skipped as i64;
+                    let what = if n == 1 { "1 file".to_string() } else { format!("{} files", super::sidebar::group_digits(n)) };
+                    let stays = match (cut, n) {
+                        (false, _) => "",
+                        (true, 1) => "; it stays where it was",
+                        (true, _) => "; they stay where they were",
+                    };
+                    app.toast(&format!("{what} skipped: a file of the same name was there{stays}"));
                 }
                 app.apply_outcome(out, true);
             },

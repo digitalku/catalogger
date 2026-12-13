@@ -233,10 +233,11 @@ impl App {
                 app.refresh_dupe_count();
             });
         }
-        // The newest copy is kept unless another is chosen (copies are listed
-        // oldest first; of equal times, the one added to the catalog last).
-        let newest = set.copies.iter().enumerate().max_by_key(|(_, e)| (e.mtime.unwrap_or(i64::MIN), e.id)).map(|(i, _)| i).unwrap_or(0);
-        let keep: Rc<RefCell<usize>> = Rc::new(RefCell::new(newest));
+        // The copy modified longest ago is kept unless another is chosen (the
+        // owner's choice, 2026-12-13; copies are listed oldest first; of equal
+        // times, the one added to the catalog first).
+        let oldest = set.copies.iter().enumerate().min_by_key(|(_, e)| (e.mtime.unwrap_or(i64::MAX), e.id)).map(|(i, _)| i).unwrap_or(0);
+        let keep: Rc<RefCell<usize>> = Rc::new(RefCell::new(oldest));
         // Which copies could be trashed for each choice of the one kept: only
         // those on attached disks; the button says so before it is pressed.
         let disks: Vec<(String, bool)> = set
@@ -269,7 +270,7 @@ impl App {
                 }
             })
         };
-        update(newest);
+        update(oldest);
         let mut leader: Option<gtk::CheckButton> = None;
         let mut checks: Vec<gtk::Widget> = Vec::new();
         for (i, e) in set.copies.iter().enumerate() {
@@ -289,7 +290,7 @@ impl App {
                 .title(glib::markup_escape_text(&format!("{place} › {}", e.name)))
                 .subtitle(format!("{date} · {}", if attached { "attached" } else { "disk not attached" }))
                 .build();
-            let check = gtk::CheckButton::builder().active(i == newest).valign(gtk::Align::Center).tooltip_text("Keep this copy").build();
+            let check = gtk::CheckButton::builder().active(i == oldest).valign(gtk::Align::Center).tooltip_text("Keep this copy").build();
             if let Some(l) = &leader {
                 check.set_group(Some(l));
             } else {

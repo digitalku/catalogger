@@ -12,6 +12,8 @@ binary, no build script, no GObject subclasses, no `.ui` files.
 | `apps.rs` | The computer's apps for Open With: `gio::AppInfo` outside the Flatpak; inside it the host's `.desktop` files (`/run/host`, Flatpak and Snap exports) and `mimeapps.list`, launched with `flatpak-spawn --host gio launch` | gio |
 | `query.rs` | The search language (Roost's grammar): parser to a `Node` tree, errors with their place, `last_word` for suggestions, `tag_view` / `with_tags` for the Tags button, `tag_term` quoting | no |
 | `db.rs` | Schema + migrations, all SQL: volumes (overlaps, absorb), excludes, entries, search (`query_sql` from a `query::Node`), subtree ops, tags (rename, `merge_tags`), hashes and duplicate sets | no |
+| `sources.rs` | Where a file came from, read from its extended attributes (`libc` `llistxattr`/`lgetxattr`: `user.xdg.origin.url`, `user.xdg.referrer.url`, `user.Zone.Identifier`), `copy_attrs` for Catalogger's copies, `is_link`, `site_of`, `short` | no |
+| `roostprops.rs` | **Temporary** (roost-props): Import File Properties from Roost Electron's `roost-properties.json` (format below): `read`, `import` (match every file, all or nothing; subtitles then marks in one transaction), `note_text` / `combined_note` | glib (sizes) |
 | `exclude.rs` | `Excluder` (glob patterns), `validate`, `escape` | no |
 | `filetype.rs` | `TypeFilter` (all, a `Category` of extensions, typed extensions): `matches(name)`, `sql(col)`, `id`/`from_id` (the `win.filter` state) | no |
 | `thumbs.rs` | `kind_for(name)`, `make(path, kind)`: `image` for pictures, `ffmpeg` CLI for video/HEIC/AVIF; `from_picture_file` / `from_bytes` for custom thumbnails | no |
@@ -19,7 +21,7 @@ binary, no build script, no GObject subclasses, no `.ui` files.
 | `scanner.rs` | `ScanJob` on its own thread: walk + upsert (no thumbnails), then the duplicate phase (`dupes::hash_files`). Reloads exclude patterns when `exclude::changes()` moves, leaves a folder excluded meanwhile, and at the end clears below excluded folders and recounts sizes | no |
 | `thumbjob.rs` | `ThumbJob` on its own thread: make thumbnails for a list of `ThumbItem`s, up to 4 readers, cancel + pause flags, batches to the UI every 250 ms; then what the covers of `covers` (folders on screen) lack (`cover_items`, found on that thread) | no |
 | `dupes.rs` | `hash_files` (run by the scanner): quick hash then BLAKE3 of the files `db::hash_todo` picks, `update_dupe_sets`; `same_bytes`, `full_hash` | no |
-| `ops.rs` | File ops that update disk and catalog together (copies scanned at once and given the originals' tags), `paste_external` (drops from other apps), `sync_folder` (follows outside renames), `exclude_preview`/`exclude_folders`/`include_folders` | gio (trash) |
+| `ops.rs` | File ops that update disk and catalog together (copies scanned at once and given the originals' tags), `paste`/`paste_external` (drops from other apps) with `OnClash` (keep both, or merge with a `FileRule`; `clashes` for the question, `Paster` for the work), `sync_folder` (follows outside renames), `exclude_preview`/`exclude_folders`/`include_folders` | gio (trash) |
 | `config.rs` | Per-machine settings JSON (recent catalogs, view, window size, open tabs per catalog folder); `on_save` hook and `adopt` (what windows share) | glib dir |
 | `ui/mod.rs` | `App`, `State`, `run()`, open/create/close catalog | yes |
 | `ui/welcome.rs` | Catalog chooser page; Open in New Window on a recent row (right click) | yes |
@@ -32,12 +34,16 @@ binary, no build script, no GObject subclasses, no `.ui` files.
 | `ui/customthumbs.rs` | Set Thumbnail from Clipboard (a picture, or a picture file copied in Files) / from File…, Remove Custom Thumbnail; redraws rows and covers | yes |
 | `ui/covers.rs` | Folder covers in the grid: `cover_of` (read for the folders drawn, batched at idle, `State::covers`), `fill_cover`/`place_cover` (pictures over the folder icon's front), `cover_folders` for the folder job | yes |
 | `ui/tabs.rs` | Tabs: `AdwTabView` pages with empty boxes, the one `body` moved into the selected page; per-tab history swapped in and out of `State::history`; new/close/reopen, drops on tabs, remembered tabs | yes |
+| `ui/clipboard.rs` | Copy/Cut/Paste with the desktop clipboard: `files_to_desktop`, `paste_clipboard` (own `CLIPBOARD` or another app's files; GNOME and KDE cut marks), `clipboard_has_files` for Paste's state, `watch_clipboard` | yes |
+| `ui/dblclick.rs` | Double click counted by the grid/list view (capture-phase gesture), not by the item widget that `redraw_row` replaces, and matched by event times (GTK's count ends on a main-loop timer, lost while the window is busy); claims the press so GTK's own activation does not run too (Enter still uses `activate`) | yes |
 | `ui/dnd.rs` | Drag sources on cells, drop targets (folder cells, view background, crumbs, disks), move/copy rule, spring-loaded folders | yes |
 | `ui/tags.rs` | Tag dots (five, then "+N"), `refresh_tags` (the count, `tag_list`, the Tags page), tag rename (merge)/colour/delete, `redraw_selected_tags` | yes |
 | `ui/tagspage.rs` | The Tags page (`pages` stack page `tags`, `Mode::Tags`, history `PlaceKind::Tags`): filter, sort, multiple selection, the `tp.*` actions, New Tag; hides the inspector while shown (`inspector_away`) | yes |
 | `ui/tagpick.rs` | The search bar's Tags button: tick tags, Any / All rule; a view of the query (`query::tag_view`, `with_tags`), the rule in `config.tag_rule_any`; a search field on top (Enter ticks the first match) | yes |
 | `ui/suggest.rs` | The search field's error line and offers popover (tags, fields, `is:` values) | yes |
 | `ui/protect.rs` | Catalog folders (`KIND_CATALOG`): `rows_allowed`/`paths_allowed` (refuse copy, move or delete of a catalog, delete of a folder holding one, any change to the folder holding the open catalog), `refuse_open` (toast with Open Catalog). Detection is `CatalogDir::is_catalog` in the scanner, `ops::folder_kind` and `live_rows`; `load_location` sends places inside a catalog to its parent | yes |
+| `ui/sources.rs` | The inspector's Source group (`EntryRow`, saved when left as the note, several items with Replace for All and Undo), `win.open-source`, `win.copy-source` | yes |
+| `ui/columns.rs` | The list's Columns menu (header menu of every column and the folder menu; `win.column-<name>`, per window in `Config::columns`), the Source column's cells (site name as a link, `open_link` through `gtk::UriLauncher`) | yes |
 | `ui/inspector.rs` | The right pane (`AdwOverlaySplitView` around the tabs, `br.inspector_split`, collapsed below 900sp): the selection or the folder on screen, its details, tags set in place (`apply_tag`, `target` ids), the note (`note_ids`, saved when left: focus out, Escape, Ctrl+Enter, and before the selection or catalog changes: `save_note`, `drop_note`; several items get a toast with Undo), identical copies; filled 80 ms after selection changes, only while shown | yes |
 | `ui/opbox.rs` | The operations box: `run_op_boxed` (worker, progress `Report`, Stop flag, notification when long), `queue_if_busy`/`pump_ops` (one operation at a time, the rest wait), `State::op_listener` for Identical Files' groups |
 | `ui/locate.rs` | Locate…: refusals (catalog folder, another disk's folder), `ops::likeness` on a worker, then `db::set_volume_identity` |
@@ -50,11 +56,14 @@ binary, no build script, no GObject subclasses, no `.ui` files.
 | `ui/openwith.rs` | Open and Open With: `Config::default_apps` per content type, the app chooser (Always use), the portal as fallback when no app list |
 | `ui/review.rs` | Identical Files review window: keep one (byte check, trash or delete), ignore | yes |
 | `ui/actions.rs` | All `win.*` actions, shortcuts, `update_actions` (enabled states) | yes |
-| `ui/jobs.rs` | Scan queue (with the duplicate phase's progress and notice), thumbnail jobs, mount watch, folder sync, `run_op`/`run_paste`, `apply_outcome` | yes |
+| `ui/jobs.rs` | Scan queue (with the duplicate phase's progress and notice), thumbnail jobs, mount watch, folder sync, `run_op`/`run_paste` (asks about taken names, then `run_paste_with`), `apply_outcome` | yes |
+| `ui/merge.rs` | `ask_clash`: the question when a paste's names are taken (Cancel / Keep Both / Merge with a “Files with the same name” combo row; files alone: Skip / Replace / Rename) | yes |
 | `ui/dialogs.rs` | Add disk, remove disk, disk properties, preferences, name prompt, confirm, about | yes |
+| `ui/roostprops.rs` | **Temporary** (roost-props): `win.import-properties` (folder on screen) and `win.import-properties-selected` (one folder selected), the chooser, the Import Stopped dialog (Copy List) | yes |
 | `ui/test_hook.rs` | `CATALOGGER_TEST` script runner + window snapshots | yes |
 
-The non-GTK modules carry the unit tests (`cargo test`, 49 tests, temp dirs).
+The non-GTK modules carry the unit tests (`cargo test`, 57 tests, temp dirs; the attribute tests need a filesystem
+with user attributes: `/tmp`'s tmpfs and `target/` on ext4 have them).
 
 ## UI structure
 
@@ -132,7 +141,9 @@ The non-GTK modules carry the unit tests (`cargo test`, 49 tests, temp dirs).
   (at the next idle, scroll kept).
 - **Thumbnails in the views** are decoded on a worker (`thumb_in_view`,
   `thumb_by_id`); the cell shows its icon until `redraw_row` binds it again,
-  and a picture decoded just now fades in once (`thumbs_fresh`). `thumb_for`
+  and a picture decoded just now fades in once (`thumbs_fresh`). A redraw
+  gives the row a new widget, so a double click is counted by the view
+  (`ui/dblclick.rs`), never on the cell. `thumb_for`
   (UI thread) stays for single pictures (inspector, review). A folder without
   a thumbnail of its own shows up to four of its pictures in the grid
   (`ui/covers.rs`, read for the folders drawn; Preferences → Folder Covers).
@@ -174,10 +185,24 @@ The non-GTK modules carry the unit tests (`cargo test`, 49 tests, temp dirs).
   progress box. Neither blocks scans.
 - **File ops**: `run_op(closure)` runs `ops::*` in `gio::spawn_blocking`; the
   `ops::Outcome` says which folders to rescan, whether anything changed, and per-item errors. `apply_outcome` acts on it.
-  Paste has its own runner with byte progress. After either, the other
+  Paste has its own runner with byte progress; taken names are asked about
+  before it starts or waits in line (`ops::clashes`, `ui/merge.rs`), and the
+  answer (`ops::OnClash`) goes with it. A merge (`Paster::merge_dir`) walks
+  the source folder: free names are placed as before (moves on one disk
+  keep ids), two folders merge in turn, two files follow the `FileRule`,
+  anything else (file and folder, links, catalog folders, a folder and one
+  inside it) keeps both. Replace writes `.NAME.catalogger-part` beside the
+  file and renames it over, so a stop leaves the old file whole. A merged
+  move removes source folders with `remove_dir` only (never with anything
+  left in them). After either, the other
   windows sync the folder they show if it is on an attached disk
-  (`tell_other_windows`). Copy/Cut keep paths (`windows::CLIPBOARD`); Paste
-  sorts them like a drop: this catalog's own items, or files from outside.
+  (`tell_other_windows`). Copy/Cut keep paths (`windows::CLIPBOARD`) and put
+  the files on the desktop clipboard too (`ui/clipboard.rs`: file list +
+  `x-special/gnome-copied-files`); Paste takes `CLIPBOARD` while the desktop
+  clipboard is Catalogger's own (`is_local`), else the files another app
+  copied (Cut there: a move). Either way it sorts them like a drop: this
+  catalog's own items, or files from outside. Files moved by Files after a
+  Cut here are caught up with by the folder sync, as any outside change.
 - **History**: `navigate` and entering/leaving a search record a `Place`
   (`State::history`, max 100); `go_history` restores without recording and
   skips places of removed disks; scroll and selection are saved per place.
@@ -213,6 +238,37 @@ The non-GTK modules carry the unit tests (`cargo test`, 49 tests, temp dirs).
 - Exclude patterns apply to folders only. A folder changes kind (dir ⇄
   excluded) through sync, rename or move, which forget or queue its contents.
 - Nothing in the catalog may depend on the catalog's own location.
+
+## Temporary: file properties from Roost
+
+Asked 2026-12-13, to be removed later: delete `roostprops.rs`,
+`ui/roostprops.rs` and every line marked `roost-props`; no schema, setting
+or catalog depends on it. Roost Electron's **Export file properties…** on a
+folder (its ADR-0081) writes a directory `<Folder> properties` holding
+`roost-properties.json` and the subtitle files, laid out as the files are:
+
+```json
+{ "format": "roost-file-properties", "version": 1, "exported": "…", "folder": "Bali",
+  "files": [ { "path": "Day 1/film.mp4", "size": 734003200, "content_hash": "9f2c…" | null,
+               "tags": ["beach"], "source": "https://…" | null, "note": "…" | null,
+               "timeline": [ { "at_ms": 91500 | null, "text": "…" } ],
+               "subtitles": ["Day 1/film.srt"] } ] }
+```
+
+`path` is what Roost's Export folder… names the file, relative to the
+folder's directory; every live file of the subtree is listed. A file matches
+the catalog entry at that path with the same size (not if both hashes are
+known and differ), else a file of that size under the folder whose BLAKE3
+equals `content_hash` (hashed now when not stored; its subtitles then take
+its name). The folders named are synced first when the disk is attached.
+Anything not found, a subtitle missing from the export, a different file
+where a subtitle goes, or subtitles with the disk away stop the import before
+anything changes. Subtitles are copied to a hidden name and hard-linked to
+theirs (never over a file; all taken back if one fails), their folders
+synced; then tags (joined, made with the next colour), sources (Roost's
+wins) and notes (Roost's note, `Timeline` lines `m:ss.t  text`, `Comments`
+for those without a moment; appended under a different note, unchanged when
+already there) in one transaction.
 
 ## Known limits
 

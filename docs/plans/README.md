@@ -3,9 +3,13 @@
 Features agreed with the owner but **not built**. Build one only when the
 owner says so; then move what is built into the main docs and delete the plan.
 
-None waiting. Built on 2026-12-13: the grid divider, star ratings, custom
-thumbnails, folder covers, smoother loading, several windows and Clean Up
-Catalog; their open questions are in the table below.
+None waiting.
+
+Built on 2026-12-13: the grid divider, star ratings, custom
+thumbnails, folder covers, smoother loading, several windows, Clean Up
+Catalog, New File, Copy/Paste with other apps, Source, merging folders and
+Import File Properties (temporary, with Roost Electron's export); their open
+questions are in the table below.
 
 ## Open questions left from the built plans
 
@@ -61,7 +65,7 @@ Each was built with the default shown; the owner may still decide otherwise.
 | Flat view cap (now subfolder contents) | None (replaced streaming and its 200,000 cap) |
 | Exclude Hidden Folders in catalogs made before it | Off until switched on (asks first); on in new catalogs |
 | Hidden files too? Per disk? | No, folders only, every disk |
-| Identical Files: the copy kept unless another is chosen | The newest (the owner's choice; equal times: the one cataloged last) |
+| Identical Files: the copy kept unless another is chosen | The one modified longest ago (the owner's choice, 2026-12-13; it was the newest before; equal times: the one cataloged first) |
 | Show Hidden Files: kept where, keys | On this machine; Ctrl+H, the folder menu, Preferences → Application |
 | Search and subfolder contents hide hidden files too? | Yes, and what is inside hidden folders |
 | Open With: the Flatpak permission | Added (`--talk-name=org.freedesktop.Flatpak`, `host-os:ro`, `host-etc:ro`) |
@@ -109,6 +113,42 @@ Each was built with the default shown; the owner may still decide otherwise.
 | Clean Up Catalog: ask first; run by itself | Yes, with the space it needs; never, a toast offers it after Remove Disk or Exclude from Index (≥ 50 MB and a quarter unused) |
 | Clean Up Catalog: damage found | Tell, point to Restore; change nothing |
 | Clean Up Catalog: remove unused thumbnails; backup first; remember when | Yes; no (the old database stays whole until the swap); yes, in the row's subtitle |
+| New File: a key | Ctrl+Alt+N |
+| New File: starting name | `New File.txt` |
+| New File: templates from `~/Templates` | Not built; empty file only |
+| New File: open the new file at once? | No; selected only |
+| Copy/Cut in Catalogger usable in Files? | Yes (desktop clipboard too) |
+| After pasting files cut in Files, empty the clipboard? | Yes, as Files does |
+| Source: name | Source |
+| Source: the list column at first | Hidden; the Columns menu (list header right click, folder menu) turns it and the others on, per window |
+| Source: what the cell shows | The site (`example.com`) as a link that opens with a click; the whole address in the tooltip; other text as it is |
+| Source: filled from the file's attributes | Yes, by every scan (measured cheap: 0.9 µs a file), folder sync and Catalogger's file operations; not on network/FUSE disks |
+| Source: origin or the page (referrer) | The origin, the page when there is none; then Windows' `HostUrl` / `ReferrerUrl` |
+| Source: a second “Page” field | No, one source |
+| Source: written into the file's attributes when typed | No, catalog only (as notes) |
+| Source: attributes copied along by Catalogger's copies | Yes, best effort |
+| Source: only links, or any text | Any text; only `http(s)://` is a link (Roost's rule) |
+| Source: search (Roost has none) | `source:` and `is:sourced` / `is:unsourced`; plain words do not look in sources |
+| Source: folders; several items | Yes; as notes (Replace for All…, a toast with Undo), not Roost's question |
+| Source: drop a link from the browser onto a file; sort by source | Neither (plans of their own if wanted) |
+| Merge: merge without asking, or ask? | Ask (Cancel / Keep Both / Merge), as Files |
+| Merge: one question for all clashes, or one per item with “Apply to all”? | One for all |
+| Merge: files of one name | Rename (the default, the owner's choice), Replace, Skip, by name only, no check for identical files (the owner's choice) |
+| Merge: files alone (no folder) clashing: ask too, or “(2)” as before? | Ask (Cancel / Skip / Replace / Rename) |
+| Merge: replaced files overwritten or to the Trash? | Overwritten, as Files (written beside first, renamed over) |
+| Merge: marks of a replaced file | Tags joined; note, rating, source and custom thumbnail from the incoming file where it has them |
+| Merge: remember the last answer? | No |
+| Merge: a catalog folder of that name in the target | Never merged into (nor a catalog folder taken apart): kept with “(2)” |
+| Merge: moving marked items into an excluded folder loses their marks (also before); catalog folders inside a copied folder are copied | Unchanged; plans of their own if wanted |
+| File properties from Roost: how the files reached the disk | Roost's Export folder… (paths match); files renamed or moved since are found by BLAKE3 when the export has a hash |
+| File properties: matching | Relative path + size; then size + BLAKE3 under the folder |
+| File properties: comments without a moment | In the note, under “Comments” |
+| File properties: what a file already has | Tags joined; Roost's source wins where it has one; Roost's note below a different note, nothing when already there |
+| File properties: subtitle names, a different one there, Roost's own copy | `film.srt`, `film.<lang>.srt` / `film.2.srt` for more; the import stops; Export folder…'s copy under its Roost name is left |
+| File properties: rating | Not imported |
+| File properties: files with nothing to import | Still counted as not found |
+| File properties: disk away | Tags, notes and sources only when the export has no subtitles; otherwise stops and names the disk |
+| File properties: an ADR in Roost | ADR-0081, marked temporary, not parity |
 
 ## Ideas mentioned, not planned
 

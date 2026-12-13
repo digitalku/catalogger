@@ -53,7 +53,7 @@ fn body(rows: &[Row], pre: &ExcludePreview) -> String {
             if pre.items == 1 { "is" } else { "are" }
         );
         if pre.marked > 0 {
-            s += &format!("; {} {} tags or notes, which are lost", plural(pre.marked, "of them", "of them"), if pre.marked == 1 { "has" } else { "have" });
+            s += &format!("; {} {} tags, notes, ratings or sources, which are lost", plural(pre.marked, "of them", "of them"), if pre.marked == 1 { "has" } else { "have" });
         }
         s.push('.');
         s

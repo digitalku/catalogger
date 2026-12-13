@@ -361,7 +361,7 @@ impl App {
         };
         if marked > 0 {
             body += &format!(
-                " {} of them {} tags or notes, which are lost; adding the disk again does not bring them back{}.",
+                " {} of them {} tags, notes, ratings or sources, which are lost; adding the disk again does not bring them back{}.",
                 digits(marked),
                 if marked == 1 { "has" } else { "have" },
                 if backed_up { " (restoring a backup does)" } else { "" }
@@ -1006,14 +1006,46 @@ impl App {
                 on_ok(&app, e2.text().to_string());
             }
         });
-        d.present(Some(&self.window));
-        // Select the name without its extension, as file managers do.
+        // Select the name without its extension, as file managers do. The
+        // entry selects all of its text whenever it is given the focus, and
+        // the dialog gives it again once shown: until a key or a click, the
+        // name is selected again each time.
         let stem = match initial.rfind('.') {
             Some(i) if i > 0 => initial[..i].chars().count() as i32,
             _ => -1,
         };
+        let all = initial.chars().count() as i32;
+        if stem > 0 {
+            let touched = Rc::new(std::cell::Cell::new(false));
+            let keys = gtk::EventControllerKey::new();
+            keys.set_propagation_phase(gtk::PropagationPhase::Capture);
+            let t = touched.clone();
+            keys.connect_key_pressed(move |_, _, _, _| {
+                t.set(true);
+                glib::Propagation::Proceed
+            });
+            entry.add_controller(keys);
+            let click = gtk::GestureClick::new();
+            click.set_propagation_phase(gtk::PropagationPhase::Capture);
+            let t = touched.clone();
+            click.connect_pressed(move |_, _, _, _| t.set(true));
+            entry.add_controller(click);
+            // Selecting all moves the cursor to the end (the selection's
+            // other end stays at 0).
+            entry.connect_cursor_position_notify(move |e| {
+                if touched.get() || e.selection_bounds() != Some((0, all)) {
+                    return;
+                }
+                let e = e.downgrade();
+                glib::idle_add_local_once(move || {
+                    if let Some(e) = e.upgrade() {
+                        e.select_region(0, stem);
+                    }
+                });
+            });
+        }
+        d.present(Some(&self.window));
         entry.grab_focus();
-        entry.select_region(0, stem);
     }
 
     /// A confirmation whose answer changes nothing that cannot be undone.
@@ -1074,7 +1106,7 @@ fn exclude_body(what: &str, folders: i64, items: i64, marked: i64) -> String {
         if items == 1 { "is" } else { "are" },
     );
     if marked > 0 {
-        body += &format!("; {} of them {} tags or notes, which are lost", digits(marked), if marked == 1 { "has" } else { "have" });
+        body += &format!("; {} of them {} tags, notes, ratings or sources, which are lost", digits(marked), if marked == 1 { "has" } else { "have" });
     }
     body += if folders == 1 {
         ". The files on the disk are not touched; the folder stays listed, marked not indexed."

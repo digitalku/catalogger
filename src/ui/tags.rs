@@ -111,6 +111,8 @@ impl App {
             r.tags = f.tags;
             r.note = f.note;
             r.rating = f.rating;
+            r.source = f.source;
+            r.source_from_file = f.source_from_file;
             let selected = self.br.selection.is_selected(*p);
             self.br.store.splice(*p, 1, &[glib::BoxedAnyObject::new(r.clone())]);
             if selected {
@@ -253,10 +255,14 @@ pub fn fill_marks(conn: &rusqlite::Connection, rows: &mut [Row]) {
     let ids: Vec<i64> = rows.iter().filter_map(|r| r.id).collect();
     let mut notes = if exists("notes") { db::notes_of(conn, &ids).unwrap_or_default() } else { Default::default() };
     let ratings = if exists("ratings") { db::ratings_of(conn, &ids).unwrap_or_default() } else { Default::default() };
+    let mut sources = if exists("sources") { db::sources_of(conn, &ids).unwrap_or_default() } else { Default::default() };
     let mut tags = if exists("entry_tags") { db::tags_of(conn, &ids).unwrap_or_default() } else { Default::default() };
     for r in rows.iter_mut() {
         r.note = r.id.and_then(|id| notes.remove(&id));
         r.rating = r.id.and_then(|id| ratings.get(&id).copied());
+        let source = r.id.and_then(|id| sources.remove(&id)).filter(|s| !s.url.is_empty());
+        r.source_from_file = source.as_ref().is_some_and(|s| s.from_file);
+        r.source = source.map(|s| s.url);
         if let Some(id) = r.id {
             r.tags = tags.remove(&id).unwrap_or_default();
         }

@@ -43,6 +43,10 @@ pub struct Row {
     pub band: bool,
     /// Its star rating (1–5), filled in when listed.
     pub rating: Option<u8>,
+    /// Where it came from (a link or any text), filled in when listed.
+    pub source: Option<String>,
+    /// That source was read from the file's own attributes.
+    pub source_from_file: bool,
     /// Its thumbnail is one somebody chose.
     pub custom_thumb: bool,
 }
@@ -108,6 +112,8 @@ impl Row {
             note_snippet: None,
             beneath: false,
             rating: None,
+            source: None,
+            source_from_file: false,
             band: false,
         }
     }
@@ -124,6 +130,9 @@ impl Row {
             t.push_str(&format!("\nNote: {s}"));
         } else if let Some(n) = &self.note {
             t.push_str(&format!("\nNote: {}", first_line(n)));
+        }
+        if let Some(s) = &self.source {
+            t.push_str(&format!("\nSource: {}", crate::sources::short(s)));
         }
         t
     }
@@ -265,15 +274,18 @@ pub fn build(config: &Config) -> Widgets {
     let folder_menu = gio::Menu::new();
     let f1 = gio::Menu::new();
     f1.append(Some("New Folder…"), Some("win.new-folder"));
+    f1.append(Some("New File…"), Some("win.new-file"));
     f1.append(Some("Paste"), Some("win.paste"));
     folder_menu.append_section(None, &f1);
     let f2 = gio::Menu::new();
     f2.append(Some("Update This Folder"), Some("win.scan-folder"));
     f2.append(Some("Show in Files"), Some("win.show-folder-in-files"));
+    f2.append(Some("Import File Properties…"), Some("win.import-properties")); // roost-props (temporary)
     folder_menu.append_section(None, &f2);
     let f3 = gio::Menu::new();
     f3.append(Some("Show Subfolder Contents"), Some("win.subfolders"));
     f3.append(Some("Show Hidden Files"), Some("win.show-hidden"));
+    f3.append_submenu(Some("Columns"), &super::columns::menu());
     folder_menu.append_section(None, &f3);
     let inspector_button = gtk::ToggleButton::builder()
         .icon_name("sidebar-show-right-symbolic")
@@ -657,6 +669,9 @@ impl App {
             l.add_css_class("rating-stars");
             l.upcast()
         });
+        self.add_column("Source", false, |_, row, w| {
+            super::columns::bind_source(w.downcast_ref::<gtk::Label>().unwrap(), row);
+        }, || super::columns::source_label().upcast());
         {
             let weak = Rc::downgrade(self);
             let f = gtk::SignalListItemFactory::new();
@@ -709,6 +724,9 @@ impl App {
                 app.activate_position(pos);
             }
         });
+        // A double click is counted by the view, not the item (`dblclick.rs`).
+        self.attach_double_click(&self.br.grid);
+        self.attach_double_click(&self.br.list);
         let weak = Rc::downgrade(self);
         self.br.selection.connect_selection_changed(move |_, _, _| {
             if let Some(app) = weak.upgrade() {
@@ -881,7 +899,11 @@ impl App {
         });
         let col = gtk::ColumnViewColumn::builder().title(title).factory(&f).resizable(true).expand(expand).build();
         if !expand {
-            col.set_fixed_width(if title == "Size" { 110 } else { 150 });
+            col.set_fixed_width(match title {
+                "Size" => 110,
+                "Source" => 180,
+                _ => 150,
+            });
         }
         self.br.list.append_column(&col);
     }
@@ -1046,6 +1068,7 @@ impl App {
     /// A right click on an item selects it (unless it is already part of
     /// the selection) and opens the item menu.
     fn attach_item_menu(self: &Rc<Self>, widget: &impl IsA<gtk::Widget>, li: &gtk::ListItem) {
+        super::dblclick::mark_item(widget, li);
         let g = gtk::GestureClick::builder().button(gdk::BUTTON_SECONDARY).build();
         let weak = Rc::downgrade(self);
         let li = li.downgrade();
@@ -1106,6 +1129,10 @@ impl App {
             }
             rating.append(Some("No Rating"), Some("win.rate::0"));
             s.append_submenu(Some("Rating"), &rating);
+            if self.selected_link().is_some() {
+                s.append(Some("Open Source"), Some("win.open-source"));
+                s.append(Some("Copy Source Address"), Some("win.copy-source"));
+            }
             let thumb = gio::Menu::new();
             thumb.append(Some("Set Thumbnail from Clipboard"), Some("win.thumb-from-clipboard"));
             thumb.append(Some("Set Thumbnail from File…"), Some("win.thumb-from-file"));
@@ -1121,15 +1148,21 @@ impl App {
             } else {
                 s.append(Some("Exclude from Index…"), Some("win.exclude"));
             }
+            if self.props_item_shown() {
+                // roost-props (temporary)
+                s.append(Some("Import File Properties…"), Some("win.import-properties-selected"));
+            }
             menu.append_section(None, &s);
         } else {
             let s = gio::Menu::new();
             s.append(Some("New Folder…"), Some("win.new-folder"));
+            s.append(Some("New File…"), Some("win.new-file"));
             s.append(Some("Paste"), Some("win.paste"));
             menu.append_section(None, &s);
             let s = gio::Menu::new();
             s.append(Some("Update This Folder"), Some("win.scan-folder"));
             s.append(Some("Show in Files"), Some("win.show-folder-in-files"));
+            s.append(Some("Import File Properties…"), Some("win.import-properties")); // roost-props (temporary)
             menu.append_section(None, &s);
             let s = gio::Menu::new();
             s.append(Some("Show Hidden Files"), Some("win.show-hidden"));
@@ -2171,6 +2204,8 @@ fn live_rows(volume_id: i64, root: &std::path::Path, rel: &str) -> Vec<Row> {
                 note_snippet: None,
                 beneath: false,
                 rating: None,
+                source: None,
+                source_from_file: false,
                 custom_thumb: false,
                 band: false,
             })
@@ -2184,7 +2219,7 @@ fn live_rows(volume_id: i64, root: &std::path::Path, rel: &str) -> Vec<Row> {
 /// more, after a `tag:` or `note:` prefix. Enter searches anything.
 fn long_enough(text: &str) -> bool {
     let t = text.trim();
-    let t = t.strip_prefix("tag:").or_else(|| t.strip_prefix("note:")).unwrap_or(t);
+    let t = t.strip_prefix("tag:").or_else(|| t.strip_prefix("note:")).or_else(|| t.strip_prefix("source:")).unwrap_or(t);
     t.chars().count() >= 2
 }
 

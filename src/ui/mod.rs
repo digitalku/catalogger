@@ -5,8 +5,11 @@ mod actions;
 mod backup;
 mod browser;
 mod cleanup;
+mod clipboard;
+mod columns;
 mod covers;
 mod customthumbs;
+mod dblclick;
 mod dialogs;
 mod divider;
 mod dnd;
@@ -15,6 +18,7 @@ mod indexing;
 mod inspector;
 mod jobs;
 mod loader;
+mod merge;
 mod opbox;
 mod locate;
 mod openwith;
@@ -22,7 +26,9 @@ mod paging;
 mod protect;
 mod ratings;
 mod review;
+mod roostprops; // roost-props (temporary)
 mod sidebar;
+mod sources;
 mod tabs;
 mod suggest;
 mod tagpick;
@@ -458,6 +464,7 @@ impl App {
         app.setup_subfolders();
         app.setup_ratings();
         app.setup_custom_thumbs();
+        app.setup_roost_props(); // roost-props (temporary)
         app.setup_clean_up();
         app.setup_inspector();
         app.setup_tags_page();
@@ -473,8 +480,10 @@ impl App {
         app.setup_welcome();
         app.setup_sidebar();
         app.setup_browser();
+        app.setup_columns();
         app.setup_zoom();
         app.setup_dnd();
+        app.watch_clipboard();
         app.setup_tags();
         app.start_mount_watch();
 
@@ -486,6 +495,7 @@ impl App {
                     return glib::Propagation::Stop;
                 }
                 app.drop_note();
+                app.drop_source();
                 app.cancel_scans();
                 app.stop_all_thumbs();
                 if let Some(c) = &app.state.borrow().catalog {
@@ -569,6 +579,7 @@ impl App {
         }
         // A note being typed goes into the catalog it was typed in.
         self.drop_note();
+        self.drop_source();
         let dir = CatalogDir::new(&path);
         // An old catalog's catalog.db becomes catalogger.db; read-only
         // media keep the old name, which still opens.
@@ -661,6 +672,7 @@ impl App {
 
     pub fn close_catalog(self: &Rc<Self>) {
         self.drop_note();
+        self.drop_source();
         self.cancel_load();
         self.cancel_scans();
         self.stop_all_thumbs();

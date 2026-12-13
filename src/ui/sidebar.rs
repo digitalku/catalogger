@@ -16,6 +16,9 @@ pub struct Widgets {
     /// One row, "Tags", opening the Tags page; and its count of tags.
     pub tags_row_list: gtk::ListBox,
     pub tags_count: gtk::Label,
+    /// The Ratings group: a row per rating items have (`ratings.rs`).
+    pub ratings_heading: gtk::Label,
+    pub ratings_list: gtk::ListBox,
     pub scan: ProgressBox,
     pub thumbs: ProgressBox,
     /// Copying, moving, trashing, deleting (`opbox.rs`).
@@ -64,6 +67,7 @@ pub fn build() -> Widgets {
     s1.append(Some("Scan All Attached Disks"), Some("win.scan-all"));
     menu.append_section(None, &s1);
     let s2 = gio::Menu::new();
+    s2.append(Some("New Window"), Some("app.new-window"));
     s2.append(Some("Open Catalog…"), Some("win.open-catalog"));
     s2.append(Some("New Catalog…"), Some("win.new-catalog"));
     s2.append(Some("Close Catalog"), Some("win.close-catalog"));
@@ -94,6 +98,10 @@ pub fn build() -> Widgets {
     lists.append(&list);
     lists.append(&dupe_list);
     lists.append(&tags_row_list);
+    let ratings_heading = gtk::Label::builder().label("Ratings").xalign(0.0).css_classes(["dim-label", "caption-heading"]).margin_start(18).margin_top(12).margin_bottom(2).visible(false).build();
+    let ratings_list = gtk::ListBox::builder().css_classes(["navigation-sidebar"]).visible(false).build();
+    lists.append(&ratings_heading);
+    lists.append(&ratings_list);
     let scroller = gtk::ScrolledWindow::builder().hscrollbar_policy(gtk::PolicyType::Never).vexpand(true).child(&lists).build();
 
     let scan = progress_box();
@@ -108,7 +116,7 @@ pub fn build() -> Widgets {
     let root = adw::ToolbarView::new();
     root.add_top_bar(&header);
     root.set_content(Some(&body));
-    Widgets { root, title, list, dupe_list, dupe_count, tags_row_list, tags_count, scan, thumbs, op }
+    Widgets { root, title, list, dupe_list, dupe_count, tags_row_list, tags_count, ratings_heading, ratings_list, scan, thumbs, op }
 }
 
 fn volume_icon(v: &VolumeState) -> &'static str {

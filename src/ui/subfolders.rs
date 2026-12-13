@@ -1,10 +1,11 @@
-//! Flat view (every file below the folder on screen, in one list) and the
-//! file type filter, with their chips beside the path bar. Long lists (flat
-//! view, search results) get thumbnails for the rows in view.
+//! Show Subfolder Contents (a folder lists the files in its subfolders too,
+//! after its own) and the file type filter, with their chips beside the path
+//! bar. Long lists (subfolder contents, search results) get thumbnails for
+//! the rows in view.
 
 use super::browser::{Row, row_of};
-use super::paging::{FIRST_PAGE, Source};
-use super::{App, Listing, Location, Mode, VolumeState};
+use super::paging::Below;
+use super::{App, Listing, Location, Mode};
 use crate::db;
 use crate::filetype::TypeFilter;
 use crate::ops;
@@ -29,16 +30,16 @@ fn chip(label: &str, action: &str, target: Option<&str>) -> gtk::Button {
 }
 
 impl App {
-    pub(super) fn setup_flat(self: &Rc<Self>) {
-        let flat = gio::SimpleAction::new_stateful("flat", None, &false.to_variant());
+    pub(super) fn setup_subfolders(self: &Rc<Self>) {
+        let sub = gio::SimpleAction::new_stateful("subfolders", None, &false.to_variant());
         let weak = Rc::downgrade(self);
-        flat.connect_activate(move |_, _| {
+        sub.connect_activate(move |_, _| {
             if let Some(app) = weak.upgrade() {
-                let on = !app.state.borrow().flat;
-                app.set_flat(on);
+                let on = !app.state.borrow().subfolders;
+                app.set_subfolders(on);
             }
         });
-        self.window.add_action(&flat);
+        self.window.add_action(&sub);
         let filter = gio::SimpleAction::new_stateful("filter", Some(glib::VariantTy::STRING), &"all".to_variant());
         let weak = Rc::downgrade(self);
         filter.connect_activate(move |_, p| {
@@ -47,10 +48,19 @@ impl App {
             }
         });
         self.window.add_action(&filter);
+        let rating = gio::SimpleAction::new_stateful("rating-filter", Some(glib::VariantTy::STRING), &"0".to_variant());
+        let weak = Rc::downgrade(self);
+        rating.connect_activate(move |_, p| {
+            if let (Some(app), Some(n)) = (weak.upgrade(), p.and_then(|p| p.get::<String>())) {
+                app.set_min_stars(n.parse().unwrap_or(0));
+            }
+        });
+        self.window.add_action(&rating);
         let all = gio::SimpleAction::new("filter-all", None);
         let weak = Rc::downgrade(self);
         all.connect_activate(move |_, _| {
             if let Some(app) = weak.upgrade() {
+                app.state.borrow_mut().min_stars = 0;
                 app.set_filter(TypeFilter::All);
             }
         });
@@ -95,10 +105,10 @@ impl App {
         }
     }
 
-    /// Flat view or search results: lists that may be long.
+    /// Subfolder contents or search results: lists that may be long.
     pub(super) fn long_list(&self) -> bool {
         let st = self.state.borrow();
-        st.mode == Mode::Search || (st.flat && st.listing == Listing::Catalog)
+        st.mode == Mode::Search || (st.subfolders && st.listing == Listing::Catalog)
     }
 
     fn thumbs_in_view(self: &Rc<Self>, sc: &gtk::ScrolledWindow) {
@@ -115,13 +125,19 @@ impl App {
         self.start_folder_thumbs(&rows, usize::MAX);
     }
 
-    pub fn set_flat(self: &Rc<Self>, on: bool) {
-        self.state.borrow_mut().flat = on;
+    pub fn set_subfolders(self: &Rc<Self>, on: bool) {
+        self.state.borrow_mut().subfolders = on;
         self.update_current_place();
         self.sync_view_actions();
         if self.state.borrow().mode == Mode::Browse {
             self.load_location(false);
         }
+    }
+
+    pub fn set_min_stars(self: &Rc<Self>, n: u8) {
+        self.state.borrow_mut().min_stars = n.min(5);
+        let f = self.state.borrow().filter.clone();
+        self.set_filter(f);
     }
 
     pub fn set_filter(self: &Rc<Self>, f: TypeFilter) {
@@ -134,25 +150,30 @@ impl App {
         self.reload_view();
     }
 
-    /// The history place on screen keeps flat view and the filter as they are.
+    /// The history place on screen keeps Show Subfolder Contents and the
+    /// filter as they are.
     fn update_current_place(&self) {
         let mut st = self.state.borrow_mut();
-        let (flat, filter, pos) = (st.flat, st.filter.clone(), st.history_pos);
+        let (subfolders, filter, min_stars, pos) = (st.subfolders, st.filter.clone(), st.min_stars, st.history_pos);
         if let Some(p) = st.history.get_mut(pos) {
-            p.flat = flat;
+            p.subfolders = subfolders;
             p.filter = filter;
+            p.min_stars = min_stars;
         }
     }
 
     /// Brings the toggle, the filter's radio list, its field and the chips in
     /// line with the state.
     pub fn sync_view_actions(&self) {
-        let (flat, filter) = {
+        let (subfolders, filter, min_stars) = {
             let st = self.state.borrow();
-            (st.flat, st.filter.clone())
+            (st.subfolders, st.filter.clone(), st.min_stars)
         };
-        if let Some(a) = self.window.lookup_action("flat").and_downcast::<gio::SimpleAction>() {
-            a.set_state(&flat.to_variant());
+        if let Some(a) = self.window.lookup_action("subfolders").and_downcast::<gio::SimpleAction>() {
+            a.set_state(&subfolders.to_variant());
+        }
+        if let Some(a) = self.window.lookup_action("rating-filter").and_downcast::<gio::SimpleAction>() {
+            a.set_state(&min_stars.to_string().to_variant());
         }
         if let Some(a) = self.window.lookup_action("filter").and_downcast::<gio::SimpleAction>() {
             a.set_state(&filter.id().to_variant());
@@ -164,32 +185,42 @@ impl App {
         if self.br.filter_entry.text() != text {
             self.br.filter_entry.set_text(&text);
         }
-        if filter.is_all() {
+        let mut on = Vec::new();
+        if !filter.is_all() {
+            on.push(filter.label());
+        }
+        if min_stars > 0 {
+            on.push(super::ratings::and_up(min_stars));
+        }
+        if on.is_empty() {
             self.br.filter_button.remove_css_class("filter-on");
-            self.br.filter_button.set_tooltip_text(Some("Show Only a Kind of File"));
+            self.br.filter_button.set_tooltip_text(Some("Show Only a Kind of File or a Rating"));
         } else {
             self.br.filter_button.add_css_class("filter-on");
-            self.br.filter_button.set_tooltip_text(Some(&format!("Showing {}", filter.label())));
+            self.br.filter_button.set_tooltip_text(Some(&format!("Showing {}", on.join(", "))));
         }
         self.refresh_chips();
     }
 
-    /// The chips of flat view and the filter; the row of the path bar shows
+    /// The chips of Show Subfolder Contents and the filter; the row of the path bar shows
     /// while there is a path or a chip in it.
     pub fn refresh_chips(&self) {
         let chips = &self.br.chips;
         while let Some(c) = chips.first_child() {
             chips.remove(&c);
         }
-        let (flat, filter, mode) = {
+        let (subfolders, filter, min_stars, mode) = {
             let st = self.state.borrow();
-            (st.flat, st.filter.clone(), st.mode)
+            (st.subfolders, st.filter.clone(), st.min_stars, st.mode)
         };
-        if flat && mode == Mode::Browse {
-            chips.append(&chip("Flat View", "win.flat", None));
+        if subfolders && mode == Mode::Browse {
+            chips.append(&chip("Subfolder Contents", "win.subfolders", None));
         }
         if !filter.is_all() {
             chips.append(&chip(&filter.label(), "win.filter", Some("all")));
+        }
+        if min_stars > 0 {
+            chips.append(&chip(&super::ratings::and_up(min_stars), "win.rating-filter", Some("0")));
         }
         // At the end of the row, also when the path bar is hidden (search).
         // Its own setting: `is_visible` is false while the row holding it is hidden.
@@ -199,15 +230,18 @@ impl App {
         self.br.path_row.set_visible(path || chips.first_child().is_some());
     }
 
-    /// Where a row of a long list is: below the folder on screen in flat
-    /// view, from its disk in search results.
+    /// Where a row of a long list is: the subfolder of the folder on screen
+    /// for a file listed with its subfolder contents (nothing for the
+    /// folder's own rows), from its disk in search results.
     pub(super) fn row_place_text(&self, row: &Row) -> String {
         let parent = ops::parent_rel(&row.rel);
         let st = self.state.borrow();
         if st.mode == Mode::Browse
-            && st.flat
             && let Location::Folder { rel, .. } = &st.location
         {
+            if !row.beneath {
+                return String::new();
+            }
             let below = if rel.is_empty() { parent } else { parent.strip_prefix(rel.as_str()).map_or(parent, |p| p.trim_start_matches('/')) };
             return below.replace('/', " › ");
         }
@@ -215,90 +249,83 @@ impl App {
         if parent.is_empty() { vname } else { format!("{vname} › {}", parent.replace('/', " › ")) }
     }
 
-    /// Lists every file below `rel` (flat view): the first page now, the rest
-    /// as one scrolls (`paging.rs`), however many there are.
-    pub(super) fn load_flat(self: &Rc<Self>, vs: &VolumeState, rel: &str, sync: bool) {
-        let (sql, filter) = {
-            let st = self.state.borrow();
-            // The type filter, and hidden files and what is in hidden folders.
-            let mut sql = st.filter.sql("e.ext");
-            if !st.config.show_hidden {
-                let hidden = db::not_hidden_below(rel);
-                sql = Some(match sql {
-                    Some(s) => format!("{s} AND {hidden}"),
-                    None => hidden,
-                });
-            }
-            (sql, st.filter.clone())
-        };
-        let place = format!("flat:{}:{rel}:{}", vs.vol.id, filter.id());
-        let volume_id = vs.vol.id;
-        let mut source = Source::Flat { volume_id, rel: rel.to_string(), ext: sql.clone(), after: None };
-        let (vs, rel, r) = (vs.clone(), rel.to_string(), rel.to_string());
-        let count_sql = sql.clone();
-        let count_rel = r.clone();
-        // The first page alone, then the totals (a whole disk's count takes
-        // longer than its first page): the header says "1,000 files…" until then.
-        self.load_rows(
-            place,
-            move |conn| {
-                let rows = source.read(conn, FIRST_PAGE);
-                (rows, source)
-            },
-            move |app, (rows, source)| {
-                app.br.location_col.set_title(Some("Folder"));
-                app.br.location_col.set_visible(true);
-                let held = rows.len();
-                app.set_rows(rows);
-                if vs.root.is_none() {
-                    app.br.banner.set_title("This disk is not attached; files open once it is.");
-                    app.br.banner.set_revealed(true);
-                }
-                if held == 0 {
-                    if filter.is_all() {
-                        app.show_status("folder-symbolic", "No Files", "There are no files below this folder.", None);
-                    } else {
-                        app.show_status(
-                            "catalogger-filter-symbolic",
-                            "No Matching Files",
-                            &format!("Nothing below this folder is in “{}”.", filter.label()),
-                            Some(("Show All Files", "win.filter-all")),
-                        );
-                    }
-                } else {
-                    app.apply_view();
-                }
-                // Bytes and excluded folders, once counted.
-                let counted: Rc<std::cell::Cell<Option<(i64, i64)>>> = Rc::default();
-                let known = counted.clone();
-                let subtitle: Rc<dyn Fn(usize, i64) -> String> = Rc::new(move |held, total| {
-                    let digits = super::sidebar::group_digits;
-                    let Some((bytes, excluded)) = known.get() else { return format!("{} files…", digits(held as i64)) };
-                    let files = match total {
-                        1 => "1 file".to_string(),
-                        t if (held as i64) < t => format!("{} of {} files", digits(held as i64), digits(t)),
-                        t => format!("{} files", digits(t)),
-                    };
-                    let mut s = format!("{files} · {}", glib::format_size(bytes.max(0) as u64));
-                    match excluded {
-                        0 => {}
-                        1 => s.push_str(" · 1 folder not indexed"),
-                        n => s.push_str(&format!(" · {} folders not indexed", digits(n))),
-                    }
-                    s
-                });
-                // Unknown until counted: more pages may come.
-                let total = if held < FIRST_PAGE { held as i64 } else { i64::MAX };
-                app.start_paging(source, total, held, subtitle);
-                app.count_paged(move |conn| db::subtree_count(conn, volume_id, &count_rel, count_sql.as_deref()).ok(), move |app, totals| {
-                    let Some((total, bytes, excluded)) = totals else { return };
-                    counted.set(Some((bytes, excluded)));
-                    app.set_paged_total(total);
-                });
-                if sync && let Some(root) = &vs.root {
-                    app.sync_folder(vs.vol.id, root.clone(), rel.clone());
-                }
-            },
-        );
+    /// With Show Subfolder Contents on, what follows the folder `parent_id`
+    /// at `rel`: the files below it passing the type filter and (unless
+    /// hidden files are shown) not hidden, leaving out its own files.
+    pub(super) fn below_part(&self, rel: &str, parent_id: i64) -> Option<Below> {
+        let st = self.state.borrow();
+        if !st.subfolders {
+            return None;
+        }
+        let mut cond = vec![db::not_directly_in(parent_id)];
+        cond.extend(st.files_cond());
+        if !st.config.show_hidden {
+            cond.push(db::not_hidden_below(rel));
+        }
+        Some(Below { rel: rel.to_string(), cond: cond.join(" AND ") })
+    }
+
+    /// Marks the first file from a subfolder among rows about to be listed
+    /// (the list draws the band over it), unless one came before.
+    pub(super) fn mark_band(&self, rows: &mut [Row]) {
+        if self.state.borrow().band_id.is_some() {
+            return;
+        }
+        if let Some(r) = rows.iter_mut().find(|r| r.beneath) {
+            r.band = true;
+            self.state.borrow_mut().band_id = r.id;
+        }
+    }
+
+    /// The band over the files from subfolders: "In Subfolders · 412".
+    pub(super) fn band_text(&self) -> String {
+        match self.state.borrow().beneath_total {
+            Some(n) => format!("In Subfolders · {}", super::sidebar::group_digits(n)),
+            None => "In Subfolders".to_string(),
+        }
+    }
+}
+
+/// The header's subtitle with Show Subfolder Contents: `own` rows in the
+/// folder, `below` (files, excluded folders) once counted, of `size`.
+pub(super) fn subtitle(held: usize, own: i64, below: Option<(i64, i64)>, size: i64) -> String {
+    let digits = super::sidebar::group_digits;
+    let mut parts = Vec::new();
+    match below {
+        Some((files, _)) if (held as i64) < own + files => {
+            parts.push(format!("{} of {} items", digits(held as i64), digits(own + files)));
+            parts.push(format!("{} in subfolders", digits(files)));
+        }
+        Some((0, _)) => parts.push(if own == 1 { "1 item".into() } else { format!("{} items", digits(own)) }),
+        Some((files, _)) => {
+            parts.push(format!("{} here", digits(own)));
+            parts.push(format!("{} in subfolders", digits(files)));
+        }
+        // The files below not counted yet.
+        None if (held as i64) < own => parts.push(format!("{} of {} items here", digits(held as i64), digits(own))),
+        None => parts.push(format!("{} here", digits(own))),
+    }
+    if size > 0 {
+        parts.push(glib::format_size(size as u64).to_string());
+    }
+    match below.map_or(0, |b| b.1) {
+        0 => {}
+        1 => parts.push("1 folder not indexed".into()),
+        n => parts.push(format!("{} folders not indexed", digits(n))),
+    }
+    parts.join(" · ")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::subtitle;
+
+    #[test]
+    fn subtitles() {
+        assert_eq!(subtitle(1000, 3005, None, 0), "1,000 of 3,005 items here");
+        assert_eq!(subtitle(3005, 3005, None, 0), "3,005 here");
+        assert_eq!(subtitle(5000, 3005, Some((5626, 0)), 0), "5,000 of 8,631 items · 5,626 in subfolders");
+        assert_eq!(subtitle(8631, 3005, Some((5626, 2)), 0), "3,005 here · 5,626 in subfolders · 2 folders not indexed");
+        assert_eq!(subtitle(3, 3, Some((0, 0)), 0), "3 items");
     }
 }

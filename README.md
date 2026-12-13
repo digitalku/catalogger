@@ -29,8 +29,8 @@ even when the disk sits in a drawer. Files open once their disk is attached.
   it applies at once (asking first when hidden folders are indexed).
   Apart from that, **Show Hidden Files** (Ctrl+H, the folder menu, or
   Preferences → Application; off by default, kept on this computer) decides
-  whether names starting with a dot are listed at all, in folders, flat view
-  (with what is inside hidden folders) and search results. A folder one goes
+  whether names starting with a dot are listed at all, in folders, subfolder
+  contents (with what is inside hidden folders) and search results. A folder one goes
   into on purpose shows what is in it.
   A pattern added in the settings applies at once, as from the menu (after a
   confirmation when it matches indexed folders), and removing one indexes
@@ -73,9 +73,9 @@ even when the disk sits in a drawer. Files open once their disk is attached.
   mistake (`tga:bali`, an open quote) is not searched: a line under the field
   says what is wrong. At most 2,000 results are listed: with more matches,
   the first 2,000 found, sorted by name.
-- **Smooth on big catalogs.** Folders, flat view, search results and
+- **Smooth on big catalogs.** Folders, search results and
   excluded folders read from a disk are loaded in the background. Long
-  folders and flat view load by pages as you scroll: the first 1,000 rows at
+  folders (with their subfolder contents) load by pages as you scroll: the first 1,000 rows at
   once, the next ones as the end comes near ("13,000 of 276,011 files" in the
   header), with no limit; Ctrl+A loads the rest before selecting all (asking
   first above 50,000), and Show in Folder pages towards its item. Anything
@@ -83,18 +83,24 @@ even when the disk sits in a drawer. Files open once their disk is attached.
   bar) instead of freezing the window, and typing on in search drops the
   search before. Thumbnails are decoded in the background too. A catalog from
   an earlier Catalogger is updated once, with a dialog, when it opens.
-- **Tabs**, as in Files: each with its own Back/Forward history, flat view
-  and filter. Middle click (or **Open in New Tab**, Ctrl+Enter) opens a
+- **Tabs**, as in Files: each with its own Back/Forward history, Show
+  Subfolder Contents and filter. Middle click (or **Open in New Tab**, Ctrl+Enter) opens a
   folder, a disk or a path crumb in a new tab; files dropped on a tab go into
   its folder. The tabs left open are reopened with the catalog next time.
-- **Flat View** (Ctrl+B, header button): every file below the folder on
-  screen in one list, with a Folder column saying where each one is; from the
-  catalog, so it works with the disk away. However many files there are,
-  loaded by pages as you scroll. **Show in Folder** opens a file's own folder.
+- **Show Subfolder Contents** (Ctrl+B, header button, folder menu; as in
+  Roost): a folder lists its subfolders and its own files as usual, then
+  every file in its subfolders, under **In Subfolders · 412** (a band in the
+  list, a divider across the grid); the Folder column (in the grid, the line under the name) says which
+  subfolder each comes from, and the header counts both ("12 here · 412 in
+  subfolders"). From the catalog, so it works with the disk away; however
+  many files there are, loaded by pages as you scroll. **Show in Folder**
+  opens a subfolder file's own folder.
 - **Show only a kind of file** (filter button): Pictures, Videos, Audio,
-  Documents, Archives, or extensions typed in (`jpg, cr2`). It applies to the
-  folder (subfolders stay listed), to Flat View and to search results. Flat
-  View with `.jpg` at a disk's root lists every JPEG on the disk. Both stay on
+  Documents, Archives, or extensions typed in (`jpg, cr2`), and a **Rating**
+  part ("★★★★ and up"). It applies to the
+  folder (subfolders stay listed), to its subfolder contents and to search
+  results. Show Subfolder Contents with `.jpg` at a disk's root lists every
+  JPEG on the disk. Both stay on
   while moving between folders, and Back/Forward remembers them; a chip
   beside the path turns each off.
 - **Thumbnails** of pictures (JPEG, PNG, WebP, GIF, TIFF, BMP, through the
@@ -104,6 +110,32 @@ even when the disk sits in a drawer. Files open once their disk is attached.
   background, filling in as they are made. **Make All Thumbnails** (disk menu
   or Properties) makes every missing one of a disk, for browsing it with
   pictures while it is away; the folder on screen still goes first.
+- **Custom thumbnails** (as Roost): **Set Thumbnail from Clipboard** (a
+  picture copied in a browser or editor, or a picture file copied in Files),
+  **Set Thumbnail from File…** and **Remove Custom Thumbnail** in the item
+  menu, for files and folders. Kept through scans and changes of the file,
+  copied with the file, and kept in backups.
+- **Folder covers**: in the grid, a folder shows up to four of its pictures
+  inside its icon (its own newest first, then from its subfolders), from the
+  catalog, so with the disk away too. With the disk attached, the
+  thumbnails a cover lacks are made. Preferences → Application → Folder
+  Covers turns them off.
+- **Star ratings** (1–5, as Roost): the stars in the inspector, keys 0–5 on
+  the files, or **Rating** in the item menu; a Rating column in the list.
+  The sidebar's **Ratings** group lists the catalog's items by rating; the
+  filter button narrows a folder to "★★★★ and up"; search knows
+  `rating:4`, `rating:>=4`, `is:rated`, `is:unrated`. Rating several items
+  shows a toast with **Undo**.
+- **Several windows** (Ctrl+N, the main menu, or the desktop icon's menu):
+  each with a catalog of its own, so two catalogs are open at once. A
+  catalog open in one window is brought to the front instead of opening
+  twice; **Open in New Window** on a recent catalog (right click). Copy in
+  one window, paste in another; a change made in one shows in the other.
+  Closing a window while it copies or moves asks first.
+- **Waiting is shown**: a thin line over the files the moment a folder is
+  clicked, "Loading…" (or "Reading from “Disk”…" for a slow disk) when it
+  takes a while, "Loading more…" at the end of a long list still being
+  read, and lists and thumbnails fade in.
 - **Opening files, as in Files.** A double click opens a file with the app
   chosen for its kind; the first time (none chosen yet) Catalogger asks, with
   its own list of apps (recommended ones first, the system's default on top)
@@ -122,6 +154,12 @@ even when the disk sits in a drawer. Files open once their disk is attached.
   catalog itself is lost. The group shows when the last one was made.
   Removing a disk says how many items, and how many with tags or notes, are
   lost with it.
+- **Clean Up Catalog** (Preferences → This Catalog → Maintenance): the
+  database does not shrink by itself when items are removed; this gives the
+  space back, tidies the search, removes thumbnails nothing uses and checks
+  the catalog for damage. It shows how much can be freed, asks first, and
+  takes a few seconds while the catalog closes and opens again. After
+  removing a big disk, a toast offers it.
 - **A disk not found any more** (formatted again and filled back, a folder
   added as a disk that was renamed, a share mounted elsewhere): **Locate…**
   in its menu or on its banner points Catalogger at where it is now. The
@@ -229,7 +267,7 @@ even when the disk sits in a drawer. Files open once their disk is attached.
 | Ctrl+Shift+C | Copy path |
 | Ctrl+1 | Grid or list |
 | Ctrl++, Ctrl+−, Ctrl+0; Ctrl + scroll wheel; pinch | Zoom in, out, back to Medium (grid: four sizes, list: three; also in the view button's menu) |
-| Ctrl+B | Flat View |
+| Ctrl+B | Show Subfolder Contents |
 | Ctrl+H | Show or hide hidden files (also in the folder menu and Preferences) |
 | Ctrl+I | Inspector (shows it with the tag field focused; Escape in it, in the tag field or the note, goes back to the files) |
 | Escape, Ctrl+Enter in the note | Save the note and go back to the files |
@@ -239,6 +277,8 @@ even when the disk sits in a drawer. Files open once their disk is attached.
 | Ctrl+Enter, middle click | Open a folder in a new tab |
 | Ctrl+Tab, Ctrl+PgUp/PgDn, Alt+1…9 | Switch tabs (Ctrl+Shift+PgUp/PgDn moves one) |
 | Ctrl+D | Add disk |
+| Ctrl+N | New window |
+| 1–5, 0 | Rate the selection, remove its rating |
 | Ctrl+O | Open catalog |
 
 The file keys only act while the file view has the focus, so they keep their

@@ -109,6 +109,17 @@ impl App {
                     app.show_welcome();
                 }
             });
+            // A right click: Open in New Window, so this window stays free.
+            let click = gtk::GestureClick::builder().button(gtk::gdk::BUTTON_SECONDARY).build();
+            let weak = Rc::downgrade(self);
+            let p = path.clone();
+            click.connect_pressed(move |g, _, x, y| {
+                let Some(app) = weak.upgrade() else { return };
+                let Some(row) = g.widget() else { return };
+                g.set_state(gtk::EventSequenceState::Claimed);
+                app.recent_menu(&row, &p, x, y);
+            });
+            row.add_controller(click);
             let weak = Rc::downgrade(self);
             row.connect_activated(move |_| {
                 if let Some(app) = weak.upgrade() {
@@ -119,6 +130,39 @@ impl App {
         }
         self.top.set_visible_child_name("welcome");
         self.welcome.new_button.grab_focus();
+    }
+
+    fn recent_menu(self: &Rc<Self>, row: &gtk::Widget, path: &std::path::Path, x: f64, y: f64) {
+        let pop = gtk::Popover::builder().has_arrow(false).halign(gtk::Align::Start).build();
+        pop.set_parent(row);
+        pop.set_pointing_to(Some(&gtk::gdk::Rectangle::new(x as i32, y as i32, 1, 1)));
+        let b = gtk::Button::builder().label("Open in New Window").css_classes(["flat"]).build();
+        b.child().and_downcast::<gtk::Label>().inspect(|l| l.set_xalign(0.0));
+        pop.set_child(Some(&b));
+        let weak = Rc::downgrade(self);
+        let (p, pop2) = (path.to_path_buf(), pop.clone());
+        b.connect_clicked(move |_| {
+            pop2.popdown();
+            if let Some(app) = weak.upgrade() {
+                app.open_in_new_window(p.clone());
+            }
+        });
+        pop.connect_closed(|p| {
+            let p = p.clone();
+            glib::idle_add_local_once(move || p.unparent());
+        });
+        pop.popup();
+    }
+
+    /// Opens the catalog in a window of its own (or presents its window).
+    pub(super) fn open_in_new_window(self: &Rc<Self>, path: std::path::PathBuf) {
+        if let Some(other) = super::windows::window_with_catalog(&path) {
+            other.window.present();
+            return;
+        }
+        let Some(app) = self.window.application().and_downcast::<adw::Application>() else { return };
+        let w = super::windows::new_window(&app);
+        w.open_catalog(path);
     }
 
     pub fn choose_new_catalog(self: &Rc<Self>) {

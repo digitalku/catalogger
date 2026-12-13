@@ -413,6 +413,7 @@ impl App {
                 app.refresh_tags();
                 app.refresh_volumes();
                 app.forget_volume_in_tabs(volume_id);
+                app.offer_clean_up();
                 let first = app.state.borrow().volumes.first().map(|v| v.vol.id);
                 let here = matches!(&app.state.borrow().location, Location::Folder { volume_id: v, .. } if *v == volume_id);
                 if here {
@@ -644,6 +645,7 @@ impl App {
         cat_group.add(&row);
         page.add(&cat_group);
         page.add(&self.backup_group());
+        page.add(&self.clean_up_group());
 
         let show = adw::SwitchRow::builder()
             .title("Show Excluded Folders")
@@ -803,6 +805,23 @@ impl App {
             }
         });
         files.add(&hidden);
+        let covers = adw::SwitchRow::builder()
+            .title("Folder Covers")
+            .subtitle("Folders in the grid show some of the pictures they hold")
+            .active(self.state.borrow().config.folder_covers)
+            .build();
+        let weak = Rc::downgrade(self);
+        covers.connect_active_notify(move |r| {
+            let Some(app) = weak.upgrade() else { return };
+            {
+                let mut st = app.state.borrow_mut();
+                st.config.folder_covers = r.is_active();
+                st.config.save();
+                st.covers.clear();
+            }
+            app.reload_view();
+        });
+        files.add(&covers);
         page.add(&files);
 
         // The apps chosen with "Always use", each with a remove button.

@@ -139,6 +139,7 @@ impl App {
                         }
                     }
                     then(&app, out);
+                    app.tell_other_windows();
                 }
                 Ok(Err(e)) => app.error("Could Not Do That", &e),
                 Err(_) => app.error("Could Not Do That", "The operation stopped unexpectedly."),

@@ -8,24 +8,29 @@ binary, no build script, no GObject subclasses, no `.ui` files.
 
 | File | Role | Depends on GTK? |
 | --- | --- | --- |
-| `catalog.rs` | `CatalogDir`: paths inside a catalog folder; thumbnail files (write, remove); `backup_to` / `restore_from` (`VACUUM INTO`, thumbnails left out) | no |
+| `catalog.rs` | `CatalogDir`: paths inside a catalog folder; thumbnail files (write, remove); `backup_to` / `restore_from` (`VACUUM INTO`, thumbnails left out but for custom ones); `clean_up` (check, FTS optimize, unused thumbnails, compact) | gio (free space) |
 | `apps.rs` | The computer's apps for Open With: `gio::AppInfo` outside the Flatpak; inside it the host's `.desktop` files (`/run/host`, Flatpak and Snap exports) and `mimeapps.list`, launched with `flatpak-spawn --host gio launch` | gio |
 | `query.rs` | The search language (Roost's grammar): parser to a `Node` tree, errors with their place, `last_word` for suggestions, `tag_view` / `with_tags` for the Tags button, `tag_term` quoting | no |
 | `db.rs` | Schema + migrations, all SQL: volumes (overlaps, absorb), excludes, entries, search (`query_sql` from a `query::Node`), subtree ops, tags (rename, `merge_tags`), hashes and duplicate sets | no |
 | `exclude.rs` | `Excluder` (glob patterns), `validate`, `escape` | no |
 | `filetype.rs` | `TypeFilter` (all, a `Category` of extensions, typed extensions): `matches(name)`, `sql(col)`, `id`/`from_id` (the `win.filter` state) | no |
-| `thumbs.rs` | `kind_for(name)`, `make(path, kind)`: `image` for pictures, `ffmpeg` CLI for video/HEIC/AVIF | no |
+| `thumbs.rs` | `kind_for(name)`, `make(path, kind)`: `image` for pictures, `ffmpeg` CLI for video/HEIC/AVIF; `from_picture_file` / `from_bytes` for custom thumbnails | no |
 | `mounts.rs` | mountinfo parsing, `Probe` (UUID/label via `/dev/disk/by-*` or UDisks2 D-Bus), `identify`, `locate` | gio only |
 | `scanner.rs` | `ScanJob` on its own thread: walk + upsert (no thumbnails), then the duplicate phase (`dupes::hash_files`). Reloads exclude patterns when `exclude::changes()` moves, leaves a folder excluded meanwhile, and at the end clears below excluded folders and recounts sizes | no |
-| `thumbjob.rs` | `ThumbJob` on its own thread: make thumbnails for a list of `ThumbItem`s, up to 4 readers, cancel + pause flags, batches to the UI every 250 ms | no |
+| `thumbjob.rs` | `ThumbJob` on its own thread: make thumbnails for a list of `ThumbItem`s, up to 4 readers, cancel + pause flags, batches to the UI every 250 ms; then what the covers of `covers` (folders on screen) lack (`cover_items`, found on that thread) | no |
 | `dupes.rs` | `hash_files` (run by the scanner): quick hash then BLAKE3 of the files `db::hash_todo` picks, `update_dupe_sets`; `same_bytes`, `full_hash` | no |
 | `ops.rs` | File ops that update disk and catalog together (copies scanned at once and given the originals' tags), `paste_external` (drops from other apps), `sync_folder` (follows outside renames), `exclude_preview`/`exclude_folders`/`include_folders` | gio (trash) |
-| `config.rs` | Per-machine settings JSON (recent catalogs, view, window size, open tabs per catalog folder) | glib dir |
+| `config.rs` | Per-machine settings JSON (recent catalogs, view, window size, open tabs per catalog folder); `on_save` hook and `adopt` (what windows share) | glib dir |
 | `ui/mod.rs` | `App`, `State`, `run()`, open/create/close catalog | yes |
-| `ui/welcome.rs` | Catalog chooser page | yes |
+| `ui/welcome.rs` | Catalog chooser page; Open in New Window on a recent row (right click) | yes |
+| `ui/windows.rs` | Several windows: `new_window` (Ctrl+N, `--new-window`), `window_with_catalog` (one catalog, one window), the app-wide file clipboard (paths), `share_config`, `tell_other_windows` after a file operation, asking before closing during one | yes |
 | `ui/sidebar.rs` | Disk list, Identical Files row, Tags row (`tags_row_list`, the count), progress boxes (scan, thumbnails), `refresh_volumes` | yes |
 | `ui/browser.rs` | `Row`, grid/list factories, `navigate`/history (Back/Forward), `load_location`, exclude reasons, path bar, search, open/Open With | yes |
-| `ui/flat.rs` | Flat view (`load_flat`, `db::subtree_files`), the type filter (`set_filter`), chips, `win.flat`/`win.filter` state, thumbnails of long lists by scroll position | yes |
+| `ui/subfolders.rs` | Show Subfolder Contents (`win.subfolders`, `below_part`: what follows a folder, `mark_band`, the header's `subtitle`), the type filter (`set_filter`) and rating filter (`win.rating-filter`, `set_min_stars`), chips, thumbnails of long lists by scroll position | yes |
+| `ui/divider.rs` | The grid's subfolder divider: the grid shows `FlattenListModel[Slice(store, 0, band), divider items, Slice(store, band, …)]` with its own selection kept equal to the store's (`grid_to_store`/`store_to_grid`, `selection_to_grid`/`selection_from_grid`); columns fixed from the scroller width (`fit_grid_columns`) so the divider fills its row | yes |
+| `ui/ratings.rs` | Stars: `win.rate` (keys 0–5 on the views, item menu, inspector buttons), Undo for several items, the sidebar's Ratings group (`refresh_ratings`, a row searches `rating:N`), `stars_markup` | yes |
+| `ui/customthumbs.rs` | Set Thumbnail from Clipboard (a picture, or a picture file copied in Files) / from File…, Remove Custom Thumbnail; redraws rows and covers | yes |
+| `ui/covers.rs` | Folder covers in the grid: `cover_of` (read for the folders drawn, batched at idle, `State::covers`), `fill_cover`/`place_cover` (pictures over the folder icon's front), `cover_folders` for the folder job | yes |
 | `ui/tabs.rs` | Tabs: `AdwTabView` pages with empty boxes, the one `body` moved into the selected page; per-tab history swapped in and out of `State::history`; new/close/reopen, drops on tabs, remembered tabs | yes |
 | `ui/dnd.rs` | Drag sources on cells, drop targets (folder cells, view background, crumbs, disks), move/copy rule, spring-loaded folders | yes |
 | `ui/tags.rs` | Tag dots (five, then "+N"), `refresh_tags` (the count, `tag_list`, the Tags page), tag rename (merge)/colour/delete, `redraw_selected_tags` | yes |
@@ -36,11 +41,12 @@ binary, no build script, no GObject subclasses, no `.ui` files.
 | `ui/inspector.rs` | The right pane (`AdwOverlaySplitView` around the tabs, `br.inspector_split`, collapsed below 900sp): the selection or the folder on screen, its details, tags set in place (`apply_tag`, `target` ids), the note (`note_ids`, saved when left: focus out, Escape, Ctrl+Enter, and before the selection or catalog changes: `save_note`, `drop_note`; several items get a toast with Undo), identical copies; filled 80 ms after selection changes, only while shown | yes |
 | `ui/opbox.rs` | The operations box: `run_op_boxed` (worker, progress `Report`, Stop flag, notification when long), `queue_if_busy`/`pump_ops` (one operation at a time, the rest wait), `State::op_listener` for Identical Files' groups |
 | `ui/locate.rs` | Locate…: refusals (catalog folder, another disk's folder), `ops::likeness` on a worker, then `db::set_volume_identity` |
-| `ui/loader.rs` | `Reader` (second connection), `load_rows`/`after_load`/`cancel_load`, the loading spinners |
-| `ui/paging.rs` | Long lists by pages: `Source` (folder or flat view, keyset cursor), `start_paging`, `check_more` (near the end), `more_rows`, `select_entry` (Show in Folder pages towards an item), `select_all_rows` (Ctrl+A loads the rest first) |
+| `ui/loader.rs` | `Reader` (second connection), `load_rows`/`after_load`/`cancel_load`, the waiting signs (line, spinners, "Loading…" / "Reading from …") |
+| `ui/paging.rs` | Long lists by pages: `Source` (a folder, on into the files below it with Show Subfolder Contents, in the same page; keyset cursors), `start_paging`, `check_more` (near the end), `more_rows`, `select_entry` (Show in Folder pages towards an item), `select_all_rows` (Ctrl+A loads the rest first) |
 | `ui/zoom.rs` | Grid levels (`GRID`) and list levels (`LIST`), `zoom`, Ctrl++/−/0, Ctrl + scroll, pinch; cells read the level in `bind`, a change re-sets the factory |
 | `ui/indexing.rs` | Exclude from Index… (confirmation with scope and counts) and Include in Index (only a folder's own path pattern goes; otherwise points to the exclude settings) | yes |
 | `ui/backup.rs` | Back Up Now… / Restore… from Preferences → Backup (folder choosers, worker, `last_backup_at`) |
+| `ui/cleanup.rs` | Clean Up Catalog: the Maintenance group (size, what can be freed), `win.clean-up` (asks first; off while a scan, file operation or Make All Thumbnails runs), closes the catalog, `clean_up` on a worker with a dialog naming the step, opens it again; `offer_clean_up` after Remove Disk and Exclude from Index (≥ 50 MB and a quarter unused) |
 | `ui/openwith.rs` | Open and Open With: `Config::default_apps` per content type, the app chooser (Always use), the portal as fallback when no app list |
 | `ui/review.rs` | Identical Files review window: keep one (byte check, trash or delete), ignore | yes |
 | `ui/actions.rs` | All `win.*` actions, shortcuts, `update_actions` (enabled states) | yes |
@@ -48,16 +54,22 @@ binary, no build script, no GObject subclasses, no `.ui` files.
 | `ui/dialogs.rs` | Add disk, remove disk, disk properties, preferences, name prompt, confirm, about | yes |
 | `ui/test_hook.rs` | `CATALOGGER_TEST` script runner + window snapshots | yes |
 
-The non-GTK modules carry the unit tests (`cargo test`, 34 tests, temp dirs).
+The non-GTK modules carry the unit tests (`cargo test`, 49 tests, temp dirs).
 
 ## UI structure
 
 - `App` (one per window) holds all widgets and `state: RefCell<State>`. Methods
-  are split across `ui/*.rs` as `impl App` blocks.
+  are split across `ui/*.rs` as `impl App` blocks. Each window has its own
+  catalog (never the same one twice), tabs, scans and operations
+  (`ui/windows.rs`); the settings and the file clipboard are shared.
 - **Ownership:** every signal handler captures `Rc::downgrade(&app)`. The only
-  strong `Rc<App>` lives in the thread-local `WINDOWS` (ui/mod.rs), removed on
-  window destroy. Dropping it kills every handler silently (this was a real
-  bug once: the window showed but nothing responded).
+  strong `Rc<App>` lives in the thread-local `WINDOWS` (ui/mod.rs), removed
+  when the window closes (its close handler; the App holds its window, so
+  "destroy" alone would not come). Dropping it kills every handler silently
+  (this was a real bug once: the window showed but nothing responded).
+- **Settings between windows:** `Config::save` runs `share_config`, which
+  gives every other window what is shared (`Config::adopt`); how a window
+  shows its files (view, zoom, inspector, hidden files, size) stays its own.
 - **RefCell discipline:** never hold a `state` borrow while calling GTK code
   that can call back (list store splice, selection, dialogs): grid/list `bind`
   calls `thumb_for`, which borrows `state` mutably. Collect data, drop the
@@ -66,10 +78,10 @@ The non-GTK modules carry the unit tests (`cargo test`, 34 tests, temp dirs).
   `Connection`, and `reader`: a second, query-only connection for lists), `volumes: Vec<VolumeState>` (volume + `root: Option<PathBuf>`
   = where attached now), `location: Location::{Nothing, Folder{volume_id, rel}}`,
   `listing: Listing::{Catalog, Live, None}`, `mode: Mode::{Browse, Search, Tags}`,
-  `scan` + `queue` (scans), `clipboard`, `thumbs` (texture cache, oldest
+  `scan` + `queue` (scans), `thumbs` (texture cache, oldest
   dropped past 4000, `thumb_order`), `positions` (entry id → list store position, set in `set_rows`),
-  `folder_thumbs` / `disk_thumbs` (thumbnail jobs), `flat` + `filter` +
-  `flat_limit` (also saved in each history `Place`, restored by Back/Forward;
+  `folder_thumbs` / `disk_thumbs` (thumbnail jobs), `subfolders` + `filter`
+  (also saved in each history `Place`, restored by Back/Forward;
   reset when a catalog opens), `tabs` (the other tabs' histories; the tab on
   screen, `tab`, keeps its own in `history`), `closed_tabs` (last 10), `busy` (one file op at a time), `rebuilding` (ignore sidebar
   selection signal while rebuilding).
@@ -79,32 +91,51 @@ The non-GTK modules carry the unit tests (`cargo test`, 34 tests, temp dirs).
   build and drop its own rows on every list change (most of a list swap's
   time). Scroll with `scroll_view_to`.
 - **Lists load off the UI thread** (`ui/loader.rs`): `load_rows(place, work,
-  show)` runs `work` (children, flat view, search, `live_rows`, with
+  show)` runs `work` (children with their subfolder contents, search, `live_rows`, with
   `tags::fill_marks`) on a `gio::spawn_blocking` worker with the reader
   connection, then `show` on the UI thread. `load_seq` numbers loads; a newer
   one interrupts the reader (`InterruptHandle`) and an older answer is
-  dropped; `load_location` starts with `cancel_load`. Past 150 ms a spinner
-  shows (header or search bar); the old rows stay, dimmed (`stack.loading`),
-  if `place` is the one on screen (`shown_place`), else a spinner page.
+  dropped; `load_location` starts with `cancel_load`. A thin line
+  (`load_line`, pulsed) shows over the files at once and fades in, so a quick
+  load hardly shows it (not with the system's animations off). Past 150 ms a
+  spinner shows (header or search bar), kept at least 300 ms; the old rows
+  stay, dimmed (`stack.loading`), if `place` is the one on screen
+  (`shown_place`), else a spinner page; the new list crossfades in. Past
+  500 ms the subtitle says "Loading…", or "Reading from “Disk”…" for a folder
+  read from the disk (`State::loading_from`). A page still being read when
+  the view reaches the end shows a "Loading more…" pill (`more_pill`).
   Meanwhile the stack takes no clicks. Code that needs the new rows (select an
   item, restore a history place's selection) goes through `after_load`.
-  Folders and flat view load **by pages** (`ui/paging.rs`, as Roost): the
+  Folders load **by pages** (`ui/paging.rs`, as Roost): the
   first page (1,000 rows, with the total counted) through `load_rows`, then
   `State::paging` holds the keyset cursor (`db::FolderKey` or the last
   path); when the view comes within about two screens of the end
   (`check_more`, on the scroll adjustment's changes) the next 2,000 are read
   on the reader and appended (`append_rows`). One page in flight; `set_rows`
   and `cancel_load` drop the paging; an answer for an older load is ignored.
-  No cap: flat view scrolls to the last file of a disk. Flat view's total
-  (`subtree_count`) is counted after its first page (`count_paged`,
+  No cap: subfolder contents scroll to the last file of a disk. Their total
+  (`subtree_count`) is counted after the first page (`count_paged`,
   `set_paged_total`); until then `Paging::total` is `i64::MAX`.
+- **Show Subfolder Contents**: rows from below carry `Row::beneath`; the
+  first of them `Row::band` (`State::band_id`), over which every list cell
+  draws the band (`banded`/`bind_band`; the Name column with words). GTK's
+  section headers were tried and dropped: a 4.22 column view with two
+  sections warns and crashes when its rows or model change, with our model
+  and with GTK's own `SortListModel` sections alike. The grid gets a divider
+  of its own (`ui/divider.rs`): spacer items end the last row of the
+  folder's own items, then one item whose band label (an overlay placed by
+  `get_child_position`) reaches across the grid; a subfolder file's second
+  line still says where it is.
 - **Toasts** go to the dialog on top when it is Preferences (its own toasts)
   or Identical Files (`State::review`, its `ToastOverlay`), else to the main
   window. While Identical Files is open, `refresh_dupe_count` refills it
   (at the next idle, scroll kept).
-- **Thumbnails in the views** are decoded on a worker (`thumb_in_view`); the
-  cell shows its icon until `redraw_row` binds it again. `thumb_for` (UI
-  thread) stays for single pictures (inspector, review).
+- **Thumbnails in the views** are decoded on a worker (`thumb_in_view`,
+  `thumb_by_id`); the cell shows its icon until `redraw_row` binds it again,
+  and a picture decoded just now fades in once (`thumbs_fresh`). `thumb_for`
+  (UI thread) stays for single pictures (inspector, review). A folder without
+  a thumbnail of its own shows up to four of its pictures in the grid
+  (`ui/covers.rs`, read for the folders drawn; Preferences → Folder Covers).
   `Row.id == None` means a live row (read from disk, not in the catalog).
 - Item context menu: per-cell `GestureClick` (button 3) selects the item and
   pops a `PopoverMenu` parented to the cell; background right-click on the
@@ -123,7 +154,7 @@ The non-GTK modules carry the unit tests (`cargo test`, 34 tests, temp dirs).
   with no entry → "Not Scanned Yet" / "Scanning…". Missing folder → nearest
   parent.
 - **Tabs**: on `selected-page`, `save_place_view` for the old tab, swap the
-  histories, move `body` into the page, `show_history(pos)` (restores flat,
+  histories, move `body` into the page, `show_history(pos)` (restores Show Subfolder Contents,
   filter, scroll, selection). Titles follow each tab's current place
   (`refresh_tab_titles`, after every listing). The last tab cannot be closed;
   tear-off is refused. Removing a disk closes its other tabs; absorbing a disk
@@ -133,8 +164,9 @@ The non-GTK modules carry the unit tests (`cargo test`, 34 tests, temp dirs).
   the sidebar box; on finish: refresh volumes, reload current folder, next.
   A whole-disk scan supersedes queued folder scans of that disk.
 - **Thumbnails**: `set_rows` (every folder listing and search) cancels the
-  previous folder job and starts one for its rows lacking a thumbnail. Long
-  lists (search, flat view: `long_list`) start with the first 300; when
+  previous folder job and starts one for its rows lacking a thumbnail, then
+  (on the job's thread) the pictures the listed folders' covers lack. Long
+  lists (search, subfolder contents: `long_list`) start with the first 300; when
   scrolling stops (300 ms) a job starts for the rows in view plus 200
   (`thumbs_in_view`, index from the scrolled fraction). Batches replace the finished rows in the store (by `positions`,
   keeping selection). Make All Thumbnails (`make_all_thumbs`) is one disk job
@@ -142,7 +174,10 @@ The non-GTK modules carry the unit tests (`cargo test`, 34 tests, temp dirs).
   progress box. Neither blocks scans.
 - **File ops**: `run_op(closure)` runs `ops::*` in `gio::spawn_blocking`; the
   `ops::Outcome` says which folders to rescan, whether anything changed, and per-item errors. `apply_outcome` acts on it.
-  Paste has its own runner with byte progress.
+  Paste has its own runner with byte progress. After either, the other
+  windows sync the folder they show if it is on an attached disk
+  (`tell_other_windows`). Copy/Cut keep paths (`windows::CLIPBOARD`); Paste
+  sorts them like a drop: this catalog's own items, or files from outside.
 - **History**: `navigate` and entering/leaving a search record a `Place`
   (`State::history`, max 100); `go_history` restores without recording and
   skips places of removed disks; scroll and selection are saved per place.

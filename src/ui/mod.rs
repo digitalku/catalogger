@@ -4,9 +4,13 @@
 mod actions;
 mod backup;
 mod browser;
+mod cleanup;
+mod covers;
+mod customthumbs;
 mod dialogs;
+mod divider;
 mod dnd;
-mod flat;
+mod subfolders;
 mod indexing;
 mod inspector;
 mod jobs;
@@ -16,6 +20,7 @@ mod locate;
 mod openwith;
 mod paging;
 mod protect;
+mod ratings;
 mod review;
 mod sidebar;
 mod tabs;
@@ -25,13 +30,13 @@ mod tagspage;
 mod tags;
 mod test_hook;
 mod welcome;
+mod windows;
 mod zoom;
 
 use crate::catalog::CatalogDir;
 use crate::config::Config;
 use crate::db;
 use crate::filetype::TypeFilter;
-use crate::ops;
 use adw::prelude::*;
 use gtk::{gdk, gio, glib};
 use std::cell::RefCell;
@@ -111,9 +116,11 @@ pub enum PlaceKind {
 #[derive(Clone, Debug)]
 pub struct Place {
     pub kind: PlaceKind,
-    /// Flat view and the type filter, as they were there.
-    pub flat: bool,
+    /// Show Subfolder Contents and the type filter, as they were there.
+    pub subfolders: bool,
     pub filter: TypeFilter,
+    /// The rating filter (0: any), as it was there.
+    pub min_stars: u8,
     /// Saved when the place is left: scroll position and selected items.
     pub scroll: f64,
     pub selected: Vec<(i64, String)>,
@@ -171,17 +178,31 @@ pub struct State {
     pub mountinfo: String,
     pub scan: Option<ActiveScan>,
     pub queue: VecDeque<QueuedScan>,
-    pub clipboard: Option<(Vec<ops::Item>, bool)>,
+    /// The window is closing after "Stop and Close" (`windows.rs`).
+    pub closing: bool,
     pub thumbs: HashMap<i64, gdk::Texture>,
     /// The order thumbnails were cached in, oldest first.
     pub thumb_order: VecDeque<i64>,
     /// Thumbnails being decoded for the file views.
     pub thumbs_loading: std::collections::HashSet<i64>,
+    /// Folder covers read for what is listed: folder id → (entry id,
+    /// `has_thumb`) of up to four pictures (`covers.rs`).
+    pub covers: HashMap<i64, Vec<(i64, i64)>>,
+    /// Folders drawn whose cover is to be read (volume, id, path).
+    pub covers_pending: Vec<(i64, i64, String)>,
     /// Where each catalog row sits in the list store, by entry id.
     pub positions: HashMap<i64, u32>,
     /// The latest list load (`loader.rs`), and whether it is still running.
     pub load_seq: u64,
     pub loading: bool,
+    /// The disk a list is read from, while it loads (`Listing::Live`).
+    pub loading_from: Option<String>,
+    /// When the spinner of the load showed (`loader.rs`: kept 300 ms).
+    pub loading_shown: Option<std::time::Instant>,
+    /// The subtitle before "Loading…" replaced it.
+    pub subtitle_before: Option<String>,
+    /// Thumbnails decoded just now: their cells fade them in once.
+    pub thumbs_fresh: std::collections::HashSet<i64>,
     /// What waits for the list being loaded (selecting an item in it).
     pub after_load: Vec<AfterLoad>,
     /// What the rows on screen are of (`loader::App::load_rows`'s `place`).
@@ -214,10 +235,24 @@ pub struct State {
     pub closed_tabs: Vec<tabs::Tab>,
     /// Set while tabs are closed without being remembered.
     pub tabs_resetting: bool,
-    /// Flat view: every file below the folder, in one list.
-    pub flat: bool,
+    /// Show Subfolder Contents: a folder lists the files in its subfolders
+    /// too, after its own.
+    pub subfolders: bool,
+    /// How many files the subfolders hold, once counted (the band).
+    pub beneath_total: Option<i64>,
+    /// The row the band is drawn over (the first file from a subfolder).
+    pub band_id: Option<i64>,
+    /// Tiles in a row of the grid, as Catalogger set them (0: not yet).
+    pub grid_cols: u32,
+    /// Where the grid's divider is: the band row's position in the store,
+    /// and how many divider items sit before it in the grid.
+    pub grid_band: Option<(u32, u32)>,
+    /// The list's and the grid's selections are being made equal.
+    pub syncing_selection: bool,
     pub filter: TypeFilter,
-    /// The most rows flat view lists.
+    /// The filter's rating part: files with this many stars or more (0: any).
+    pub min_stars: u8,
+    /// A file operation is running.
     pub busy: bool,
     /// Set while the sidebar is rebuilt, so its selection signal is ignored.
     pub rebuilding: bool,
@@ -225,6 +260,27 @@ pub struct State {
     pub inspector_away: bool,
     /// What each row of the search field's suggestions puts in (`suggest.rs`).
     pub suggest_inserts: Vec<String>,
+}
+
+impl State {
+    /// The SQL condition (on `entries e`) a listed file must meet: its kind
+    /// (the filter) and its rating.
+    pub fn files_cond(&self) -> Option<String> {
+        let parts: Vec<String> = self.filter.sql("e.ext").into_iter().chain((self.min_stars > 0).then(|| db::rated_at_least(self.min_stars))).collect();
+        (!parts.is_empty()).then(|| parts.join(" AND "))
+    }
+
+    /// What the filter lets through, for messages ("Pictures, ★★★★ and up").
+    pub fn filter_label(&self) -> Option<String> {
+        let mut v = Vec::new();
+        if !self.filter.is_all() {
+            v.push(self.filter.label());
+        }
+        if self.min_stars > 0 {
+            v.push(ratings::and_up(self.min_stars));
+        }
+        (!v.is_empty()).then(|| v.join(", "))
+    }
 }
 
 pub struct App {
@@ -244,7 +300,9 @@ thread_local! {
 }
 
 pub fn run() -> glib::ExitCode {
-    let app = adw::Application::builder().application_id(APP_ID).build();
+    // `--new-window` (the desktop icon's New Window) is read in `command_line`.
+    let app = adw::Application::builder().application_id(APP_ID).flags(gio::ApplicationFlags::HANDLES_COMMAND_LINE).build();
+    crate::config::on_save(windows::share_config);
     app.connect_startup(|_| {
         let Some(display) = gdk::Display::default() else { return };
         let css = gtk::CssProvider::new();
@@ -259,34 +317,41 @@ pub fn run() -> glib::ExitCode {
         }
         gtk::Window::set_default_icon_name(APP_ID);
     });
-    // From the desktop notification about identical files.
-    let review = gtk::gio::SimpleAction::new("review-dupes", None);
-    review.connect_activate(|_, _| {
-        let ui = WINDOWS.with(|w| w.borrow().first().cloned());
-        if let Some(ui) = ui {
+    // From the desktop notification about identical files: the window of
+    // the catalog it names.
+    let review = gtk::gio::SimpleAction::new("review-dupes", Some(glib::VariantTy::STRING));
+    review.connect_activate(|_, p| {
+        let path = p.and_then(|p| p.get::<String>()).unwrap_or_default();
+        if let Some(ui) = windows::window_for(&path) {
             ui.window.present();
             ui.show_review(None);
         }
     });
     app.add_action(&review);
+    let new_window = gtk::gio::SimpleAction::new("new-window", None);
+    let weak_app = app.downgrade();
+    new_window.connect_activate(move |_, _| {
+        if let Some(app) = weak_app.upgrade() {
+            windows::new_window(&app);
+        }
+    });
+    app.add_action(&new_window);
+    app.set_accels_for_action("app.new-window", &["<Control>n"]);
     app.connect_activate(|app| {
         if let Some(w) = app.active_window() {
             w.present();
             return;
         }
-        let ui = App::new(app);
-        ui.window.present();
-        // Every handler holds the app weakly; this is the one strong
-        // reference, kept until the window is gone.
-        WINDOWS.with(|w| w.borrow_mut().push(ui.clone()));
-        ui.window.connect_destroy(|win| {
-            // At exit the list itself may already be gone.
-            let _ = WINDOWS.try_with(|w| {
-                if let Ok(mut w) = w.try_borrow_mut() {
-                    w.retain(|a| a.window.upcast_ref::<gtk::Widget>() != win.upcast_ref::<gtk::Widget>());
-                }
-            });
-        });
+        windows::new_window(app);
+    });
+    app.connect_command_line(|app, cl| {
+        let new = cl.arguments().iter().skip(1).any(|a| a.to_str() == Some("--new-window"));
+        if new && app.active_window().is_some() {
+            windows::new_window(app);
+        } else {
+            app.activate();
+        }
+        glib::ExitCode::SUCCESS
     });
     app.run()
 }
@@ -345,13 +410,19 @@ impl App {
                 mountinfo: String::new(),
                 scan: None,
                 queue: VecDeque::new(),
-                clipboard: None,
+                closing: false,
                 thumbs: HashMap::new(),
                 thumb_order: VecDeque::new(),
                 thumbs_loading: std::collections::HashSet::new(),
+                covers: HashMap::new(),
+                covers_pending: Vec::new(),
                 positions: HashMap::new(),
                 load_seq: 0,
                 loading: false,
+                loading_from: None,
+                loading_shown: None,
+                subtitle_before: None,
+                thumbs_fresh: std::collections::HashSet::new(),
                 after_load: Vec::new(),
                 shown_place: String::new(),
                 paging: None,
@@ -370,15 +441,24 @@ impl App {
                 next_tab: 1,
                 closed_tabs: Vec::new(),
                 tabs_resetting: false,
-                flat: false,
+                subfolders: false,
+                beneath_total: None,
+                band_id: None,
+                grid_cols: 0,
+                grid_band: None,
+                syncing_selection: false,
                 filter: TypeFilter::All,
+                min_stars: 0,
                 busy: false,
                 rebuilding: false,
                 inspector_away: false,
                 suggest_inserts: Vec::new(),
             }),
         });
-        app.setup_flat();
+        app.setup_subfolders();
+        app.setup_ratings();
+        app.setup_custom_thumbs();
+        app.setup_clean_up();
         app.setup_inspector();
         app.setup_tags_page();
         app.setup_suggestions();
@@ -401,6 +481,10 @@ impl App {
         let weak = Rc::downgrade(&app);
         app.window.connect_close_request(move |w| {
             if let Some(app) = weak.upgrade() {
+                // A file operation running here: asked first.
+                if app.confirm_close() == glib::Propagation::Stop {
+                    return glib::Propagation::Stop;
+                }
                 app.drop_note();
                 app.cancel_scans();
                 app.stop_all_thumbs();
@@ -468,6 +552,14 @@ impl App {
     // ---- catalogs -------------------------------------------------------
 
     pub fn open_catalog(self: &Rc<Self>, path: PathBuf) {
+        // One catalog, one window: two would each show stale tags and scans.
+        if let Some(other) = windows::window_with_catalog(&path) {
+            other.window.present();
+            if !Rc::ptr_eq(&other, self) {
+                other.toast("This catalog is open in this window");
+            }
+            return;
+        }
         if !CatalogDir::is_catalog(&path) {
             self.error(
                 "Not a Catalog",
@@ -529,12 +621,12 @@ impl App {
             st.mode = Mode::Browse;
             st.thumbs.clear();
             st.thumb_order.clear();
-            st.clipboard = None;
             st.mountinfo.clear();
             st.history.clear();
             st.history_pos = 0;
-            st.flat = false;
+            st.subfolders = false;
             st.filter = TypeFilter::All;
+            st.min_stars = 0;
         }
         self.sync_view_actions();
         let name = path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
@@ -584,14 +676,16 @@ impl App {
             st.location = Location::Nothing;
             st.thumbs.clear();
             st.thumb_order.clear();
-            st.clipboard = None;
             st.history.clear();
             st.history_pos = 0;
-            st.flat = false;
+            st.subfolders = false;
             st.filter = TypeFilter::All;
+            st.min_stars = 0;
         }
         self.sync_view_actions();
         self.br.store.remove_all();
+        self.state.borrow_mut().band_id = None;
+        self.update_grid_divider(false);
         self.refresh_tags();
         self.refresh_dupe_count();
         self.window.set_title(Some("Catalogger"));

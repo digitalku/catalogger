@@ -8,7 +8,8 @@
 //!   pattern of the whole name); quotes keep words together;
 //! - `tag:NAME` (`tag:"two words"`): has that tag;
 //! - `note:TEXT`: a note holding it;
-//! - `is:tagged`, `is:untagged`, `is:noted`.
+//! - `rating:4`, `rating:>=4`, `rating:<=2`: star ratings (1 to 5);
+//! - `is:tagged`, `is:untagged`, `is:noted`, `is:rated`, `is:unrated`.
 //!
 //! Inside quotes `""` is a quote. A word with a colon that is not a field
 //! is an error unless quoted (`"re:play"`), so a mistyped field never
@@ -16,9 +17,9 @@
 //! SQL with bound parameters only.
 
 /// The fields a term can name, for errors and suggestions.
-pub const FIELDS: &[&str] = &["tag", "note", "is"];
+pub const FIELDS: &[&str] = &["tag", "note", "rating", "is"];
 /// What `is:` takes.
-pub const FLAGS: &[&str] = &["tagged", "untagged", "noted"];
+pub const FLAGS: &[&str] = &["tagged", "untagged", "noted", "rated", "unrated"];
 
 #[derive(Clone, Debug, PartialEq)]
 pub enum Node {
@@ -34,7 +35,16 @@ pub enum Term {
     Word { text: String, pattern: bool },
     Tag(String),
     Note(String),
+    /// A star rating compared with 1 to 5.
+    Rating(Cmp, u8),
     Is(Flag),
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Cmp {
+    Eq,
+    Ge,
+    Le,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -42,6 +52,8 @@ pub enum Flag {
     Tagged,
     Untagged,
     Noted,
+    Rated,
+    Unrated,
 }
 
 /// What is wrong with a query, and where (a character offset).
@@ -230,10 +242,26 @@ fn term(at: usize, field: Option<&str>, value: String, quoted: bool) -> Result<T
         Some(f) if empty => Err(err(at, format!("Type what to look for after “{f}:”"))),
         Some("tag") => Ok(Term::Tag(value)),
         Some("note") => Ok(Term::Note(value)),
+        Some("rating") => {
+            let v = value.trim();
+            let (cmp, n) = if let Some(n) = v.strip_prefix(">=") {
+                (Cmp::Ge, n)
+            } else if let Some(n) = v.strip_prefix("<=") {
+                (Cmp::Le, n)
+            } else {
+                (Cmp::Eq, v.strip_prefix('=').unwrap_or(v))
+            };
+            match n.trim().parse::<u8>() {
+                Ok(n @ 1..=5) => Ok(Term::Rating(cmp, n)),
+                _ => Err(err(at, "“rating:” takes 1 to 5, as rating:4, rating:>=4 or rating:<=2")),
+            }
+        }
         Some(_) => match value.to_ascii_lowercase().as_str() {
             "tagged" => Ok(Term::Is(Flag::Tagged)),
             "untagged" => Ok(Term::Is(Flag::Untagged)),
             "noted" => Ok(Term::Is(Flag::Noted)),
+            "rated" => Ok(Term::Is(Flag::Rated)),
+            "unrated" => Ok(Term::Is(Flag::Unrated)),
             _ => Err(err(at, format!("“is:” takes {}", FLAGS.join(", ")))),
         },
     }
@@ -504,7 +532,11 @@ mod tests {
         assert_eq!(e("a OR").message, "“OR” needs something on both sides");
         assert_eq!(e("OR a").message, "“OR” needs something on both sides");
         assert_eq!(e("tag:").message, "Type what to look for after “tag:”");
-        assert_eq!(e("is:big").message, "“is:” takes tagged, untagged, noted");
+        assert_eq!(e("is:big").message, "“is:” takes tagged, untagged, noted, rated, unrated");
+        assert!(e("rating:6").message.starts_with("“rating:” takes 1 to 5"));
+        assert!(e("rating:>x").message.starts_with("“rating:” takes 1 to 5"));
+        assert_eq!(parse("rating:>=4").unwrap(), Some(Node::Term(Term::Rating(Cmp::Ge, 4))));
+        assert_eq!(parse("rating:2").unwrap(), Some(Node::Term(Term::Rating(Cmp::Eq, 2))));
         assert_eq!(e("()").message, "Something to search for is missing here");
     }
 

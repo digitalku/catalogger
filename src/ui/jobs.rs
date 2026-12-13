@@ -224,7 +224,10 @@ impl App {
                 })
                 .collect()
         };
-        if items.is_empty() {
+        // Then what the folders' covers lack (`covers.rs`), found by the job.
+        let covers = self.cover_folders(&rows[..rows.len().min(limit)]);
+        let cover_rules = thumbjob::CoverRules { pictures, videos, hidden: self.state.borrow().config.show_hidden };
+        if items.is_empty() && covers.is_empty() {
             self.set_disk_thumbs_paused(false);
             return;
         }
@@ -232,14 +235,17 @@ impl App {
         self.state.borrow_mut().folder_thumbs = Some(cancel.clone());
         self.set_disk_thumbs_paused(true);
         let (tx, rx) = async_channel::unbounded();
-        thumbjob::spawn(ThumbJob { catalog: cat, items, cancel: cancel.clone(), pause: Arc::default() }, tx);
+        thumbjob::spawn(ThumbJob { catalog: cat, items, covers, cover_rules, cancel: cancel.clone(), pause: Arc::default() }, tx);
         let weak = Rc::downgrade(self);
         glib::spawn_future_local(async move {
             while let Ok(msg) = rx.recv().await {
                 let Some(app) = weak.upgrade() else { return };
                 match msg {
                     // Results of a job already replaced are still right for their rows.
-                    ThumbMsg::Batch { done, .. } => app.apply_thumbs(&done),
+                    ThumbMsg::Batch { done, .. } => {
+                        app.apply_thumbs(&done);
+                        app.covers_after_thumbs();
+                    }
                     ThumbMsg::Done { .. } => {
                         let current = app.state.borrow().folder_thumbs.as_ref().is_some_and(|c| Arc::ptr_eq(c, &cancel));
                         if current {
@@ -311,7 +317,7 @@ impl App {
         p.root.set_visible(true);
         self.rebuild_sidebar();
         let (tx, rx) = async_channel::unbounded();
-        thumbjob::spawn(ThumbJob { catalog: cat, items, cancel, pause }, tx);
+        thumbjob::spawn(ThumbJob { catalog: cat, items, covers: Vec::new(), cover_rules: Default::default(), cancel, pause }, tx);
         let weak = Rc::downgrade(self);
         let name = vs.vol.name.clone();
         glib::spawn_future_local(async move {
@@ -371,7 +377,8 @@ impl App {
         {
             let n = gio::Notification::new("Identical files");
             n.set_body(Some(&text));
-            n.set_default_action("app.review-dupes");
+            let path = self.catalog_dir().map(|d| d.root.to_string_lossy().into_owned()).unwrap_or_default();
+            n.set_default_action_and_target_value("app.review-dupes", Some(&path.to_variant()));
             app.send_notification(Some("dupes"), &n);
         }
     }
@@ -422,7 +429,10 @@ impl App {
             let Some(app) = weak.upgrade() else { return };
             app.state.borrow_mut().busy = false;
             match r {
-                Ok(Ok(out)) => then(&app, out),
+                Ok(Ok(out)) => {
+                    then(&app, out);
+                    app.tell_other_windows();
+                }
                 Ok(Err(e)) => app.error("Could Not Do That", &e),
                 Err(_) => app.error("Could Not Do That", "The operation stopped unexpectedly."),
             }
@@ -484,7 +494,7 @@ impl App {
             },
             move |app, out| {
                 if cut {
-                    app.state.borrow_mut().clipboard = None;
+                    super::windows::set_clipboard(None);
                 }
                 if out.stopped {
                     app.toast("Stopped: what was copied stays");

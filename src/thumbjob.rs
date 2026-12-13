@@ -20,9 +20,31 @@ pub struct ThumbItem {
     pub kind: Kind,
 }
 
+/// A folder on screen whose cover may lack thumbnails (`ui/covers.rs`):
+/// the job finds which, after its own items.
+#[derive(Clone, Debug)]
+pub struct CoverFolder {
+    pub volume_id: i64,
+    pub folder_id: i64,
+    pub rel: String,
+    /// The disk's root, where it is attached now.
+    pub root: PathBuf,
+}
+
+/// What cover candidates may be: settings of the catalog.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct CoverRules {
+    pub pictures: bool,
+    pub videos: bool,
+    pub hidden: bool,
+}
+
 pub struct ThumbJob {
     pub catalog: CatalogDir,
     pub items: Vec<ThumbItem>,
+    /// Folders whose covers get the thumbnails they lack, after `items`.
+    pub covers: Vec<CoverFolder>,
+    pub cover_rules: CoverRules,
     pub cancel: Arc<AtomicBool>,
     /// While set, the job waits between items (a disk job yields to the
     /// folder on screen).
@@ -59,21 +81,72 @@ pub fn spawn(job: ThumbJob, tx: async_channel::Sender<ThumbMsg>) {
         .expect("spawn thumbnail thread");
 }
 
+/// The files to make thumbnails of so that the covers of `folders` have
+/// up to four pictures (own newest first, then from subfolders).
+pub fn cover_items(conn: &rusqlite::Connection, folders: &[CoverFolder], rules: CoverRules, cancel: &AtomicBool) -> Vec<ThumbItem> {
+    let mut items = Vec::new();
+    if !rules.pictures && !rules.videos {
+        return items;
+    }
+    for f in folders {
+        if cancel.load(Ordering::Relaxed) {
+            break;
+        }
+        let have = db::folder_cover(conn, f.volume_id, f.folder_id, &f.rel, rules.hidden).map(|c| c.len()).unwrap_or(4);
+        if have >= 4 {
+            continue;
+        }
+        let candidates = db::cover_candidates(conn, f.volume_id, f.folder_id, &f.rel, rules.hidden).unwrap_or_default();
+        items.extend(
+            candidates
+                .into_iter()
+                .filter_map(|(entry_id, path)| {
+                    let name = path.rsplit('/').next().unwrap_or(&path);
+                    let kind = wanted(name, rules.pictures, rules.videos)?;
+                    Some(ThumbItem { volume_id: f.volume_id, entry_id, path: crate::ops::abs_path(&f.root, &path), kind })
+                })
+                .take(4 - have),
+        );
+    }
+    items
+}
+
 pub fn run(job: &ThumbJob, tx: &async_channel::Sender<ThumbMsg>) -> rusqlite::Result<ThumbMsg> {
-    let total = job.items.len();
-    if total == 0 {
+    if job.items.is_empty() && job.covers.is_empty() {
         return Ok(ThumbMsg::Done { made: 0, cancelled: false });
     }
     let conn = db::open(&job.catalog.db_path())?;
+    let mut made = 0;
+    let mut count = 0;
+    let total = job.items.len();
+    run_items(job, &conn, &job.items, total, &mut made, &mut count, tx)?;
+    if !job.covers.is_empty() && !job.cancel.load(Ordering::Relaxed) {
+        let more = cover_items(&conn, &job.covers, job.cover_rules, &job.cancel);
+        let total = total + more.len();
+        run_items(job, &conn, &more, total, &mut made, &mut count, tx)?;
+    }
+    Ok(ThumbMsg::Done { made, cancelled: job.cancel.load(Ordering::Relaxed) })
+}
+
+fn run_items(
+    job: &ThumbJob,
+    conn: &rusqlite::Connection,
+    items: &[ThumbItem],
+    total: usize,
+    made: &mut usize,
+    count: &mut usize,
+    tx: &async_channel::Sender<ThumbMsg>,
+) -> rusqlite::Result<()> {
+    if items.is_empty() {
+        return Ok(());
+    }
     // External disks are often spinning ones: a few readers at a time, one
     // item each, so that a cancel or a pause takes effect quickly.
     let threads = std::thread::available_parallelism().map(|n| n.get()).unwrap_or(2).clamp(1, 4);
     let pool = rayon::ThreadPoolBuilder::new().num_threads(threads).build().expect("thread pool");
-    let mut made = 0;
-    let mut count = 0;
     let mut pending: Vec<(i64, i64)> = Vec::new();
     let mut last_send = Instant::now();
-    for chunk in job.items.chunks(threads) {
+    for chunk in items.chunks(threads) {
         while job.pause.load(Ordering::Relaxed) && !job.cancel.load(Ordering::Relaxed) {
             std::thread::sleep(Duration::from_millis(100));
         }
@@ -87,14 +160,14 @@ pub fn run(job: &ThumbJob, tx: &async_channel::Sender<ThumbMsg>) -> rusqlite::Re
             let has = match thumb {
                 Some(t) => match job.catalog.write_thumb(it.volume_id, it.entry_id, t.png, &t.data) {
                     Ok(k) => {
-                        made += 1;
+                        *made += 1;
                         k
                     }
                     Err(_) => THUMB_FAILED,
                 },
                 None => THUMB_FAILED,
             };
-            db::set_thumb(&conn, it.entry_id, has)?;
+            db::set_thumb(conn, it.entry_id, has)?;
             if conn.changes() == 0 {
                 // Gone from the catalog meanwhile.
                 job.catalog.remove_thumb(it.volume_id, it.entry_id);
@@ -103,16 +176,16 @@ pub fn run(job: &ThumbJob, tx: &async_channel::Sender<ThumbMsg>) -> rusqlite::Re
             pending.push((it.entry_id, has));
         }
         conn.execute_batch("COMMIT")?;
-        count += chunk.len();
-        if last_send.elapsed() > Duration::from_millis(250) || count == total {
+        *count += chunk.len();
+        if last_send.elapsed() > Duration::from_millis(250) || *count == total {
             last_send = Instant::now();
-            let _ = tx.send_blocking(ThumbMsg::Batch { done: std::mem::take(&mut pending), count, total });
+            let _ = tx.send_blocking(ThumbMsg::Batch { done: std::mem::take(&mut pending), count: *count, total });
         }
     }
     if !pending.is_empty() {
-        let _ = tx.send_blocking(ThumbMsg::Batch { done: pending, count, total });
+        let _ = tx.send_blocking(ThumbMsg::Batch { done: pending, count: *count, total });
     }
-    Ok(ThumbMsg::Done { made, cancelled: job.cancel.load(Ordering::Relaxed) })
+    Ok(())
 }
 
 /// Every file of a disk still without a thumbnail, for Make All Thumbnails.
@@ -168,7 +241,7 @@ mod tests {
         let items = disk_items(&conn, v, &disk, true, true);
         assert_eq!(items.len(), 2, "the text file is not wanted");
         let (tx, rx) = async_channel::unbounded();
-        let job = ThumbJob { catalog: cat.clone(), items, cancel: Arc::default(), pause: Arc::default() };
+        let job = ThumbJob { catalog: cat.clone(), items, covers: Vec::new(), cover_rules: CoverRules::default(), cancel: Arc::default(), pause: Arc::default() };
         let ThumbMsg::Done { made, cancelled } = run(&job, &tx).unwrap() else { panic!() };
         assert_eq!((made, cancelled), (1, false));
         let a = db::entry_by_path(&conn, v, "a.jpg").unwrap().unwrap();
@@ -189,7 +262,7 @@ mod tests {
         let (_tmp, cat, conn, v, disk) = setup();
         let items = disk_items(&conn, v, &disk, true, true);
         let (tx, _rx) = async_channel::unbounded();
-        let job = ThumbJob { catalog: cat, items, cancel: Arc::new(AtomicBool::new(true)), pause: Arc::default() };
+        let job = ThumbJob { catalog: cat, items, covers: Vec::new(), cover_rules: CoverRules::default(), cancel: Arc::new(AtomicBool::new(true)), pause: Arc::default() };
         let ThumbMsg::Done { made, cancelled } = run(&job, &tx).unwrap() else { panic!() };
         assert_eq!((made, cancelled), (0, true));
         assert_eq!(db::entry_by_path(&conn, v, "a.jpg").unwrap().unwrap().has_thumb, 0);

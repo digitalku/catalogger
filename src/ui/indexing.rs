@@ -151,6 +151,7 @@ impl App {
                 move |app, out| {
                     app.apply_outcome(out, true);
                     app.toast(&if n == 1 { format!("“{first}” is excluded from the index") } else { format!("{n} folders are excluded from the index") });
+                    app.offer_clean_up();
                 },
             );
         });

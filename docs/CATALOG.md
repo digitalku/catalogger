@@ -18,7 +18,7 @@ catalog renames `catalog.db` (and a crash's `-wal`/`-shm`, together) to
 which `db_path` still finds. The folder's own name is free. A new catalog
 folder must be empty or new. Thumbnails are written via a `.tmp` file and renamed.
 
-## Schema (`PRAGMA user_version = 7`)
+## Schema (`PRAGMA user_version = 10`)
 
 | Table | Columns that matter |
 | --- | --- |
@@ -33,10 +33,13 @@ folder must be empty or new. Thumbnails are written via a `.tmp` file and rename
 | `entries` (v3) | adds `quick_hash` (BLAKE3 of first/middle/last 64 KiB + size), `content_hash` (BLAKE3 of the file), `inode` (set when hashed, to tell hard links); the upsert clears both hashes when kind, size or mtime change |
 | `dupe_sets` (v3) | `content_hash` PK, `found_at`, `state` (`open`/`ignored`), `copies` (distinct volume+inode); an ignored set reopens when `copies` grows; rows below 2 copies are deleted (`db::update_dupe_sets`) |
 | `entries` (v6) | adds `ext`: a VIRTUAL generated column, the lowercase text after the last dot of a file's or link's name (`NULL` for folders and names without a dot); index `entries_ext (volume_id, ext) WHERE ext IS NOT NULL` (v7; v6 had
-`path` in it too: 134 MB against 18 MB on 1.8 million entries, flat view's
+`path` in it too: 134 MB against 18 MB on 1.8 million entries, subfolder contents'
 filtered pages as fast, only the filtered total slower, counted after the
 first page). Written by nothing; the migration only builds the index (about 2 s for 1.8 million entries, run on a worker with an "Updating Catalog…" dialog) |
 | `entries_fts` | FTS5 external content on `entries.name`, `tokenize='trigram'`, kept by triggers (insert, delete, update of name) |
+| `ratings` (v8) | `entry_id` (PK) → entries ON DELETE CASCADE, `stars` (1–5, CHECK), `updated_at`; unrated = no row; index `ratings_stars` |
+| `entries` (v9) | adds `thumb_custom` (0/1): the thumbnail is one somebody chose (from the clipboard or a file); scans and file changes keep it |
+| indexes (v10) | `entries_cover (volume_id, path)` and `entries_cover_parent (parent_id, mtime)`, both `WHERE kind = 0 AND has_thumb IN (1, 3)`: folder covers read a folder's pictures as a short range (400 folders in under 2 ms; 4.7 s for 110 without) |
 
 - `kind`: 0 file, 1 folder, 2 excluded folder (listed, contents never
   indexed, size 0), 3 symlink (never followed), 4 catalog folder (v4: a
@@ -46,10 +49,16 @@ first page). Written by nothing; the migration only builds the index (about 2 s 
   next scan or sync. `db::catalogs_below` finds them under a path.
 - `has_thumb`: 0 not made yet, 1 JPEG, 2 failed (not retried), 3 PNG.
 - The upsert (`db::upsert_entry`) keeps `has_thumb` only if kind, size and
-  mtime are unchanged; otherwise resets it to 0.
+  mtime are unchanged, or the thumbnail is custom; otherwise resets it to 0.
+- A custom thumbnail is a normal thumbnail file plus `thumb_custom = 1`
+  (`db::set_custom_thumb`; removing it sets both back to 0, and the
+  entry's own is made again). Folders can have one. Backups copy the custom
+  thumbnail files (`CatalogDir::backup_to`: only these, as they cannot be
+  made again) and a restore brings them back; a copy through Catalogger
+  gives the copies the same picture (`ops::copy_custom_thumbs`).
 - New catalogs get global excludes `.Trash-*`, `$RECYCLE.BIN`,
   `System Volume Information`, `lost+found`.
-- More `meta` keys: `last_backup_at` (unix s, set by a backup); `dupes_min_mb` (default 1); `exclude_hidden` (`"1"`:
+- More `meta` keys: `last_backup_at` (unix s, set by a backup); `last_cleanup_at` (Clean Up Catalog); `dupes_min_mb` (default 1); `exclude_hidden` (`"1"`:
   folders whose name starts with a dot are excluded on every disk, as the
   pattern `db::HIDDEN_PATTERN` = `.*` that `patterns_for` adds; set in new
   catalogs, missing = off in older ones; `ops::set_exclude_hidden` applies a
@@ -57,8 +66,8 @@ first page). Written by nothing; the migration only builds the index (about 2 s 
   catalogs from before 2026-12-10 (night); it is no longer read.
 - Indexes: `(volume_id, parent_id)`, partial `(volume_id, has_thumb) WHERE kind = 0`,
   `(size) WHERE kind = 0`, `(content_hash) WHERE content_hash IS NOT NULL`.
-- Tags and notes hang on entry ids, so they survive rescans and moves on one disk.
-  Copies through Catalogger get the originals' tags (`db::copy_marks`, tags and notes, after
+- Tags, notes and ratings hang on entry ids, so they survive rescans and moves on one disk.
+  Copies through Catalogger get the originals' tags (`db::copy_marks`, tags, notes and ratings, after
   the copied folder is scanned at once). Outside renames: a scan moves the
   tags of a vanished entry to its single new look-alike (kind, size, mtime;
   `db::carry_marks`, tags and notes); folder sync goes further and gives a vanished entry the
@@ -67,6 +76,20 @@ first page). Written by nothing; the migration only builds the index (about 2 s 
 **WAL:** every connection sets `journal_size_limit` 64 MB; a scan's end and
 closing a catalog (or the window) run `wal_checkpoint(TRUNCATE)`
 (`db::checkpoint`), so the `-wal` file does not stay hundreds of MB.
+
+**Clean Up Catalog** (`CatalogDir::clean_up`, Preferences → This Catalog
+→ Maintenance): SQLite keeps the pages of deleted rows and reuses them but
+never gives them back, so a catalog that lost a big disk keeps its size
+until cleaned up. With the catalog closed (no other connection) it runs
+`quick_check` (damage stops it, nothing changed), FTS5 `optimize` on
+`entries_fts` and `notes_fts`, removes thumbnail files no entry uses (and
+`.tmp` files, folders of removed disks), sets `meta` `last_cleanup_at`, then
+`VACUUM INTO catalogger.db.compacting` beside the database and renames it
+over `catalogger.db`: nothing goes through `/tmp` or the `-wal`, and the old
+database stays whole until the rename (a left-over `.compacting` is deleted
+by the next cleanup). It refuses when the catalog's filesystem lacks the
+database's used size plus 16 MB. Never `ANALYZE`: planner statistics made
+search slower (`DEVELOPMENT.md`).
 
 **Migrations:** `db::migrate` applies steps by `user_version`. A schema change is
 a new step with a higher version; never edit an earlier step. A catalog newer
@@ -91,18 +114,23 @@ without wildcards matches a name, a note (FTS5 trigram on `entries_fts` or
 Shorter words use `LIKE '%w%'` on names and tag names; words with `*`/`?`
 are whole-name patterns via `LIKE`. `tag:NAME` (names are `NOCASE`) and
 `note:TEXT` (FTS, or `LIKE` under 3 characters) match tags or notes only.
+`rating:4` (exactly), `rating:>=4`, `rating:<=2`, `is:rated`, `is:unrated`
+read `ratings`. The folder's rating filter ("★★★★ and up") is
+`db::rated_at_least`, joined to the type filter's condition
+(`State::files_cond`); folders stay listed.
 `-` is `NOT (…)`, so items with no tags or notes count as "without".
 Renaming a tag to another tag's name merges them (`db::merge_tags`: the
 items get the other tag, the old one goes).
 `db::note_snippets` gives the matching part of each result's note (cut in
 Rust from the notes of the rows shown, `[match]`), shown under the location.
 `within` limits it to a disk, or to a folder and what is below it (the
-path range flat view uses). Roots are excluded; limit 2000 in the UI: the first 2000 found, then sorted by
+path range subfolder contents use). Roots are excluded; limit 2000 in the UI: the first 2000 found, then sorted by
 name (sorting every match before the limit took seconds for short words on
 big catalogs). The type filter adds `kind IN (0, 3)` and `ext IN (…)`
 terms (`filetype::TypeFilter::sql`).
 
-Flat view (`db::subtree_page`) reads files and links below a folder as a range
+Show Subfolder Contents lists a folder's pages, then (`db::subtree_page`)
+the files and links below it, leaving out its own (`not_directly_in`), as a range
 of the `(volume_id, path)` index (`path > 'rel/' AND path < 'rel0'`), ordered
 by path, one page at a time: the next page starts after the last path held
 (keyset paging, so a late page costs what the first does). `subtree_count`
@@ -110,7 +138,7 @@ gives the total for the header. A folder pages the same way
 (`db::children_page`), after the last `(folders first, name NOCASE, id)`
 held (`FolderKey`), with the type filter and hidden excluded folders in SQL
 (`ListFilter`, which also hides names starting with a dot while Show Hidden
-Files is off) so `children_count` matches. Flat view and search hide hidden
+Files is off) so `children_count` matches. Subfolder contents and search hide hidden
 files and what is inside hidden folders with `not_hidden_below`, on the part
 of the path below the folder or disk looked in.
 

@@ -140,3 +140,49 @@ stack.loading {
   opacity: 0.5;
   transition: opacity 200ms;
 }
+
+/* The line across the top of the files while a list loads: it fades in,
+   so a quick load hardly shows it. */
+progressbar.load-line {
+  opacity: 0;
+  transition: opacity 150ms ease-in;
+}
+progressbar.load-line.shown {
+  opacity: 1;
+}
+progressbar.load-line trough,
+progressbar.load-line progress {
+  min-height: 3px;
+}
+
+.loading-more {
+  border-radius: 999px;
+  padding: 6px 14px;
+}
+
+/* A thumbnail decoded just now fades in (not one from the cache). */
+@keyframes thumb-in {
+  from { opacity: 0; }
+  to { opacity: 1; }
+}
+.thumb-new {
+  animation: thumb-in 150ms ease-out;
+}
+
+/* Show Subfolder Contents: the band over the files from subfolders (list
+   view), in the first one's row. */
+.subfolder-band {
+  margin: 16px 0 6px;
+  font-size: 0.85em;
+  font-weight: bold;
+  color: alpha(currentColor, 0.6);
+}
+/* The grid's band reaches across the row from its first tile (`divider.rs`). */
+.folder-cover { border-radius: 4px; }
+.cover-pic { border-radius: 3px; box-shadow: 0 0 0 1px alpha(black, 0.15); }
+
+.grid-band { margin-left: 6px; margin-right: 6px; }
+/* Star ratings (`ratings.rs`). */
+.rating-stars { color: @accent_color; letter-spacing: 1px; }
+.rating-row button.star { min-width: 24px; min-height: 24px; padding: 2px; }
+.rating-row button.star.star-lit { color: @accent_color; }

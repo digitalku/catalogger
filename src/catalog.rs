@@ -22,6 +22,20 @@ pub const THUMB_JPEG: i64 = 1;
 pub const THUMB_FAILED: i64 = 2;
 pub const THUMB_PNG: i64 = 3;
 
+/// Clean Up Catalog's compacted copy, beside the database until it replaces it.
+const COMPACTING: &str = "catalogger.db.compacting";
+
+/// What Clean Up Catalog did.
+#[derive(Debug, Default)]
+pub struct CleanUp {
+    /// The database with its `-wal`, before and after.
+    pub bytes_before: u64,
+    pub bytes_after: u64,
+    pub thumbs_removed: usize,
+    /// What SQLite's check found wrong; nothing was changed then.
+    pub damage: Option<String>,
+}
+
 #[derive(Clone, Debug)]
 pub struct CatalogDir {
     pub root: PathBuf,
@@ -144,7 +158,8 @@ impl CatalogDir {
     }
 
     /// Backs the catalog's database up into a new folder `name` inside
-    /// `parent` (a free name: " (2)" and on if taken), thumbnails left out.
+    /// `parent` (a free name: " (2)" and on if taken), thumbnails left out
+    /// but for custom ones (somebody chose them: they cannot be made again).
     /// The backup is a catalog folder of its own: it opens as it is. Made
     /// with `VACUUM INTO`, one consistent copy even while a scan writes.
     pub fn backup_to(&self, parent: &Path, name: &str) -> Result<PathBuf, String> {
@@ -166,14 +181,41 @@ impl CatalogDir {
             let _ = fs::remove_dir_all(&folder);
             return Err(e.to_string());
         }
+        let backup = CatalogDir::new(&folder);
+        if let Err(e) = backup.copy_custom_thumbs_from(self) {
+            let _ = fs::remove_dir_all(&folder);
+            return Err(e);
+        }
         Ok(folder)
+    }
+
+    /// Copies the custom thumbnails this catalog's database names from
+    /// `other` (a backup, or the catalog backed up) into this folder.
+    fn copy_custom_thumbs_from(&self, other: &CatalogDir) -> Result<(), String> {
+        let list = (|| {
+            let conn = rusqlite::Connection::open(self.db_path())?;
+            crate::db::custom_thumbs(&conn)
+        })()
+        .map_err(|e| e.to_string())?;
+        for (volume_id, id, kind) in list {
+            let (Some(from), Some(to)) = (other.thumb_path(volume_id, id, kind), self.thumb_path(volume_id, id, kind)) else { continue };
+            if !from.is_file() {
+                continue;
+            }
+            if let Some(dir) = to.parent() {
+                fs::create_dir_all(dir).map_err(|e| format!("{}: {e}", dir.display()))?;
+            }
+            fs::copy(&from, &to).map_err(|e| format!("{}: {e}", to.display()))?;
+        }
+        Ok(())
     }
 
     /// Replaces this catalog's database with the one of the catalog folder
     /// `backup` (any catalog's: a lost catalog comes back from its backup into
     /// a new one). The database replaced stays beside it as
     /// `catalogger.db.before-restore <date>`, the last three kept; thumbnails
-    /// are removed (ids may differ since the backup) and made again. No
+    /// are removed (ids may differ since the backup) and made again, but for
+    /// the custom ones the backup holds, which come back with it. No
     /// connection to this catalog may be open.
     pub fn restore_from(&self, backup: &Path, stamp: &str) -> Result<(), String> {
         let source = CatalogDir::new(backup).db_path();
@@ -226,7 +268,117 @@ impl CatalogDir {
         fs::rename(&incoming, self.root.join(DB_FILE)).map_err(|e| e.to_string())?;
         let _ = fs::remove_dir_all(self.thumbs_root());
         fs::create_dir_all(self.thumbs_root()).map_err(|e| e.to_string())?;
-        Ok(())
+        self.copy_custom_thumbs_from(&CatalogDir::new(backup))
+    }
+
+    /// Clean Up Catalog: checks the database (`quick_check`; damage stops
+    /// it with nothing changed), tidies the search indexes (FTS5
+    /// `optimize`), removes thumbnail files no entry uses, then compacts:
+    /// `VACUUM INTO` a copy beside the database, which then replaces it. So
+    /// nothing goes through `/tmp` or the `-wal`, and the old database stays
+    /// whole until the rename. Not `ANALYZE`: planner statistics made search
+    /// slower (`DEVELOPMENT.md`). No other connection to this catalog may be
+    /// open. `step` is told what it is doing.
+    pub fn clean_up(&self, step: &dyn Fn(&str)) -> Result<CleanUp, String> {
+        let compacting = self.root.join(COMPACTING);
+        let _ = fs::remove_file(&compacting);
+        let db_path = self.db_path();
+        let mut out = CleanUp { bytes_before: db_files_size(&db_path), ..Default::default() };
+        let e = |e: rusqlite::Error| e.to_string();
+        let conn = crate::db::open(&db_path).map_err(e)?;
+
+        step("Checking the catalog…");
+        let check: Vec<String> = conn
+            .prepare("PRAGMA quick_check")
+            .map_err(e)?
+            .query_map([], |r| r.get(0))
+            .map_err(e)?
+            .collect::<rusqlite::Result<_>>()
+            .map_err(e)?;
+        if check != ["ok"] {
+            out.damage = Some(check.into_iter().take(5).collect::<Vec<_>>().join("\n"));
+            return Ok(out);
+        }
+
+        step("Tidying the search indexes…");
+        conn.execute_batch(
+            "INSERT INTO entries_fts(entries_fts) VALUES ('optimize');
+             INSERT INTO notes_fts(notes_fts) VALUES ('optimize');",
+        )
+        .map_err(e)?;
+
+        step("Removing unused thumbnails…");
+        out.thumbs_removed = self.remove_unused_thumbs(&conn).map_err(e)?;
+        crate::db::meta_set(&conn, "last_cleanup_at", &crate::db::now().to_string()).map_err(e)?;
+
+        step("Compacting…");
+        let need = (crate::db::db_bytes(&conn) - crate::db::free_bytes(&conn)).max(0) as u64;
+        if let Some(free) = free_space(&self.root)
+            && free < need + 16 * 1024 * 1024
+        {
+            return Err(format!(
+                "Compacting needs about {} free beside the catalog; there is {}. The other steps are done.",
+                gtk::glib::format_size(need),
+                gtk::glib::format_size(free)
+            ));
+        }
+        let r = conn.execute("VACUUM INTO ?1", [compacting.to_string_lossy()]);
+        if let Err(err) = r {
+            let _ = fs::remove_file(&compacting);
+            return Err(err.to_string());
+        }
+        // The last connection: closing it checkpoints and removes the `-wal`.
+        conn.close().map_err(|(_, err)| err.to_string())?;
+        let side = |s: &str| PathBuf::from(format!("{}{s}", db_path.display()));
+        for s in ["-wal", "-shm"] {
+            let _ = fs::remove_file(side(s));
+        }
+        fs::rename(&compacting, &db_path).map_err(|err| err.to_string())?;
+        out.bytes_after = db_files_size(&db_path);
+        Ok(out)
+    }
+
+    /// Removes the files under `thumbs/` that no entry uses (gone, or of the
+    /// other format), stray `.tmp` files and the folders of removed disks.
+    /// Returns how many files went.
+    fn remove_unused_thumbs(&self, conn: &rusqlite::Connection) -> rusqlite::Result<usize> {
+        use std::collections::HashSet;
+        let used: HashSet<(i64, i64, i64)> = conn
+            .prepare("SELECT volume_id, id, has_thumb FROM entries WHERE has_thumb IN (1, 3)")?
+            .query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))?
+            .collect::<rusqlite::Result<_>>()?;
+        let volumes: HashSet<i64> = conn.prepare("SELECT id FROM volumes")?.query_map([], |r| r.get(0))?.collect::<rusqlite::Result<_>>()?;
+        let files = |dir: &Path| -> Vec<PathBuf> { fs::read_dir(dir).map(|rd| rd.flatten().map(|e| e.path()).collect()).unwrap_or_default() };
+        let mut removed = 0;
+        for vol_dir in files(&self.thumbs_root()) {
+            let volume = vol_dir.file_name().and_then(|n| n.to_str()).and_then(|n| n.parse::<i64>().ok());
+            let Some(volume) = volume.filter(|v| volumes.contains(v)) else {
+                if vol_dir.is_dir() {
+                    removed += files(&vol_dir).iter().map(|b| files(b).len()).sum::<usize>();
+                    let _ = fs::remove_dir_all(&vol_dir);
+                }
+                continue;
+            };
+            for bucket in files(&vol_dir).into_iter().filter(|b| b.is_dir()) {
+                for f in files(&bucket) {
+                    let id = f.file_stem().and_then(|s| s.to_str()).and_then(|s| s.parse::<i64>().ok());
+                    let kind = match f.extension().and_then(|e| e.to_str()) {
+                        Some("jpg") => THUMB_JPEG,
+                        Some("png") => THUMB_PNG,
+                        _ => 0,
+                    };
+                    if id.is_some_and(|id| used.contains(&(volume, id, kind))) {
+                        continue;
+                    }
+                    if fs::remove_file(&f).is_ok() {
+                        removed += 1;
+                    }
+                }
+                // Empty now: gone (`remove_dir` refuses one that is not).
+                let _ = fs::remove_dir(&bucket);
+            }
+        }
+        Ok(removed)
     }
 
     /// Creates a new, empty catalog folder. The folder may exist if it is empty.
@@ -242,6 +394,19 @@ impl CatalogDir {
         fs::create_dir_all(path.join(THUMBS_DIR)).map_err(|e| e.to_string())?;
         Ok(Self::new(path))
     }
+}
+
+/// The database file and its `-wal`, in bytes.
+fn db_files_size(db: &Path) -> u64 {
+    let len = |p: PathBuf| fs::metadata(p).map(|m| m.len()).unwrap_or(0);
+    len(db.to_path_buf()) + len(PathBuf::from(format!("{}-wal", db.display())))
+}
+
+/// Free bytes on the filesystem holding `dir`, when it can be told.
+fn free_space(dir: &Path) -> Option<u64> {
+    use gtk::gio::prelude::*;
+    let info = gtk::gio::File::for_path(dir).query_filesystem_info("filesystem::free", None::<&gtk::gio::Cancellable>).ok()?;
+    info.has_attribute("filesystem::free").then(|| info.attribute_uint64("filesystem::free"))
 }
 
 #[cfg(test)]
@@ -263,7 +428,7 @@ mod tests {
         assert!(!dir.root.join("catalog.db").exists() && !dir.root.join("catalog.db-wal").exists());
         assert!(!dir.upgrade_name().unwrap(), "only once");
         let conn = crate::db::open(&dir.db_path()).unwrap();
-        assert_eq!(conn.query_row("PRAGMA user_version", [], |r| r.get::<_, i64>(0)).unwrap(), 7);
+        assert_eq!(conn.query_row("PRAGMA user_version", [], |r| r.get::<_, i64>(0)).unwrap(), crate::db::SCHEMA_VERSION);
 
         // Another app's catalog.db: not SQLite, or SQLite without our tables.
         let other = tmp.path().join("other");
@@ -312,5 +477,105 @@ mod tests {
         fresh.restore_from(&b, "x").unwrap();
         let conn = crate::db::open(&fresh.db_path()).unwrap();
         assert_eq!(crate::db::tags(&conn).unwrap().len(), 1);
+    }
+
+    #[test]
+    fn clean_up_shrinks_and_keeps_marks() {
+        use crate::db;
+        let tmp = tempfile::tempdir().unwrap();
+        let dir = CatalogDir::create(&tmp.path().join("c")).unwrap();
+        let conn = db::open(&dir.db_path()).unwrap();
+        let disk = |name: &str| {
+            db::add_volume(
+                &conn,
+                &db::NewVolume { name: name.into(), fs_uuid: None, fs_label: None, fs_type: None, capacity: 0, root_rel: format!("/{name}"), last_path: format!("/{name}") },
+            )
+            .unwrap()
+        };
+        let (keep, gone) = (disk("Keep"), disk("Gone"));
+        let root = db::upsert_entry(&conn, keep, None, "", "", db::KIND_DIR, 0, None, 1).unwrap();
+        let photo = db::upsert_entry(&conn, keep, Some(root), "bali.jpg", "bali.jpg", db::KIND_FILE, 1, Some(1), 1).unwrap();
+        let tag = db::create_tag(&conn, "trip", "blue").unwrap();
+        db::set_tag(&conn, &[photo], tag, true).unwrap();
+        db::set_note(&conn, &[photo], "sunset at the beach").unwrap();
+        db::set_rating(&conn, &[photo], Some(5)).unwrap();
+        let kind = dir.write_thumb(keep, photo, false, b"chosen").unwrap();
+        db::set_custom_thumb(&conn, photo, Some(kind)).unwrap();
+        // A big disk, then removed: its rows leave unused pages behind.
+        let groot = db::upsert_entry(&conn, gone, None, "", "", db::KIND_DIR, 0, None, 1).unwrap();
+        conn.execute_batch("BEGIN").unwrap();
+        for i in 0..20_000 {
+            let n = format!("file number {i} with a long name to fill pages.txt");
+            db::upsert_entry(&conn, gone, Some(groot), &n, &n, db::KIND_FILE, i, Some(i), 1).unwrap();
+        }
+        conn.execute_batch("COMMIT").unwrap();
+        let old = dir.write_thumb(gone, groot, false, b"old").unwrap();
+        db::set_thumb(&conn, groot, old).unwrap();
+        db::remove_volume(&conn, gone).unwrap();
+        assert!(db::free_bytes(&conn) > 1_000_000, "{}", db::free_bytes(&conn));
+        // Unused thumbnails: an entry's that is gone, a stray .tmp; a left-over copy.
+        let stray = dir.thumb_path(keep, 999_999, THUMB_JPEG).unwrap();
+        fs::create_dir_all(stray.parent().unwrap()).unwrap();
+        fs::write(&stray, "x").unwrap();
+        fs::write(stray.with_extension("tmp"), "x").unwrap();
+        fs::write(dir.root.join(COMPACTING), "half").unwrap();
+        drop(conn);
+
+        let steps = std::cell::RefCell::new(Vec::new());
+        let out = dir.clean_up(&|s: &str| steps.borrow_mut().push(s.to_string())).unwrap();
+        assert!(out.damage.is_none());
+        assert_eq!(steps.borrow().len(), 4);
+        assert!(out.bytes_after + 1_000_000 < out.bytes_before, "{out:?}");
+        assert_eq!(out.thumbs_removed, 3, "the stray, its .tmp, the removed disk's");
+        assert!(!dir.volume_thumbs(gone).exists() && !stray.exists());
+        assert!(!dir.root.join(COMPACTING).exists());
+
+        let conn = db::open(&dir.db_path()).unwrap();
+        assert_eq!(db::free_bytes(&conn), 0);
+        let e = db::entry(&conn, photo).unwrap().unwrap();
+        assert!(e.thumb_custom && fs::read(dir.thumb_path(keep, photo, kind).unwrap()).unwrap() == b"chosen");
+        assert_eq!(db::tags_of(&conn, &[photo]).unwrap()[&photo].len(), 1);
+        assert_eq!(db::ratings_of(&conn, &[photo]).unwrap()[&photo], 5);
+        let names = |q: &str| db::search(&conn, q, None, None, false, 10).unwrap().into_iter().map(|e| e.name).collect::<Vec<_>>();
+        assert_eq!(names("sunset"), vec!["bali.jpg"]);
+        assert_eq!(names("bali"), vec!["bali.jpg"]);
+        assert!(db::meta_get(&conn, "last_cleanup_at").is_some());
+    }
+
+    #[test]
+    fn custom_thumbs_kept_in_backups() {
+        use crate::db;
+        let tmp = tempfile::tempdir().unwrap();
+        let dir = CatalogDir::create(&tmp.path().join("c")).unwrap();
+        let conn = db::open(&dir.db_path()).unwrap();
+        let v = db::add_volume(
+            &conn,
+            &db::NewVolume { name: "D".into(), fs_uuid: None, fs_label: None, fs_type: None, capacity: 0, root_rel: "/".into(), last_path: "/x".into() },
+        )
+        .unwrap();
+        let root = db::upsert_entry(&conn, v, None, "", "", db::KIND_DIR, 0, None, 1).unwrap();
+        let a = db::upsert_entry(&conn, v, Some(root), "a.blend", "a.blend", db::KIND_FILE, 1, Some(1), 1).unwrap();
+        let b = db::upsert_entry(&conn, v, Some(root), "b.jpg", "b.jpg", db::KIND_FILE, 1, Some(1), 1).unwrap();
+        let kind = dir.write_thumb(v, a, false, b"chosen").unwrap();
+        db::set_custom_thumb(&conn, a, Some(kind)).unwrap();
+        let own = dir.write_thumb(v, b, false, b"own").unwrap();
+        db::set_thumb(&conn, b, own).unwrap();
+        // The file changes: a custom thumbnail stays, the file's own goes.
+        db::upsert_entry(&conn, v, Some(root), "a.blend", "a.blend", db::KIND_FILE, 2, Some(2), 2).unwrap();
+        db::upsert_entry(&conn, v, Some(root), "b.jpg", "b.jpg", db::KIND_FILE, 2, Some(2), 2).unwrap();
+        assert_eq!(db::entry(&conn, a).unwrap().unwrap().has_thumb, kind);
+        assert_eq!(db::entry(&conn, b).unwrap().unwrap().has_thumb, 0);
+        drop(conn);
+        let shelf = tmp.path().join("backups");
+        fs::create_dir_all(&shelf).unwrap();
+        let bk = dir.backup_to(&shelf, "c backup").unwrap();
+        let backup = CatalogDir::new(&bk);
+        assert_eq!(fs::read(backup.thumb_path(v, a, kind).unwrap()).unwrap(), b"chosen");
+        assert!(!backup.thumb_path(v, b, own).unwrap().exists(), "the file's own stays out");
+        let fresh = CatalogDir::create(&tmp.path().join("again")).unwrap();
+        fresh.restore_from(&bk, "x").unwrap();
+        assert_eq!(fs::read(fresh.thumb_path(v, a, kind).unwrap()).unwrap(), b"chosen");
+        let conn = db::open(&fresh.db_path()).unwrap();
+        assert!(db::entry(&conn, a).unwrap().unwrap().thumb_custom);
     }
 }

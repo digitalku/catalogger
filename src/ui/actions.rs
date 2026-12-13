@@ -168,9 +168,6 @@ impl App {
         self.action("reveal", |app| {
             if let Some(r) = app.selected_rows().first() {
                 let rel = ops::parent_rel(&r.rel).to_string();
-                // The folder itself, not its flat view (Back returns to that).
-                app.state.borrow_mut().flat = false;
-                app.sync_view_actions();
                 app.navigate(Location::Folder { volume_id: r.volume_id, rel });
                 // The item shown, selected and in view, once listed (paging
                 // towards it in a long folder).
@@ -212,8 +209,9 @@ impl App {
                 app.toast("Open a folder on an attached disk to paste into");
                 return;
             };
-            let Some((items, cut)) = app.state.borrow().clipboard.clone() else { return };
-            app.run_paste(items, Vec::new(), dest, cut);
+            // Paths: from this catalog's disks, or (another window's) from outside it.
+            let Some((paths, cut)) = super::windows::clipboard() else { return };
+            app.drop_paths(paths, dest, cut);
         });
         self.action("new-folder", |app| {
             let Some(dest) = app.current_target() else { return };
@@ -279,7 +277,7 @@ impl App {
                 ("win.preferences", &["<Control>comma"]),
                 ("win.add-disk", &["<Control>d"]),
                 ("win.toggle-view", &["<Control>1"]),
-                ("win.flat", &["<Control>b"]),
+                ("win.subfolders", &["<Control>b"]),
                 ("win.inspector", &["<Control>i"]),
                 ("win.show-hidden", &["<Control>h"]),
                 ("win.new-tab", &["<Control>t"]),
@@ -297,19 +295,19 @@ impl App {
         if !self.rows_allowed(&self.selected_rows(), op) {
             return;
         }
-        let mut items = Vec::new();
+        let mut paths = Vec::new();
         for r in self.selected_rows() {
             let Some(root) = self.volume(r.volume_id).and_then(|v| v.root) else {
                 self.toast("Only files on an attached disk can be copied or moved");
                 return;
             };
-            items.push(ops::Item { volume_id: r.volume_id, root, rel: r.rel.clone() });
+            paths.push(ops::abs_path(&root, &r.rel));
         }
-        if items.is_empty() {
+        if paths.is_empty() {
             return;
         }
-        let n = items.len();
-        self.state.borrow_mut().clipboard = Some((items, cut));
+        let n = paths.len();
+        super::windows::set_clipboard(Some((paths, cut)));
         let what = if n == 1 { "1 item".to_string() } else { format!("{n} items") };
         self.toast(&format!("{what} ready to {}. Open a folder and paste.", if cut { "move" } else { "copy" }));
         self.update_actions();
@@ -471,7 +469,7 @@ impl App {
                 Location::Folder { volume_id, .. } => st.volumes.iter().any(|v| v.vol.id == *volume_id && v.root.is_some()),
                 Location::Nothing => false,
             };
-            (st.catalog.is_some(), st.clipboard.is_some(), st.mode, st.listing, loc_online, !st.volumes.is_empty())
+            (st.catalog.is_some(), super::windows::clipboard().is_some(), st.mode, st.listing, loc_online, !st.volumes.is_empty())
         };
         let browse = mode == Mode::Browse;
         let online_rows = !rows.is_empty() && rows.iter().all(|r| self.volume(r.volume_id).is_some_and(|v| v.root.is_some()));
@@ -482,6 +480,7 @@ impl App {
             self.set_enabled(a, has_catalog);
         }
         self.set_enabled("scan-all", has_catalog && has_volumes);
+        self.set_enabled("clean-up", has_catalog && !self.clean_up_blocked());
         self.set_enabled("unavailable", false);
         self.set_enabled("go-up", browse && !at_root && matches!(self.state.borrow().location, Location::Folder { .. }));
         self.set_enabled("search", has_catalog);
@@ -496,13 +495,14 @@ impl App {
         self.set_enabled("show-folder-in-files", browse && loc_online);
         self.set_enabled("open", !rows.is_empty());
         // One file: the portal's chooser handles one file per dialog.
-        self.set_enabled("reveal", rows.len() == 1 && self.long_list());
-        // Flat view lists from the catalog: not in a folder read from the disk.
-        self.set_enabled("flat", browse && listing == Listing::Catalog);
-        self.br.flat_button.set_tooltip_text(Some(if listing == Listing::Live {
-            "Flat View lists the catalog: not for a folder that is not indexed"
+        // A search result, or a file from a subfolder (Show Subfolder Contents).
+        self.set_enabled("reveal", matches!(rows.as_slice(), [r] if mode == Mode::Search || r.beneath));
+        // Subfolder contents come from the catalog: not in a folder read from the disk.
+        self.set_enabled("subfolders", browse && listing == Listing::Catalog);
+        self.br.subfolders_button.set_tooltip_text(Some(if listing == Listing::Live {
+            "Show Subfolder Contents lists the catalog: not for a folder that is not indexed"
         } else {
-            "Flat View: every file below this folder (Ctrl+B)"
+            "Show Subfolder Contents (Ctrl+B)"
         }));
         // The Tags page has no files to filter or inspect.
         let files = mode != Mode::Tags;
@@ -521,6 +521,12 @@ impl App {
         self.set_enabled("exclude", has_catalog && super::indexing::can_exclude(&rows));
         self.set_enabled("include", has_catalog && super::indexing::can_include(&rows));
         self.set_enabled("show-copies", rows.len() == 1 && rows[0].dupes);
+        // Custom thumbnails: on catalog entries (never a catalog folder).
+        let entries = !rows.is_empty() && rows.iter().all(|r| r.id.is_some() && !r.is_catalog());
+        self.set_enabled("thumb-from-clipboard", entries && self.clipboard_may_hold_picture());
+        self.set_enabled("thumb-from-file", entries);
+        self.set_enabled("thumb-remove", rows.iter().any(|r| r.custom_thumb));
+        self.set_enabled("rate", rows.iter().any(|r| r.id.is_some()));
         // Catalog folders are shown, never changed (`protect.rs`).
         let catalogs = rows.iter().any(|r| r.is_catalog());
         let online_rows = online_rows && !catalogs;

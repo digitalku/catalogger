@@ -1,6 +1,6 @@
 # Status
 
-Last updated 2026-12-12. Update this file at the end of every session that
+Last updated 2026-12-13. Update this file at the end of every session that
 changes something.
 
 ## Where it stands
@@ -52,13 +52,13 @@ Built and verified (unit tests + headless snapshots):
   characters), This Folder scope and Preferences → Application (Search In,
   Search While Typing); Identical Files shows its own messages, says which
   disk to attach and follows changes; settings patterns apply at once; zoom
-  (Ctrl++/−/0, Ctrl + scroll); folders and flat view load by pages as one
+  (Ctrl++/−/0, Ctrl + scroll); folders and flat view (now subfolder contents) load by pages as one
   scrolls (keyset paging as Roost, no cap; Ctrl+A and Show in Folder load
   what they need).
 - Exclude Hidden Folders (Preferences; on in new catalogs, off in older
   ones until switched on): dot folders stay listed, not indexed.
 - Show Hidden Files (off by default; Ctrl+H, folder menu, Preferences →
-  Application): dot names hidden from folders, flat view and search.
+  Application): dot names hidden from folders, subfolder contents and search.
 - Identical Files chooses the newest copy to keep by default.
 - 2026-12-12: writes during a scan wait for its commit (BEGIN IMMEDIATE; no
   more "database is locked"); a running scan follows new excludes; the scan
@@ -90,8 +90,25 @@ Built and verified (unit tests + headless snapshots):
   Files' buttons read Keep Selected.
 - Tabs: own history per tab, open in new tab (middle click, Ctrl+Enter,
   menus), drops on tabs, reopen closed, remembered per catalog.
-- Flat view (Ctrl+B) and the file type filter (folders, flat view, search),
+- Show Subfolder Contents (Ctrl+B, 2026-12-13, as Roost; it replaced Flat
+  View): subfolders, the folder's own files, then the files below under an
+  "In Subfolders · N" band (list view) or with their subfolder under the
+  name (grid). The file type filter (folders, subfolder contents, search),
   chips, kept per history place; long lists get thumbnails by scroll position.
+- 2026-12-13, the six plans of the day built (tests, headless snapshots;
+  not committed): a divider across the grid for subfolder contents; star
+  ratings (schema v8: inspector, keys 0–5, item menu, list column, sidebar
+  Ratings group, "★★★★ and up" in the filter, `rating:` / `is:rated`
+  search, Undo); custom thumbnails (schema v9: from the clipboard or a file,
+  files and folders, kept in backups and copies); folder covers in the grid
+  (schema v10 indexes, made for folders on screen, Preferences switch);
+  waiting signs (line, "Loading…" / "Reading from …", 300 ms minimum
+  spinner, crossfade, "Loading more…", thumbnails fade in); several windows
+  (Ctrl+N, one catalog per window, shared settings and clipboard, other
+  windows sync after a file operation, asks before closing during one,
+  desktop action `--new-window`); Clean Up Catalog (Preferences →
+  Maintenance: check, search index tidy, unused thumbnails, compact; offered
+  after a big removal).
 - Identical files (schema v3): staged hashing as the last phase of a scan (no
   job of its own), notice with the scan's toast, sidebar row, Review window
   (keep one with byte check / ignore), badge, smallest size in Preferences.
@@ -139,8 +156,26 @@ snapshots do not show popovers). The Tags page was taken out for the
 sidebar list and put back the same day: with the Tags button in the search
 bar, the owner wants no tag list in the sidebar.
 The search bar's Tags button (several tags, Any / All, as Roost) is built
-the same day; its popover is checked through `tagview` only. Nothing waits
-in `plans/`.
+the same day; its popover is checked through `tagview` only.
+On 2026-12-13 Show Subfolder Contents replaced Flat View (tests, headless
+snapshots of both views, paging checked on /usr/lib's 3,005 + 5,626 rows).
+The owner tried it with `cargo run`: the list view was right. The grid fit
+one column because a long subfolder line widened every cell; that line is
+now cut at the start. GTK's column view section headers were
+tried for its band and dropped: they crash GTK 4.22 when the rows change
+(`ARCHITECTURE.md`). The six plans written the same day were built on the
+owner's word ("kerjakan semua perencanaan tadi"), in this order: grid
+divider, ratings, custom thumbnails, folder covers, smoother loading,
+several windows. Nothing of it is committed yet. Needs a real desktop
+(`cargo run`): keys 0–5, Set Thumbnail from Clipboard and from File… (the
+headless check sets a file directly), Open in New Window on a recent row,
+the desktop icon's New Window, dragging between windows, closing a window
+while a copy runs. The two-step `set_rows` of the loading plan was left
+out after measuring (`DEVELOPMENT.md`). Clean Up Catalog was planned
+and built the same day (the database never shrinks by itself after
+deletions): test of the whole cleanup, headless run on a 102,616-entry
+catalog; not tried on the 1.84-million-entry one (not built on this machine
+now), and not yet with a catalog SQLite finds damaged or a full disk.
 Open With in the Flatpak (host apps via flatpak-spawn and /run/host) is
 untested: only `cargo run` and headless were tried.
 Defaults taken for open questions are listed in `plans/README.md`; the owner

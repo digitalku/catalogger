@@ -62,6 +62,7 @@ impl App {
         if self.state.borrow().mode == Mode::Tags {
             self.fill_tags_page();
         }
+        self.refresh_ratings();
         // A renamed, recoloured or deleted tag shows there too.
         self.refresh_inspector();
         self.update_tag_button();
@@ -109,6 +110,7 @@ impl App {
         for ((p, r), f) in rows.iter_mut().zip(fresh) {
             r.tags = f.tags;
             r.note = f.note;
+            r.rating = f.rating;
             let selected = self.br.selection.is_selected(*p);
             self.br.store.splice(*p, 1, &[glib::BoxedAnyObject::new(r.clone())]);
             if selected {
@@ -247,20 +249,16 @@ pub fn fill_marks(conn: &rusqlite::Connection, rows: &mut [Row]) {
             r.dupes = r.id.is_some_and(|id| with.contains(&id));
         }
     }
-    if exists("notes") {
-        let ids: Vec<i64> = rows.iter().filter_map(|r| r.id).collect();
-        let mut notes = db::notes_of(conn, &ids).unwrap_or_default();
-        for r in rows.iter_mut() {
-            r.note = r.id.and_then(|id| notes.remove(&id));
-        }
-    }
-    if exists("entry_tags") {
-        let ids: Vec<i64> = rows.iter().filter_map(|r| r.id).collect();
-        let mut map = db::tags_of(conn, &ids).unwrap_or_default();
-        for r in rows.iter_mut() {
-            if let Some(id) = r.id {
-                r.tags = map.remove(&id).unwrap_or_default();
-            }
+    // An empty table (none left) clears what rows held before (a redraw).
+    let ids: Vec<i64> = rows.iter().filter_map(|r| r.id).collect();
+    let mut notes = if exists("notes") { db::notes_of(conn, &ids).unwrap_or_default() } else { Default::default() };
+    let ratings = if exists("ratings") { db::ratings_of(conn, &ids).unwrap_or_default() } else { Default::default() };
+    let mut tags = if exists("entry_tags") { db::tags_of(conn, &ids).unwrap_or_default() } else { Default::default() };
+    for r in rows.iter_mut() {
+        r.note = r.id.and_then(|id| notes.remove(&id));
+        r.rating = r.id.and_then(|id| ratings.get(&id).copied());
+        if let Some(id) = r.id {
+            r.tags = tags.remove(&id).unwrap_or_default();
         }
     }
 }

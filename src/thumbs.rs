@@ -71,6 +71,18 @@ fn picture(path: &Path) -> Option<Thumb> {
     encode(img.thumbnail(SIZE, SIZE))
 }
 
+/// A thumbnail from any picture file (a custom thumbnail), whatever its
+/// name says: what `image` reads, else what ffmpeg reads.
+pub fn from_picture_file(path: &Path) -> Option<Thumb> {
+    picture(path).or_else(|| ffmpeg(path, false))
+}
+
+/// A thumbnail from a picture's bytes (an image on the clipboard).
+pub fn from_bytes(data: &[u8]) -> Option<Thumb> {
+    let img = image::load_from_memory(data).ok()?;
+    encode(img.thumbnail(SIZE, SIZE))
+}
+
 fn encode(img: DynamicImage) -> Option<Thumb> {
     let mut data = Vec::new();
     if img.color().has_alpha() {

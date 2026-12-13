@@ -18,7 +18,7 @@ pub fn is_dir_kind(kind: i64) -> bool {
     kind == KIND_DIR || kind == KIND_EXCLUDED
 }
 
-const SCHEMA_VERSION: i64 = 7;
+pub const SCHEMA_VERSION: i64 = 10;
 
 /// Folders listed but never indexed in a new catalog. The owner can remove them.
 pub const DEFAULT_EXCLUDES: &[&str] = &[
@@ -81,9 +81,11 @@ pub struct Entry {
     pub size: i64,
     pub mtime: Option<i64>,
     pub has_thumb: i64,
+    /// The thumbnail is one somebody chose (`set_custom_thumb`).
+    pub thumb_custom: bool,
 }
 
-const ENTRY_COLS: &str = "e.id, e.volume_id, e.parent_id, e.name, e.path, e.kind, e.size, e.mtime, e.has_thumb";
+const ENTRY_COLS: &str = "e.id, e.volume_id, e.parent_id, e.name, e.path, e.kind, e.size, e.mtime, e.has_thumb, e.thumb_custom";
 
 fn entry_from_row(r: &Row) -> Result<Entry> {
     Ok(Entry {
@@ -96,6 +98,7 @@ fn entry_from_row(r: &Row) -> Result<Entry> {
         size: r.get(6)?,
         mtime: r.get(7)?,
         has_thumb: r.get(8)?,
+        thumb_custom: r.get::<_, i64>(9)? != 0,
     })
 }
 
@@ -310,6 +313,41 @@ fn migrate(conn: &Connection) -> Result<()> {
              COMMIT;",
         )?;
     }
+    if version < 8 {
+        // Star ratings: one row per rated entry (unrated is no row).
+        conn.execute_batch(
+            "BEGIN;
+             CREATE TABLE ratings (
+               entry_id INTEGER PRIMARY KEY REFERENCES entries(id) ON DELETE CASCADE,
+               stars INTEGER NOT NULL CHECK (stars BETWEEN 1 AND 5),
+               updated_at INTEGER NOT NULL
+             );
+             CREATE INDEX ratings_stars ON ratings (stars);
+             PRAGMA user_version = 8;
+             COMMIT;",
+        )?;
+    }
+    if version < 9 {
+        // A thumbnail somebody chose (from the clipboard or a file): kept
+        // through scans and changes of the file, until removed.
+        conn.execute_batch(
+            "BEGIN;
+             ALTER TABLE entries ADD COLUMN thumb_custom INTEGER NOT NULL DEFAULT 0;
+             PRAGMA user_version = 9;
+             COMMIT;",
+        )?;
+    }
+    if version < 10 {
+        // Folder covers (`folder_covers`): only files with a thumbnail, so
+        // small, and a folder's pictures are a short range of them.
+        conn.execute_batch(
+            "BEGIN;
+             CREATE INDEX IF NOT EXISTS entries_cover ON entries (volume_id, path) WHERE kind = 0 AND has_thumb IN (1, 3);
+             CREATE INDEX IF NOT EXISTS entries_cover_parent ON entries (parent_id, mtime) WHERE kind = 0 AND has_thumb IN (1, 3);
+             PRAGMA user_version = 10;
+             COMMIT;",
+        )?;
+    }
     Ok(())
 }
 
@@ -340,6 +378,25 @@ pub fn is_catalogger_db(path: &Path) -> bool {
         |r| r.get::<_, i64>(0),
     )
     .is_ok_and(|n| n == 3)
+}
+
+// ---- size -------------------------------------------------------------------
+
+/// The database's size in bytes (its pages; the `-wal` file apart).
+pub fn db_bytes(conn: &Connection) -> i64 {
+    let pages: i64 = conn.query_row("PRAGMA page_count", [], |r| r.get(0)).unwrap_or(0);
+    pages * page_size(conn)
+}
+
+/// Bytes the database holds unused (deleted rows), given back by Clean Up
+/// Catalog (`CatalogDir::clean_up`).
+pub fn free_bytes(conn: &Connection) -> i64 {
+    let pages: i64 = conn.query_row("PRAGMA freelist_count", [], |r| r.get(0)).unwrap_or(0);
+    pages * page_size(conn)
+}
+
+fn page_size(conn: &Connection) -> i64 {
+    conn.query_row("PRAGMA page_size", [], |r| r.get(0)).unwrap_or(4096)
 }
 
 // ---- meta -------------------------------------------------------------------
@@ -730,8 +787,9 @@ pub fn upsert_entry(
          VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)
          ON CONFLICT (volume_id, path) DO UPDATE SET
            parent_id = excluded.parent_id,
-           has_thumb = CASE WHEN entries.kind = excluded.kind AND entries.size = excluded.size
-                             AND entries.mtime IS excluded.mtime
+           has_thumb = CASE WHEN entries.thumb_custom = 1
+                              OR (entries.kind = excluded.kind AND entries.size = excluded.size
+                                  AND entries.mtime IS excluded.mtime)
                             THEN entries.has_thumb ELSE 0 END,
            quick_hash = CASE WHEN entries.kind = excluded.kind AND entries.size = excluded.size
                              AND entries.mtime IS excluded.mtime
@@ -754,6 +812,29 @@ pub fn set_size(conn: &Connection, id: i64, size: i64) -> Result<()> {
     Ok(())
 }
 
+/// Marks a thumbnail as one somebody chose (`has_thumb`: its format), or
+/// (`None`) makes the entry's own one wanted again.
+pub fn set_custom_thumb(conn: &Connection, id: i64, has_thumb: Option<i64>) -> Result<()> {
+    conn.prepare_cached("UPDATE entries SET has_thumb = ?2, thumb_custom = ?3 WHERE id = ?1")?
+        .execute(params![id, has_thumb.unwrap_or(0), has_thumb.is_some()])?;
+    Ok(())
+}
+
+/// Every custom thumbnail: volume, entry id, `has_thumb` (for backups).
+pub fn custom_thumbs(conn: &Connection) -> Result<Vec<(i64, i64, i64)>> {
+    let mut st = conn.prepare("SELECT volume_id, id, has_thumb FROM entries WHERE thumb_custom = 1 AND has_thumb IN (1, 3)")?;
+    st.query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))?.collect()
+}
+
+/// The custom thumbnails at `path` and below it: id, path, `has_thumb`.
+pub fn custom_thumbs_below(conn: &Connection, volume_id: i64, path: &str) -> Result<Vec<(i64, String, i64)>> {
+    let mut st = conn.prepare(&format!(
+        "SELECT id, path, has_thumb FROM entries WHERE volume_id = ?1 AND thumb_custom = 1 AND has_thumb IN (1, 3) AND {}",
+        subtree_cond(2)
+    ))?;
+    st.query_map(params![volume_id, path], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))?.collect()
+}
+
 pub fn set_thumb(conn: &Connection, id: i64, has_thumb: i64) -> Result<()> {
     conn.prepare_cached("UPDATE entries SET has_thumb = ?2 WHERE id = ?1")?
         .execute(params![id, has_thumb])?;
@@ -764,6 +845,54 @@ pub fn set_thumb(conn: &Connection, id: i64, has_thumb: i64) -> Result<()> {
 /// `?{n}`. Comparing a prefix with `substr` keeps `%` and `_` in names literal.
 fn subtree_cond(n: usize) -> String {
     format!("(path = ?{n} OR ?{n} = '' OR substr(path, 1, length(?{n}) + 1) = ?{n} || '/')")
+}
+
+/// A folder's cover: up to four of its pictures (id, `has_thumb`), its own
+/// newest first, then from its subfolders in path order. With `hidden`
+/// false, nothing named with a dot or inside such a folder.
+pub fn folder_cover(conn: &Connection, volume_id: i64, folder_id: i64, path: &str, hidden: bool) -> Result<Vec<(i64, i64)>> {
+    let dot = if hidden { "" } else { " AND name NOT LIKE '.%'" };
+    let mut out: Vec<(i64, i64)> = conn
+        .prepare_cached(&format!(
+            "SELECT id, has_thumb FROM entries WHERE parent_id = ?1 AND kind = 0 AND has_thumb IN (1, 3){dot} ORDER BY mtime DESC LIMIT 4"
+        ))?
+        .query_map([folder_id], |r| Ok((r.get(0)?, r.get(1)?)))?
+        .collect::<Result<_>>()?;
+    if out.len() < 4 {
+        let (lo, hi) = below_range(path);
+        let hidden_dirs = if hidden { "" } else { " AND instr('/' || substr(path, length(?2) + 1), '/.') = 0" };
+        let mut st = conn.prepare_cached(&format!(
+            "SELECT id, has_thumb FROM entries WHERE volume_id = ?1 AND path > ?2 AND path < ?3 \
+             AND kind = 0 AND has_thumb IN (1, 3) AND parent_id <> ?4{dot}{hidden_dirs} ORDER BY path LIMIT ?5"
+        ))?;
+        let more = st.query_map(params![volume_id, lo, hi, folder_id, 4 - out.len() as i64], |r| Ok((r.get(0)?, r.get(1)?)))?;
+        for m in more {
+            out.push(m?);
+        }
+    }
+    Ok(out)
+}
+
+/// Files below a folder without a thumbnail that a cover could use, its
+/// own newest first (a few dozen: the caller keeps the pictures and videos).
+pub fn cover_candidates(conn: &Connection, volume_id: i64, folder_id: i64, path: &str, hidden: bool) -> Result<Vec<(i64, String)>> {
+    let dot = if hidden { "" } else { " AND name NOT LIKE '.%'" };
+    let mut out: Vec<(i64, String)> = conn
+        .prepare_cached(&format!(
+            "SELECT id, path FROM entries WHERE volume_id = ?1 AND parent_id = ?2 AND kind = 0 AND has_thumb = 0{dot} ORDER BY mtime DESC LIMIT 40"
+        ))?
+        .query_map([volume_id, folder_id], |r| Ok((r.get(0)?, r.get(1)?)))?
+        .collect::<Result<_>>()?;
+    let (lo, hi) = below_range(path);
+    let hidden_dirs = if hidden { "" } else { " AND instr('/' || substr(path, length(?2) + 1), '/.') = 0" };
+    let mut st = conn.prepare_cached(&format!(
+        "SELECT id, path FROM entries WHERE volume_id = ?1 AND path > ?2 AND path < ?3 \
+         AND kind = 0 AND has_thumb = 0 AND parent_id <> ?4{dot}{hidden_dirs} ORDER BY path LIMIT 40"
+    ))?;
+    for m in st.query_map(params![volume_id, lo, hi, folder_id], |r| Ok((r.get(0)?, r.get(1)?)))? {
+        out.push(m?);
+    }
+    Ok(out)
 }
 
 /// The ids and thumbnail kinds of `path` and everything below it.
@@ -941,15 +1070,28 @@ pub fn carry_marks(conn: &Connection, volume_id: i64, path: &str, generation: i6
         if count(&|p| p.0, s) == 1 && count(&|p| p.1, n) == 1 {
             conn.execute("UPDATE OR IGNORE entry_tags SET entry_id = ?2 WHERE entry_id = ?1", params![s, n])?;
             conn.execute("UPDATE OR IGNORE notes SET entry_id = ?2 WHERE entry_id = ?1", params![s, n])?;
+            conn.execute("UPDATE OR IGNORE ratings SET entry_id = ?2 WHERE entry_id = ?1", params![s, n])?;
             moved += 1;
         }
     }
     Ok(moved)
 }
 
-/// Gives the entries copied from `from` (volume, path) to `to` the tags and
-/// notes of their originals, matched by their path below the copied item.
+/// Gives the entries copied from `from` (volume, path) to `to` the tags,
+/// notes and ratings of their originals, matched by their path below the
+/// copied item.
 pub fn copy_marks(conn: &Connection, from: (i64, &str), to: (i64, &str)) -> Result<()> {
+    conn.execute(
+        &format!(
+            "INSERT OR IGNORE INTO ratings (entry_id, stars, updated_at)
+             SELECT d.id, t.stars, t.updated_at FROM ratings t
+             JOIN entries s ON s.id = t.entry_id
+             JOIN entries d ON d.volume_id = ?3 AND d.path = ?4 || substr(s.path, length(?2) + 1)
+             WHERE s.volume_id = ?1 AND {}",
+            subtree_cond(2).replace("path", "s.path")
+        ),
+        params![from.0, from.1, to.0, to.1],
+    )?;
     conn.execute(
         &format!(
             "INSERT OR IGNORE INTO notes (entry_id, text, updated_at)
@@ -973,6 +1115,67 @@ pub fn copy_marks(conn: &Connection, from: (i64, &str), to: (i64, &str)) -> Resu
         params![from.0, from.1, to.0, to.1],
     )?;
     Ok(())
+}
+
+// ---- ratings ----------------------------------------------------------------
+
+/// The ratings (1–5 stars) of each of `entry_ids` that has one.
+pub fn ratings_of(conn: &Connection, entry_ids: &[i64]) -> Result<std::collections::HashMap<i64, u8>> {
+    let mut st = conn.prepare_cached("SELECT stars FROM ratings WHERE entry_id = ?1")?;
+    let mut out = std::collections::HashMap::new();
+    for id in entry_ids {
+        if let Some(n) = st.query_row([id], |r| r.get::<_, u8>(0)).optional()? {
+            out.insert(*id, n);
+        }
+    }
+    Ok(out)
+}
+
+/// Sets the same rating on entries (`None`: unrated). Returns what each had
+/// before, for Undo.
+pub fn set_rating(conn: &Connection, entry_ids: &[i64], stars: Option<u8>) -> Result<Vec<(i64, Option<u8>)>> {
+    let before = ratings_of(conn, entry_ids)?;
+    in_tx(conn, |tx| {
+        let mut del = tx.prepare_cached("DELETE FROM ratings WHERE entry_id = ?1")?;
+        let mut put = tx.prepare_cached(
+            "INSERT INTO ratings (entry_id, stars, updated_at) VALUES (?1, ?2, ?3)
+             ON CONFLICT (entry_id) DO UPDATE SET stars = excluded.stars, updated_at = excluded.updated_at",
+        )?;
+        for id in entry_ids {
+            match stars {
+                Some(n) => put.execute(params![id, n.clamp(1, 5), now()])?,
+                None => del.execute([id])?,
+            };
+        }
+        Ok(())
+    })?;
+    Ok(entry_ids.iter().map(|id| (*id, before.get(id).copied())).collect())
+}
+
+/// Puts back ratings as `set_rating` returned them.
+pub fn restore_ratings(conn: &Connection, before: &[(i64, Option<u8>)]) -> Result<()> {
+    for (id, stars) in before {
+        set_rating(conn, &[*id], *stars)?;
+    }
+    Ok(())
+}
+
+/// How many entries have 1, 2, 3, 4 and 5 stars.
+pub fn rating_counts(conn: &Connection) -> Result<[i64; 5]> {
+    let mut out = [0; 5];
+    let mut st = conn.prepare_cached("SELECT stars, COUNT(*) FROM ratings GROUP BY stars")?;
+    for r in st.query_map([], |r| Ok((r.get::<_, i64>(0)?, r.get::<_, i64>(1)?)))? {
+        let (s, n) = r?;
+        if (1..=5).contains(&s) {
+            out[s as usize - 1] = n;
+        }
+    }
+    Ok(out)
+}
+
+/// An SQL condition (on `entries e`): rated `min` stars or more.
+pub fn rated_at_least(min: u8) -> String {
+    format!("e.id IN (SELECT entry_id FROM ratings WHERE stars >= {})", min.clamp(1, 5))
 }
 
 // ---- notes ------------------------------------------------------------------
@@ -1424,7 +1627,13 @@ pub fn not_hidden_below(under: &str) -> String {
     format!("(substr(e.path, {from}) NOT LIKE '.%' AND instr(substr(e.path, {from}), '/.') = 0)")
 }
 
-/// One page of flat view: files and links below `path` in path order, after
+/// An SQL condition leaving out the files directly in the folder `parent_id`
+/// (Show Subfolder Contents lists them with the folder, before the rest).
+pub fn not_directly_in(parent_id: i64) -> String {
+    format!("e.parent_id IS NOT {parent_id}")
+}
+
+/// One page of the files below a folder: files and links below `path` in path order, after
 /// the path `after` (keyset paging), at most `limit`.
 pub fn subtree_page(conn: &Connection, volume_id: i64, path: &str, filter: Option<&str>, after: Option<&str>, limit: usize) -> Result<Vec<Entry>> {
     let (lo, hi) = below_range(path);
@@ -1488,6 +1697,16 @@ fn query_sql(node: &crate::query::Node, args: &mut Vec<rusqlite::types::Value>) 
         Node::Term(Term::Is(Flag::Tagged)) => "e.id IN (SELECT entry_id FROM entry_tags)".into(),
         Node::Term(Term::Is(Flag::Untagged)) => "e.id NOT IN (SELECT entry_id FROM entry_tags)".into(),
         Node::Term(Term::Is(Flag::Noted)) => "e.id IN (SELECT entry_id FROM notes)".into(),
+        Node::Term(Term::Is(Flag::Rated)) => "e.id IN (SELECT entry_id FROM ratings)".into(),
+        Node::Term(Term::Is(Flag::Unrated)) => "e.id NOT IN (SELECT entry_id FROM ratings)".into(),
+        Node::Term(Term::Rating(cmp, n)) => {
+            let op = match cmp {
+                crate::query::Cmp::Eq => "=",
+                crate::query::Cmp::Ge => ">=",
+                crate::query::Cmp::Le => "<=",
+            };
+            format!("e.id IN (SELECT entry_id FROM ratings WHERE stars {op} {n})")
+        }
         Node::Term(Term::Word { text, pattern: true }) => {
             args.push(like_escape(text).into());
             "e.name LIKE ? ESCAPE '\\'".into()
@@ -1739,6 +1958,11 @@ mod tests {
         let jpg = crate::filetype::TypeFilter::extensions("jpg").sql("e.ext");
         let f = subtree_files(&c, v, "P", jpg.as_deref(), 100).unwrap();
         assert_eq!(paths(&f), vec!["P/2024/b.jpg", "P/a.JPG"]);
+        // Show Subfolder Contents: the folder's own files left out (listed with it).
+        let below = not_directly_in(p);
+        let f = subtree_files(&c, v, "P", Some(&below), 100).unwrap();
+        assert_eq!(paths(&f), vec!["P/2024/b.jpg", "P/2024/c.pdf"]);
+        assert_eq!((f.total, f.bytes, f.excluded), (2, 6, 1));
         // The whole disk, capped: the total still counts everything.
         let f = subtree_files(&c, v, "", None, 2).unwrap();
         assert_eq!((f.entries.len(), f.total, f.bytes), (2, 5, 31));
@@ -1874,5 +2098,74 @@ mod tests {
         // Deleted: the note goes with it, and out of the search.
         delete_subtree(&c, v, "Trip").unwrap();
         assert_eq!(names("note:hotel"), vec!["2024.pdf"], "only the copy is left");
+    }
+
+    #[test]
+    fn folder_cover_picks() {
+        let (_d, c, v) = setup();
+        let root = upsert_entry(&c, v, None, "", "", KIND_DIR, 0, None, 1).unwrap();
+        let trip = upsert_entry(&c, v, Some(root), "Trip", "Trip", KIND_DIR, 0, None, 1).unwrap();
+        let pic = |parent: i64, path: &str, mtime: i64, thumb: bool| {
+            let name = path.rsplit('/').next().unwrap();
+            let id = upsert_entry(&c, v, Some(parent), name, path, KIND_FILE, 1, Some(mtime), 1).unwrap();
+            if thumb {
+                set_thumb(&c, id, 1).unwrap();
+            }
+            id
+        };
+        let old = pic(trip, "Trip/old.jpg", 1, true);
+        let new = pic(trip, "Trip/new.jpg", 5, true);
+        pic(trip, "Trip/none.jpg", 9, false);
+        pic(trip, "Trip/.dot.jpg", 9, true);
+        let sub = upsert_entry(&c, v, Some(trip), "a", "Trip/a", KIND_DIR, 0, None, 1).unwrap();
+        let s1 = pic(sub, "Trip/a/1.jpg", 1, true);
+        let s2 = pic(sub, "Trip/a/2.jpg", 1, true);
+        let hid = upsert_entry(&c, v, Some(trip), ".h", "Trip/.h", KIND_DIR, 0, None, 1).unwrap();
+        let h1 = pic(hid, "Trip/.h/x.jpg", 1, true);
+        let ids = |hidden: bool| folder_cover(&c, v, trip, "Trip", hidden).unwrap().into_iter().map(|(id, _)| id).collect::<Vec<_>>();
+        // Own newest first, then subfolders in path order; at most four.
+        assert_eq!(ids(false), vec![new, old, s1, s2]);
+        // Hidden files shown: the dot file is the newest, `.h` sorts first.
+        assert_eq!(ids(true)[1..], [new, old, h1]);
+        // From the root: what is below, hidden folders left out.
+        let r = folder_cover(&c, v, root, "", false).unwrap();
+        assert_eq!(r.len(), 4);
+        assert!(!r.iter().any(|(id, _)| *id == h1));
+        // Candidates: files without a thumbnail, own first.
+        let cand = cover_candidates(&c, v, trip, "Trip", false).unwrap();
+        assert_eq!(cand.iter().map(|(_, p)| p.as_str()).collect::<Vec<_>>(), vec!["Trip/none.jpg"]);
+    }
+
+    #[test]
+    fn ratings_set_undo_search_copy() {
+        let (_d, c, v) = setup();
+        let root = upsert_entry(&c, v, None, "", "", KIND_DIR, 0, None, 1).unwrap();
+        let trip = upsert_entry(&c, v, Some(root), "Trip", "Trip", KIND_DIR, 0, None, 1).unwrap();
+        let a = upsert_entry(&c, v, Some(trip), "a.jpg", "Trip/a.jpg", KIND_FILE, 10, Some(5), 1).unwrap();
+        let b = upsert_entry(&c, v, Some(trip), "b.jpg", "Trip/b.jpg", KIND_FILE, 10, Some(5), 1).unwrap();
+        let names = |q: &str| search(&c, q, None, None, false, 10).unwrap().into_iter().map(|e| e.name).collect::<Vec<_>>();
+        assert_eq!(set_rating(&c, &[a], Some(5)).unwrap(), vec![(a, None)]);
+        let before = set_rating(&c, &[a, b], Some(3)).unwrap();
+        assert_eq!(before, vec![(a, Some(5)), (b, None)]);
+        assert_eq!(names("rating:3"), vec!["a.jpg", "b.jpg"]);
+        restore_ratings(&c, &before).unwrap();
+        assert_eq!(names("rating:>=4"), vec!["a.jpg"]);
+        assert_eq!(names("rating:<=4"), Vec::<String>::new());
+        assert_eq!(names("is:unrated -is:rated"), vec!["b.jpg", "Trip"]);
+        assert_eq!(rating_counts(&c).unwrap(), [0, 0, 0, 0, 1]);
+        // The filter's condition on a folder's page: folders stay.
+        let f = ListFilter { ext: Some(rated_at_least(4)), ..Default::default() };
+        assert_eq!(children_page(&c, v, trip, &f, None, 10).unwrap().len(), 1);
+        // A rescan keeps it; a copy carries it; a delete takes it away.
+        upsert_entry(&c, v, Some(trip), "a.jpg", "Trip/a.jpg", KIND_FILE, 11, Some(6), 2).unwrap();
+        assert_eq!(ratings_of(&c, &[a]).unwrap()[&a], 5);
+        let trip2 = upsert_entry(&c, v, Some(root), "Trip 2", "Trip 2", KIND_DIR, 0, None, 1).unwrap();
+        let a2 = upsert_entry(&c, v, Some(trip2), "a.jpg", "Trip 2/a.jpg", KIND_FILE, 10, Some(5), 1).unwrap();
+        copy_marks(&c, (v, "Trip"), (v, "Trip 2")).unwrap();
+        assert_eq!(ratings_of(&c, &[a2]).unwrap()[&a2], 5);
+        delete_subtree(&c, v, "Trip").unwrap();
+        assert_eq!(rating_counts(&c).unwrap(), [0, 0, 0, 0, 1]);
+        set_rating(&c, &[a2], None).unwrap();
+        assert_eq!(rating_counts(&c).unwrap(), [0; 5]);
     }
 }

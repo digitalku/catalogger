@@ -63,10 +63,7 @@ impl App {
         let wli = li.downgrade();
         source.connect_prepare(move |_, _, _| {
             let (app, li) = (weak.upgrade()?, wli.upgrade()?);
-            let pos = li.position();
-            if pos == gtk::INVALID_LIST_POSITION {
-                return None;
-            }
+            let pos = app.item_store_pos(&li)?;
             if !app.br.selection.is_selected(pos) {
                 app.br.selection.select_item(pos, true);
             }

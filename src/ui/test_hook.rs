@@ -41,6 +41,8 @@
 //! wait:SECONDS         wait (scans run meanwhile)
 //! idle                 wait until no scan, operation, list load, thumbnail or duplicates job runs
 //! snap:NAME            save the window to $TMPDIR/catalogger-NAME.png
+//! window:new|N        open a window, or act on the Nth (steps after act there)
+//! closewindow / windows close this window / print the open windows' titles
 //! snapnow:NAME         the same 250 ms after the step before, while a list may still load
 //! snapfast:NAME        the same 40 ms after (an operation's box while it runs)
 //! run:COMMAND          run a shell command and wait for it
@@ -68,7 +70,8 @@ use std::time::Duration;
 /// `CATALOGGER_STALLS=1`: reports every main-loop stall over 50 ms (the
 /// window not answering), with the test step running if there is one.
 pub fn watch_stalls() {
-    if std::env::var("CATALOGGER_STALLS").ok().as_deref() != Some("1") {
+    static STARTED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+    if std::env::var("CATALOGGER_STALLS").ok().as_deref() != Some("1") || STARTED.swap(true, std::sync::atomic::Ordering::Relaxed) {
         return;
     }
     let last = std::cell::Cell::new(std::time::Instant::now());
@@ -89,8 +92,13 @@ thread_local! {
 }
 
 pub fn start(app: &Rc<App>) {
+    // Once, in the first window; `window:` steps move to another.
+    static STARTED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+    if STARTED.swap(true, std::sync::atomic::Ordering::Relaxed) {
+        return;
+    }
     let Some(script) = std::env::var("CATALOGGER_TEST").ok().filter(|s| !s.is_empty()) else { return };
-    let weak = Rc::downgrade(app);
+    let mut weak = Rc::downgrade(app);
     glib::spawn_future_local(async move {
         glib::timeout_future(Duration::from_millis(600)).await;
         for step in script.split(';').map(str::trim).filter(|s| !s.is_empty()) {
@@ -103,13 +111,36 @@ pub fn start(app: &Rc<App>) {
                 }
                 glib::timeout_future(Duration::from_millis(20)).await;
             }
-            let Some(app) = weak.upgrade() else { return };
+            // A window closed by a step: the steps go on in the first one left.
+            let open = |a: &Rc<App>| super::WINDOWS.with(|w| w.borrow().iter().any(|x| Rc::ptr_eq(x, a)));
+            let Some(app) = weak.upgrade().filter(open).or_else(|| super::WINDOWS.with(|w| w.borrow().first().cloned())) else { return };
+            weak = Rc::downgrade(&app);
             let (cmd, arg) = step.split_once(':').unwrap_or((step, ""));
             eprintln!("catalogger: step {step}");
             if !matches!(cmd, "wait" | "idle") {
                 STEP.with(|s| *s.borrow_mut() = step.to_string());
             }
             match cmd {
+                // `window:new` opens a window, `window:N` acts on the Nth; the
+                // steps after act there.
+                "window" => {
+                    let target = if arg == "new" {
+                        app.window.application().and_downcast::<adw::Application>().map(|a| super::windows::new_window(&a))
+                    } else {
+                        super::WINDOWS.with(|w| w.borrow().get(arg.parse::<usize>().unwrap_or(0)).cloned())
+                    };
+                    if let Some(t) = target {
+                        t.window.present();
+                        weak = Rc::downgrade(&t);
+                    }
+                }
+                "closewindow" => app.window.close(),
+                // Clean Up Catalog without its question.
+                "cleanup" => app.run_clean_up(),
+                "windows" => {
+                    let titles: Vec<String> = super::WINDOWS.with(|w| w.borrow().iter().map(|a| format!("{} visible={}", a.window.title().unwrap_or_default(), a.window.is_visible())).collect());
+                    eprintln!("catalogger: windows {titles:?}");
+                }
                 "open" => app.open_catalog(PathBuf::from(arg)),
                 "new" => app.create_catalog(PathBuf::from(arg)),
                 "add" => {
@@ -278,7 +309,29 @@ pub fn start(app: &Rc<App>) {
                     }
                     app.reload_view();
                 }
-                "flat" => app.set_flat(arg == "1"),
+                "subfolders" => app.set_subfolders(arg == "1"),
+                // Star ratings: the selection rated; a click on a sidebar row; the folder filter.
+                "rate" => {
+                    let rows = app.selected_rows();
+                    app.rate_rows(&rows, arg.parse().unwrap_or(0));
+                }
+                "ratingrow" => {
+                    let l = &app.side.ratings_list;
+                    let mut c = l.first_child();
+                    while let Some(w) = c {
+                        if w.widget_name() == arg {
+                            l.emit_by_name::<()>("row-activated", &[&w]);
+                        }
+                        c = w.next_sibling();
+                    }
+                }
+                "minstars" => app.set_min_stars(arg.parse().unwrap_or(0)),
+                // A custom thumbnail from a picture file, on the selection (no portal headless).
+                "customthumb" => {
+                    let rows: Vec<_> = app.selected_rows().into_iter().filter(|r| r.id.is_some()).collect();
+                    let p = std::path::PathBuf::from(arg);
+                    app.set_custom_thumb(rows, move || crate::thumbs::from_picture_file(&p));
+                }
                 "tab" => match arg {
                     "new" => app.new_tab(),
                     "close" => app.close_current_tab(),
@@ -421,6 +474,21 @@ pub fn start(app: &Rc<App>) {
                 "pathbar" => {
                     let shown = app.br.path_row.is_visible() && app.br.path_scroller.is_visible();
                     eprintln!("catalogger: path bar {}", if shown { "shown" } else { "hidden" });
+                }
+                "rows" => {
+                    // The list held: rows, where the band is, ids listed twice, the header.
+                    let rows: Vec<super::browser::Row> = (0..app.br.store.n_items()).filter_map(|i| app.br.store.item(i).as_ref().and_then(super::browser::row_of)).collect();
+                    let band = rows.iter().position(|r| r.band);
+                    let beneath = rows.iter().filter(|r| r.beneath).count();
+                    let mut ids: Vec<i64> = rows.iter().filter_map(|r| r.id).collect();
+                    ids.sort_unstable();
+                    let n = ids.len();
+                    ids.dedup();
+                    let own_after = band.is_some_and(|b| rows[b..].iter().any(|r| !r.beneath));
+                    eprintln!(
+                        "catalogger: rows {} band {:?} beneath {} twice {} own-after-band {} more {} subtitle {:?}",
+                        rows.len(), band, beneath, n - ids.len(), own_after, app.paging_more(), app.br.title.subtitle()
+                    );
                 }
                 "quit" => app.window.close(),
                 other => eprintln!("catalogger: unknown step {other}"),

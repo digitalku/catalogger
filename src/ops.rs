@@ -165,7 +165,21 @@ fn record_copy(conn: &Connection, cat: &CatalogDir, src: &Item, dest: &Item, new
         crate::scanner::run(&job, &tx)?;
     }
     db::copy_marks(conn, (src.volume_id, &src.rel), (dest.volume_id, new_rel)).map_err(|e| e.to_string())?;
+    copy_custom_thumbs(conn, cat, (src.volume_id, &src.rel), (dest.volume_id, new_rel));
     db::copy_hashes(conn, (src.volume_id, &src.rel), (dest.volume_id, new_rel)).map_err(|e| e.to_string())
+}
+
+/// Gives the copies of entries with a custom thumbnail the same picture.
+fn copy_custom_thumbs(conn: &Connection, cat: &CatalogDir, from: (i64, &str), to: (i64, &str)) {
+    for (id, path, kind) in db::custom_thumbs_below(conn, from.0, from.1).unwrap_or_default() {
+        let dest = format!("{}{}", to.1, &path[from.1.len()..]);
+        let Ok(Some(d)) = db::entry_by_path(conn, to.0, &dest) else { continue };
+        let Some(src) = cat.thumb_path(from.0, id, kind) else { continue };
+        let Ok(data) = std::fs::read(&src) else { continue };
+        if let Ok(kind) = cat.write_thumb(to.0, d.id, kind == crate::catalog::THUMB_PNG, &data) {
+            let _ = db::set_custom_thumb(conn, d.id, Some(kind));
+        }
+    }
 }
 
 /// Forgets `rel` and everything below it, and its thumbnails.

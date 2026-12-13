@@ -25,8 +25,20 @@ const PICK_LIMIT: u32 = 50_000;
 /// Where the pages come from, and where the next one starts.
 #[derive(Clone, Debug)]
 pub enum Source {
-    Folder { volume_id: i64, parent_id: i64, filter: db::ListFilter, after: Option<db::FolderKey> },
-    Flat { volume_id: i64, rel: String, ext: Option<String>, after: Option<String> },
+    /// A folder's rows; with `below` (Show Subfolder Contents), the files
+    /// in its subfolders follow once they run out, in the same page.
+    Folder { volume_id: i64, parent_id: i64, filter: db::ListFilter, after: Option<db::FolderKey>, below: Option<Below> },
+    /// Files and links below `rel`, in path order, passing `cond`.
+    Subtree { volume_id: i64, rel: String, cond: Option<String>, after: Option<String> },
+}
+
+/// The second part of Show Subfolder Contents: the folder's path and the
+/// condition for the files below it (type filter, hidden files, and not the
+/// folder's own files, which the first part listed).
+#[derive(Clone, Debug)]
+pub struct Below {
+    pub rel: String,
+    pub cond: String,
 }
 
 impl Source {
@@ -34,30 +46,51 @@ impl Source {
     /// exclude reasons, tags, notes and identical-copy marks.
     pub fn read(&mut self, conn: &Connection, limit: usize) -> Vec<Row> {
         let mut rows: Vec<Row> = match self {
-            Source::Folder { volume_id, parent_id, filter, after } => {
+            Source::Folder { volume_id, parent_id, filter, after, below } => {
                 let entries = db::children_page(conn, *volume_id, *parent_id, filter, after.as_ref(), limit).unwrap_or_default();
                 if let Some(last) = entries.last() {
                     *after = Some(db::FolderKey::of(last));
                 }
                 let rules = entries.iter().any(|e| e.kind == db::KIND_EXCLUDED).then(|| ExcludeRules::load(conn, *volume_id));
-                entries
+                let mut rows: Vec<Row> = entries
                     .into_iter()
                     .filter_map(|e| match &rules {
                         Some(r) => reasoned(Row::from_entry(e), true, r),
                         None => Some(Row::from_entry(e)),
                     })
-                    .collect()
-            }
-            Source::Flat { volume_id, rel, ext, after } => {
-                let entries = db::subtree_page(conn, *volume_id, rel, ext.as_deref(), after.as_deref(), limit).unwrap_or_default();
-                if let Some(last) = entries.last() {
-                    *after = Some(last.path.clone());
+                    .collect();
+                // The folder ran out: on into the files below it, in this page.
+                if rows.len() < limit
+                    && let Some(b) = below.take()
+                {
+                    let mut next = Source::Subtree { volume_id: *volume_id, rel: b.rel, cond: Some(b.cond), after: None };
+                    let more = next.read_entries(conn, limit - rows.len());
+                    rows.extend(more);
+                    *self = next;
                 }
-                entries.into_iter().map(Row::from_entry).collect()
+                rows
             }
+            Source::Subtree { .. } => self.read_entries(conn, limit),
         };
         super::tags::fill_marks(conn, &mut rows);
         rows
+    }
+
+    /// A page below a folder (`Subtree`), its rows marked as such.
+    fn read_entries(&mut self, conn: &Connection, limit: usize) -> Vec<Row> {
+        let Source::Subtree { volume_id, rel, cond, after } = self else { return Vec::new() };
+        let entries = db::subtree_page(conn, *volume_id, rel, cond.as_deref(), after.as_deref(), limit).unwrap_or_default();
+        if let Some(last) = entries.last() {
+            *after = Some(last.path.clone());
+        }
+        entries
+            .into_iter()
+            .map(|e| {
+                let mut r = Row::from_entry(e);
+                r.beneath = true;
+                r
+            })
+            .collect()
     }
 }
 
@@ -157,6 +190,11 @@ impl App {
         if adj.value() + adj.page_size() * 3.0 >= adj.upper() {
             self.more_rows();
         }
+        // At the last row held while the next page is still read: say so.
+        let busy = self.state.borrow().paging.as_ref().is_some_and(|p| p.busy);
+        if busy && adj.upper() > adj.page_size() && adj.value() + adj.page_size() >= adj.upper() - 8.0 {
+            self.br.more_pill.set_visible(true);
+        }
     }
 
     /// Reads the next page on a worker and appends it.
@@ -175,6 +213,7 @@ impl App {
         let weak = Rc::downgrade(self);
         glib::spawn_future_local(async move {
             let out = gio::spawn_blocking(move || {
+                super::loader::test_slowness();
                 let conn = conn.lock().unwrap_or_else(|e| e.into_inner());
                 let rows = source.read(&conn, PAGE);
                 (rows, source)
@@ -182,6 +221,7 @@ impl App {
             .await;
             let Some(app) = weak.upgrade() else { return };
             app.br.spinner.set_visible(false);
+            app.br.more_pill.set_visible(false);
             let current = app.state.borrow().paging.as_ref().is_some_and(|p| p.seq == seq) && app.state.borrow().load_seq == seq;
             let Ok((rows, source)) = out else { return };
             if !current {
@@ -265,5 +305,63 @@ fn select_when_done(app: &Rc<App>) {
         }
     } else {
         app.br.selection.select_all();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::db::{KIND_DIR, KIND_FILE, upsert_entry};
+
+    /// Pages of a folder with Show Subfolder Contents: its own rows, then the
+    /// files below, with no row lost or repeated where a page crosses over.
+    #[test]
+    fn folder_then_subfolders() {
+        let dir = tempfile::tempdir().unwrap();
+        let c = db::open(&dir.path().join("catalogger.db")).unwrap();
+        let v = db::add_volume(
+            &c,
+            &db::NewVolume {
+                name: "Disk".into(),
+                fs_uuid: Some("u1".into()),
+                fs_label: None,
+                fs_type: None,
+                capacity: 0,
+                root_rel: "/".into(),
+                last_path: "/media/disk".into(),
+            },
+        )
+        .unwrap();
+        let root = upsert_entry(&c, v, None, "", "", KIND_DIR, 0, None, 1).unwrap();
+        let p = upsert_entry(&c, v, Some(root), "P", "P", KIND_DIR, 0, None, 1).unwrap();
+        let a = upsert_entry(&c, v, Some(p), "A", "P/A", KIND_DIR, 0, None, 1).unwrap();
+        let b = upsert_entry(&c, v, Some(a), "B", "P/A/B", KIND_DIR, 0, None, 1).unwrap();
+        upsert_entry(&c, v, Some(p), "x.jpg", "P/x.jpg", KIND_FILE, 1, None, 1).unwrap();
+        upsert_entry(&c, v, Some(p), "y.jpg", "P/y.jpg", KIND_FILE, 1, None, 1).unwrap();
+        upsert_entry(&c, v, Some(a), "a1.jpg", "P/A/a1.jpg", KIND_FILE, 1, None, 1).unwrap();
+        upsert_entry(&c, v, Some(b), "b1.jpg", "P/A/B/b1.jpg", KIND_FILE, 1, None, 1).unwrap();
+        upsert_entry(&c, v, Some(root), "z.jpg", "z.jpg", KIND_FILE, 1, None, 1).unwrap();
+
+        let below = Some(Below { rel: "P".into(), cond: db::not_directly_in(p) });
+        let filter = db::ListFilter { ext: None, hide_excluded: false, hide_hidden: false };
+        let whole = |page: usize| {
+            let mut s = Source::Folder { volume_id: v, parent_id: p, filter: filter.clone(), after: None, below: below.clone() };
+            let mut out = Vec::new();
+            loop {
+                let rows = s.read(&c, page);
+                let n = rows.len();
+                out.extend(rows.into_iter().map(|r| (r.rel, r.beneath)));
+                if n < page {
+                    return out;
+                }
+            }
+        };
+        let want: Vec<(String, bool)> = [("P/A", false), ("P/x.jpg", false), ("P/y.jpg", false), ("P/A/B/b1.jpg", true), ("P/A/a1.jpg", true)]
+            .iter()
+            .map(|(p, b)| (p.to_string(), *b))
+            .collect();
+        for page in 1..=6 {
+            assert_eq!(whole(page), want, "pages of {page}");
+        }
     }
 }

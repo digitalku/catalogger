@@ -1,6 +1,6 @@
 //! Tabs. One file view serves every tab: each `AdwTabView` page holds an
 //! empty box, and the browser's `body` moves into the selected one. A tab is
-//! its Back/Forward history (places with scroll, selection, flat view and
+//! its Back/Forward history (places with scroll, selection, Show Subfolder Contents and
 //! filter); the tab on screen keeps it in `State::history`, the others in
 //! `State::tabs`. Switching saves the one and shows the other's place.
 
@@ -212,11 +212,11 @@ impl App {
         if self.state.borrow().catalog.is_none() {
             return;
         }
-        let (flat, filter) = {
+        let (subfolders, filter, min_stars) = {
             let st = self.state.borrow();
-            (st.flat, st.filter.clone())
+            (st.subfolders, st.filter.clone(), st.min_stars)
         };
-        self.add_tab(vec![Place { kind: PlaceKind::Folder(loc), flat, filter, scroll: 0.0, selected: Vec::new() }], 0, false);
+        self.add_tab(vec![Place { kind: PlaceKind::Folder(loc), subfolders, filter, min_stars, scroll: 0.0, selected: Vec::new() }], 0, false);
     }
 
     pub fn close_current_tab(&self) {
@@ -305,11 +305,14 @@ impl App {
             PlaceKind::Tags { .. } => ("Tags".into(), "Tags".into(), "catalogger-tag-symbolic"),
         };
         let mut notes = Vec::new();
-        if place.flat && matches!(place.kind, PlaceKind::Folder(_)) {
-            notes.push("flat view".to_string());
+        if place.subfolders && matches!(place.kind, PlaceKind::Folder(_)) {
+            notes.push("with subfolder contents".to_string());
         }
         if !place.filter.is_all() {
             notes.push(place.filter.label());
+        }
+        if place.min_stars > 0 {
+            notes.push(super::ratings::and_up(place.min_stars));
         }
         if !notes.is_empty() {
             out.1 = format!("{} ({})", out.1, notes.join(", "));
@@ -341,7 +344,7 @@ impl App {
         for i in 0..tv.n_pages() {
             let page = tv.nth_page(i);
             let Some(place) = tab_id(&page).and_then(|id| self.tab_place(id)) else { continue };
-            let mut t = SavedTab { flat: place.flat, filter: place.filter.id(), ..Default::default() };
+            let mut t = SavedTab { subfolders: place.subfolders, filter: place.filter.id(), rating: place.min_stars, ..Default::default() };
             match place.kind {
                 PlaceKind::Folder(Location::Folder { volume_id, rel }) => {
                     t.volume_id = Some(volume_id);
@@ -398,7 +401,7 @@ impl App {
                 } else {
                     PlaceKind::Folder(at?)
                 };
-                Some((i, Place { kind, flat: t.flat, filter: TypeFilter::from_id(&t.filter), scroll: 0.0, selected: Vec::new() }))
+                Some((i, Place { kind, subfolders: t.subfolders, filter: TypeFilter::from_id(&t.filter), min_stars: t.rating.min(5), scroll: 0.0, selected: Vec::new() }))
             })
             .collect();
         let Some(((_, first), rest)) = places.split_first() else { return false };

@@ -32,6 +32,8 @@ pub struct Config {
     pub list_zoom: u32,
     /// Whether names starting with a dot are listed (Ctrl+H).
     pub show_hidden: bool,
+    /// Whether a folder in the grid shows some of its pictures.
+    pub folder_covers: bool,
     /// Where each catalog (by its folder) was backed up last.
     pub backup_dirs: HashMap<String, PathBuf>,
     /// The app chosen in Catalogger per content type.
@@ -56,9 +58,13 @@ pub struct SavedTab {
     /// A search (with `volume_id` and `rel` where it was made), if not empty.
     pub search: String,
     pub scope: u32,
-    pub flat: bool,
+    /// Show Subfolder Contents (saved as `flat` before it replaced Flat View).
+    #[serde(alias = "flat")]
+    pub subfolders: bool,
     /// `filetype::TypeFilter::id`.
     pub filter: String,
+    /// The rating filter: files with this many stars or more (0: any).
+    pub rating: u8,
     /// The Tags page (with `volume_id` and `rel` where it was opened).
     pub tags: bool,
 }
@@ -85,10 +91,21 @@ impl Default for Config {
             grid_zoom: 1,
             list_zoom: 1,
             show_hidden: false,
+            folder_covers: true,
             backup_dirs: HashMap::new(),
             default_apps: HashMap::new(),
         }
     }
+}
+
+thread_local! {
+    /// Run after every save: the other windows take what they share
+    /// (`ui::windows::share_config`).
+    static ON_SAVE: std::cell::Cell<Option<fn(&Config)>> = const { std::cell::Cell::new(None) };
+}
+
+pub fn on_save(f: fn(&Config)) {
+    ON_SAVE.with(|c| c.set(Some(f)));
 }
 
 fn path() -> PathBuf {
@@ -111,6 +128,19 @@ impl Config {
         if let Ok(s) = serde_json::to_string_pretty(self) {
             let _ = std::fs::write(p, s);
         }
+        if let Some(f) = ON_SAVE.with(|c| c.get()) {
+            f(self);
+        }
+    }
+
+    /// Takes what all windows share from `other` (saved by another window):
+    /// recent catalogs, saved tabs, backup folders, chosen apps and the
+    /// Preferences. How this window shows its files (view, zoom, inspector,
+    /// hidden files, size) stays its own.
+    pub fn adopt(&mut self, other: &Config) {
+        let keep = (self.view.clone(), self.width, self.height, self.inspector, self.grid_zoom, self.list_zoom, self.show_hidden);
+        *self = other.clone();
+        (self.view, self.width, self.height, self.inspector, self.grid_zoom, self.list_zoom, self.show_hidden) = keep;
     }
 
     pub fn add_recent(&mut self, p: &Path) {
@@ -124,5 +154,35 @@ impl Config {
         self.recent.retain(|r| r != p);
         self.tabs.remove(&p.to_string_lossy().into_owned());
         self.save();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn windows_share_settings() {
+        // Two windows: one opens a catalog, the other changes its zoom and a
+        // preference; the first then saves. Nothing of either is lost.
+        let mut a = Config::default();
+        let mut b = Config::default();
+        a.recent.push("/cat/one".into());
+        b.adopt(&a);
+        b.grid_zoom = 3;
+        b.search_while_typing = false;
+        a.adopt(&b);
+        assert_eq!(a.grid_zoom, 1, "a window's own zoom stays");
+        assert!(!a.search_while_typing, "a preference is shared");
+        assert_eq!(b.recent, vec![PathBuf::from("/cat/one")]);
+    }
+
+    /// Tabs saved before Show Subfolder Contents replaced Flat View keep it on.
+    #[test]
+    fn old_flat_tabs() {
+        let t: SavedTab = serde_json::from_str(r#"{"rel": "Photos", "flat": true}"#).unwrap();
+        assert!(t.subfolders);
+        let t: SavedTab = serde_json::from_str(r#"{"rel": "Photos", "subfolders": true}"#).unwrap();
+        assert!(t.subfolders);
     }
 }

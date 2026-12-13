@@ -36,6 +36,15 @@ pub struct Row {
     pub note: Option<String>,
     /// In search results found by their note: the matching part, `[match]`.
     pub note_snippet: Option<String>,
+    /// Show Subfolder Contents: a file in a subfolder, listed after the
+    /// folder's own.
+    pub beneath: bool,
+    /// The first of those: the list draws the band over it.
+    pub band: bool,
+    /// Its star rating (1–5), filled in when listed.
+    pub rating: Option<u8>,
+    /// Its thumbnail is one somebody chose.
+    pub custom_thumb: bool,
 }
 
 /// How Exclude Hidden Folders shows among the rules (it is no stored pattern).
@@ -91,11 +100,15 @@ impl Row {
             size: e.size,
             mtime: e.mtime,
             has_thumb: e.has_thumb,
+            custom_thumb: e.thumb_custom,
             exclude_reason: None,
             tags: Vec::new(),
             dupes: false,
             note: None,
             note_snippet: None,
+            beneath: false,
+            rating: None,
+            band: false,
         }
     }
 
@@ -198,17 +211,30 @@ pub struct Widgets {
     pub suggest_list: gtk::ListBox,
     pub path_bar: gtk::Box,
     pub path_scroller: gtk::ScrolledWindow,
-    /// The path bar and, at its end, the chips of flat view and the filter.
+    /// The path bar and, at its end, the chips of Show Subfolder Contents and the filter.
     pub path_row: gtk::Box,
     pub chips: gtk::Box,
-    pub flat_button: gtk::ToggleButton,
+    pub subfolders_button: gtk::ToggleButton,
     pub filter_button: gtk::MenuButton,
     pub filter_entry: gtk::Entry,
     pub banner: adw::Banner,
     pub stack: gtk::Stack,
+    /// The thin line across the top of the files while a list loads.
+    pub load_line: gtk::ProgressBar,
+    /// "Loading more…" at the bottom while the next page of a long list is read.
+    pub more_pill: gtk::Box,
     pub status: adw::StatusPage,
     pub store: gio::ListStore,
+    /// The selection over `store`: the list's, and the one the code reads.
     pub selection: gtk::MultiSelection,
+    /// The grid's own selection, over the rows plus the divider items of
+    /// Show Subfolder Contents (`subfolders.rs`), kept equal to `selection`.
+    pub grid_sel: gtk::MultiSelection,
+    /// The grid's model in three parts: the folder's own rows, the divider
+    /// items (`gtk::StringObject`s), the rows from subfolders.
+    pub grid_own: gtk::SliceListModel,
+    pub grid_divider: gio::ListStore,
+    pub grid_below: gtk::SliceListModel,
     pub grid: gtk::GridView,
     pub list: gtk::ColumnView,
     pub location_col: gtk::ColumnViewColumn,
@@ -246,6 +272,7 @@ pub fn build(config: &Config) -> Widgets {
     f2.append(Some("Show in Files"), Some("win.show-folder-in-files"));
     folder_menu.append_section(None, &f2);
     let f3 = gio::Menu::new();
+    f3.append(Some("Show Subfolder Contents"), Some("win.subfolders"));
     f3.append(Some("Show Hidden Files"), Some("win.show-hidden"));
     folder_menu.append_section(None, &f3);
     let inspector_button = gtk::ToggleButton::builder()
@@ -264,12 +291,12 @@ pub fn build(config: &Config) -> Widgets {
     let zoom_popover = gtk::Popover::builder().child(&zoom_box).build();
     let view_button = adw::SplitButton::builder().action_name("win.toggle-view").popover(&zoom_popover).dropdown_tooltip("Zoom").build();
     header.pack_end(&view_button);
-    let flat_button = gtk::ToggleButton::builder()
-        .icon_name("catalogger-flat-view-symbolic")
-        .tooltip_text("Flat View: every file below this folder (Ctrl+B)")
-        .action_name("win.flat")
+    let subfolders_button = gtk::ToggleButton::builder()
+        .icon_name("catalogger-subfolders-symbolic")
+        .tooltip_text("Show Subfolder Contents (Ctrl+B)")
+        .action_name("win.subfolders")
         .build();
-    header.pack_end(&flat_button);
+    header.pack_end(&subfolders_button);
     let (filter_button, filter_entry) = filter_menu();
     header.pack_end(&filter_button);
     let search_button = gtk::ToggleButton::builder().icon_name("system-search-symbolic").tooltip_text("Search (Ctrl+F)").build();
@@ -328,7 +355,17 @@ pub fn build(config: &Config) -> Widgets {
 
     let store = gio::ListStore::new::<glib::BoxedAnyObject>();
     let selection = gtk::MultiSelection::new(Some(store.clone()));
-    let grid = gtk::GridView::builder().model(&selection).max_columns(30).min_columns(1).enable_rubberband(true).build();
+    let grid_own = gtk::SliceListModel::new(Some(store.clone()), 0, u32::MAX);
+    let grid_divider = gio::ListStore::new::<gtk::StringObject>();
+    // Empty until there is a band. (GTK adds offset and size: they must not
+    // pass u32::MAX together.)
+    let grid_below = gtk::SliceListModel::new(Some(store.clone()), 0, 0);
+    let parts = gio::ListStore::new::<glib::Object>();
+    parts.append(&grid_own);
+    parts.append(&grid_divider);
+    parts.append(&grid_below);
+    let grid_sel = gtk::MultiSelection::new(Some(gtk::FlattenListModel::new(Some(parts))));
+    let grid = gtk::GridView::builder().model(&grid_sel).max_columns(30).min_columns(1).enable_rubberband(true).build();
     let list = gtk::ColumnView::builder().model(&selection).enable_rubberband(true).show_row_separators(false).build();
     list.add_css_class("data-table");
     let location_col = gtk::ColumnViewColumn::builder().title("Location").resizable(true).expand(true).visible(false).build();
@@ -340,13 +377,31 @@ pub fn build(config: &Config) -> Widgets {
     stack.add_named(&grid_scroller, Some("grid"));
     stack.add_named(&list_scroller, Some("list"));
     stack.add_named(&status, Some("status"));
+    // The new list fades in over the old one (`loader.rs`).
+    stack.set_transition_type(gtk::StackTransitionType::Crossfade);
+    stack.set_transition_duration(120);
+    let load_line = gtk::ProgressBar::builder().valign(gtk::Align::Start).css_classes(["osd", "load-line"]).can_target(false).visible(false).build();
+    let more_pill = gtk::Box::builder()
+        .spacing(8)
+        .halign(gtk::Align::Center)
+        .valign(gtk::Align::End)
+        .margin_bottom(16)
+        .css_classes(["osd", "loading-more"])
+        .can_target(false)
+        .visible(false)
+        .build();
+    more_pill.append(&adw::Spinner::new());
+    more_pill.append(&gtk::Label::new(Some("Loading more…")));
+    let files_overlay = gtk::Overlay::builder().child(&stack).vexpand(true).build();
+    files_overlay.add_overlay(&load_line);
+    files_overlay.add_overlay(&more_pill);
 
     let body = gtk::Box::builder().orientation(gtk::Orientation::Vertical).build();
     let files = gtk::Box::builder().orientation(gtk::Orientation::Vertical).build();
     files.append(&path_row);
     files.append(&gtk::Separator::new(gtk::Orientation::Horizontal));
     files.append(&banner);
-    files.append(&stack);
+    files.append(&files_overlay);
     let tags_page = super::tagspage::build();
     let pages = gtk::Stack::builder().vexpand(true).build();
     pages.add_named(&files, Some("files"));
@@ -399,14 +454,20 @@ pub fn build(config: &Config) -> Widgets {
         path_scroller,
         path_row,
         chips,
-        flat_button,
+        subfolders_button,
         filter_button,
         filter_entry,
         banner,
         stack,
+        load_line,
+        more_pill,
         status,
         store,
         selection,
+        grid_sel,
+        grid_own,
+        grid_divider,
+        grid_below,
         grid,
         list,
         location_col,
@@ -459,10 +520,23 @@ fn filter_menu() -> (gtk::MenuButton, gtk::Entry) {
             .margin_top(4)
             .build(),
     );
+    b.append(&gtk::Separator::builder().margin_top(6).margin_bottom(6).build());
+    b.append(&gtk::Label::builder().label("Rating").xalign(0.0).css_classes(["heading"]).margin_start(6).margin_bottom(4).build());
+    let mut leader: Option<gtk::CheckButton> = None;
+    for n in 0..=5u8 {
+        let label = if n == 0 { "Any".to_string() } else { super::ratings::and_up(n) };
+        let c = gtk::CheckButton::builder().label(label).action_name("win.rating-filter").build();
+        c.set_action_target_value(Some(&n.to_string().to_variant()));
+        match &leader {
+            Some(l) => c.set_group(Some(l)),
+            None => leader = Some(c.clone()),
+        }
+        b.append(&c);
+    }
     let pop = gtk::Popover::builder().child(&b).build();
     let button = gtk::MenuButton::builder()
         .icon_name("catalogger-filter-symbolic")
-        .tooltip_text("Show Only a Kind of File")
+        .tooltip_text("Show Only a Kind of File or a Rating")
         .popover(&pop)
         .build();
     (button, entry)
@@ -502,6 +576,32 @@ fn set_emblem(emblem: &gtk::Widget, row: &Row) {
     }
 }
 
+/// A list cell: the band (over the first file from a subfolder, Show
+/// Subfolder Contents) above `content`. A row of its own, or GTK's section
+/// headers, would do it better, but a band row would be an item to select,
+/// and GTK 4.22's column view breaks when its sections change (warnings,
+/// then a crash, also with GTK's own sorted sections).
+fn banded(content: &gtk::Widget) -> gtk::Box {
+    let b = gtk::Box::builder().orientation(gtk::Orientation::Vertical).build();
+    b.append(&gtk::Label::builder().label(" ").xalign(0.0).css_classes(["subfolder-band"]).visible(false).build());
+    // Centred in the row as a cell's content is, below the band if any.
+    content.set_vexpand(true);
+    content.set_valign(gtk::Align::Center);
+    b.append(content);
+    b
+}
+
+/// Shows the band of a list cell or not, its words in the Name column only,
+/// and gives the cell's content.
+fn bind_band(app: &App, cell: &gtk::Widget, row: &Row, words: bool) -> Option<gtk::Widget> {
+    let band = cell.first_child().and_downcast::<gtk::Label>()?;
+    band.set_visible(row.band);
+    if row.band {
+        band.set_text(&if words { app.band_text() } else { " ".to_string() });
+    }
+    band.next_sibling()
+}
+
 fn label(xalign: f32) -> gtk::Label {
     gtk::Label::builder().xalign(xalign).ellipsize(gtk::pango::EllipsizeMode::End).build()
 }
@@ -519,7 +619,10 @@ impl App {
             super::tags::fill_dots(app, &dots, row);
             img.set_pixel_size(app.list_icon());
             match app.thumb_in_view(row) {
-                Some(t) => img.set_paintable(Some(&t)),
+                Some(t) => {
+                    img.set_paintable(Some(&t));
+                    fade_if_fresh(app, &img, row);
+                }
                 None => img.set_from_gicon(&row.icon()),
             }
             let excluded = row.kind == KIND_EXCLUDED;
@@ -545,6 +648,15 @@ impl App {
         self.add_column("Modified", false, |_, row, w| {
             w.downcast_ref::<gtk::Label>().unwrap().set_text(&row.date_text());
         }, || label(0.0).upcast());
+        self.add_column("Rating", false, |_, row, w| {
+            let l = w.downcast_ref::<gtk::Label>().unwrap();
+            l.set_markup(&super::ratings::stars_markup(row.rating));
+            l.set_tooltip_text(row.rating.map(super::ratings::stars_words).as_deref());
+        }, || {
+            let l = label(0.0);
+            l.add_css_class("rating-stars");
+            l.upcast()
+        });
         {
             let weak = Rc::downgrade(self);
             let f = gtk::SignalListItemFactory::new();
@@ -553,16 +665,18 @@ impl App {
                 let li = obj.downcast_ref::<gtk::ListItem>().unwrap();
                 let l = label(0.0);
                 l.add_css_class("dim-label");
-                li.set_child(Some(&l));
+                let cell = banded(l.upcast_ref());
+                li.set_child(Some(&cell));
                 if let Some(app) = w2.upgrade() {
-                    app.attach_item_menu(&l, li);
-                    app.attach_dnd(&l, li);
+                    app.attach_item_menu(&cell, li);
+                    app.attach_dnd(&cell, li);
                 }
             });
             f.connect_bind(move |_, obj| {
                 let Some(app) = weak.upgrade() else { return };
                 let li = obj.downcast_ref::<gtk::ListItem>().unwrap();
-                let (Some(row), Some(l)) = (li.item().as_ref().and_then(row_of), li.child().and_downcast::<gtk::Label>()) else { return };
+                let (Some(row), Some(cell)) = (li.item().as_ref().and_then(row_of), li.child()) else { return };
+                let Some(l) = bind_band(&app, &cell, &row, false).and_downcast::<gtk::Label>() else { return };
                 let text = app.row_place_text(&row);
                 // Found by its note: the matching part under the place.
                 match &row.note_snippet {
@@ -583,7 +697,9 @@ impl App {
 
         let weak = Rc::downgrade(self);
         self.br.grid.connect_activate(move |_, pos| {
-            if let Some(app) = weak.upgrade() {
+            if let Some(app) = weak.upgrade()
+                && let Some(pos) = app.grid_to_store(pos)
+            {
                 app.activate_position(pos);
             }
         });
@@ -596,8 +712,22 @@ impl App {
         let weak = Rc::downgrade(self);
         self.br.selection.connect_selection_changed(move |_, _, _| {
             if let Some(app) = weak.upgrade() {
+                app.selection_to_grid();
                 app.update_actions();
                 app.refresh_inspector();
+            }
+        });
+        let weak = Rc::downgrade(self);
+        self.br.grid_sel.connect_selection_changed(move |_, _, _| {
+            if let Some(app) = weak.upgrade() {
+                app.selection_from_grid();
+            }
+        });
+        // The grid's columns follow its width (the divider needs to know them).
+        let weak = Rc::downgrade(self);
+        self.br.grid_scroller.hadjustment().connect_page_size_notify(move |_| {
+            if let Some(app) = weak.upgrade() {
+                app.fit_grid_columns();
             }
         });
         for scroller in [&self.br.grid_scroller, &self.br.list_scroller] {
@@ -731,18 +861,21 @@ impl App {
         let weak = Rc::downgrade(self);
         f.connect_setup(move |_, obj| {
             let li = obj.downcast_ref::<gtk::ListItem>().unwrap();
-            let w = make();
-            li.set_child(Some(&w));
+            let cell = banded(&make());
+            li.set_child(Some(&cell));
             if let Some(app) = weak.upgrade() {
-                app.attach_item_menu(&w, li);
-                app.attach_dnd(&w, li);
+                app.attach_item_menu(&cell, li);
+                app.attach_dnd(&cell, li);
             }
         });
         let weak = Rc::downgrade(self);
+        let words = title == "Name";
         f.connect_bind(move |_, obj| {
             let Some(app) = weak.upgrade() else { return };
             let li = obj.downcast_ref::<gtk::ListItem>().unwrap();
-            if let (Some(row), Some(w)) = (li.item().as_ref().and_then(row_of), li.child()) {
+            if let (Some(row), Some(cell)) = (li.item().as_ref().and_then(row_of), li.child())
+                && let Some(w) = bind_band(&app, &cell, &row, words)
+            {
                 bind(&app, &row, &w);
             }
         });
@@ -765,6 +898,21 @@ impl App {
             let media = gtk::Stack::builder().width_request(132).height_request(112).build();
             media.add_named(&icon, Some("icon"));
             media.add_named(&pic, Some("pic"));
+            // A folder's cover: its icon with some of its pictures over the
+            // folder's front (`covers.rs`).
+            let cover_icon = gtk::Image::builder().pixel_size(72).build();
+            let cover_pics = gtk::Grid::builder()
+                .row_spacing(2)
+                .column_spacing(2)
+                .halign(gtk::Align::Center)
+                .valign(gtk::Align::Start)
+                .css_classes(["folder-cover"])
+                .overflow(gtk::Overflow::Hidden)
+                .build();
+            let cover = gtk::Overlay::builder().child(&cover_icon).build();
+            cover.add_overlay(&cover_pics);
+            cover.connect_get_child_position(super::covers::place_cover);
+            media.add_named(&cover, Some("cover"));
             let overlay = gtk::Overlay::builder().child(&media).build();
             let em = emblem(16);
             // At the corner of the 72 px icon centred in the cell.
@@ -781,13 +929,26 @@ impl App {
                 .max_width_chars(15)
                 .css_classes(["item-name"])
                 .build();
-            let meta = gtk::Label::builder().css_classes(["dim-label", "caption"]).build();
+            // Cut at the start: a subfolder file's line keeps its nearest folders.
+            let meta = gtk::Label::builder().ellipsize(gtk::pango::EllipsizeMode::Start).css_classes(["dim-label", "caption"]).build();
             let b = gtk::Box::builder().orientation(gtk::Orientation::Vertical).spacing(4).css_classes(["grid-cell"]).build();
             b.append(&overlay);
             b.append(&name);
             b.append(&meta);
             b.append(&gtk::Box::builder().spacing(4).halign(gtk::Align::Center).css_classes(["tag-dots"]).build());
-            li.set_child(Some(&b));
+            // A divider item shows only the band, whose text reaches across
+            // the grid from the first tile of its row (`divider.rs`).
+            let band = gtk::Label::builder().xalign(0.0).valign(gtk::Align::End).css_classes(["subfolder-band", "grid-band"]).visible(false).build();
+            let cell = gtk::Overlay::builder().child(&b).build();
+            cell.add_overlay(&band);
+            cell.connect_get_child_position(|ov, w| {
+                let grid = ov.ancestor(gtk::GridView::static_type())?;
+                let x = ov.compute_point(&grid, &gtk::graphene::Point::new(0.0, 0.0))?.x() as i32;
+                let width = (grid.width() - 2 * x.max(0)).max(1);
+                let height = w.measure(gtk::Orientation::Vertical, width).1.max(ov.height());
+                Some(gdk::Rectangle::new(0, ov.height() - height, width, height))
+            });
+            li.set_child(Some(&cell));
             if let Some(app) = weak.upgrade() {
                 app.attach_item_menu(&b, li);
                 app.attach_dnd(&b, li);
@@ -797,7 +958,24 @@ impl App {
         f.connect_bind(move |_, obj| {
             let Some(app) = weak.upgrade() else { return };
             let li = obj.downcast_ref::<gtk::ListItem>().unwrap();
-            let (Some(row), Some(b)) = (li.item().as_ref().and_then(row_of), li.child().and_downcast::<gtk::Box>()) else { return };
+            let Some(cell) = li.child().and_downcast::<gtk::Overlay>() else { return };
+            let b = cell.child().and_downcast::<gtk::Box>().unwrap();
+            let band = cell.last_child().and_downcast::<gtk::Label>().unwrap();
+            let divider = li.item().and_downcast::<gtk::StringObject>().map(|s| s.string());
+            let is_row = divider.is_none();
+            b.set_visible(is_row);
+            li.set_selectable(is_row);
+            li.set_activatable(is_row);
+            li.set_focusable(is_row);
+            band.set_visible(divider.as_deref() == Some(super::divider::BAND));
+            if let Some(kind) = divider {
+                cell.set_tooltip_text(None);
+                if kind == super::divider::BAND {
+                    band.set_text(&app.band_text());
+                }
+                return;
+            }
+            let Some(row) = li.item().as_ref().and_then(row_of) else { return };
             let overlay = b.first_child().and_downcast::<gtk::Overlay>().unwrap();
             let media = overlay.child().and_downcast::<gtk::Stack>().unwrap();
             let emblem = media.next_sibling().unwrap();
@@ -815,18 +993,38 @@ impl App {
             name.set_lines(z.lines);
             name.set_width_chars(z.chars);
             name.set_max_width_chars(z.chars);
+            // No wider than the name: a long subfolder path would widen every
+            // cell, and the grid would fit one column.
+            meta.set_max_width_chars(z.chars);
             // The emblem at the corner of the icon, centred in the cell.
             emblem.set_margin_end((z.width - z.icon) / 2 - 6);
             emblem.set_margin_bottom((z.height - z.icon) / 2 - 6);
+            let cover = media.child_by_name("cover").and_downcast::<gtk::Overlay>().unwrap();
+            let cover_pics = cover.last_child().and_downcast::<gtk::Grid>().unwrap();
+            while let Some(c) = cover_pics.first_child() {
+                cover_pics.remove(&c);
+            }
             match app.thumb_in_view(&row) {
                 Some(t) => {
                     pic.set_paintable(Some(&t));
+                    fade_if_fresh(&app, &pic, &row);
                     media.set_visible_child_name("pic");
                 }
                 None => {
                     pic.set_paintable(None::<&gdk::Paintable>);
-                    icon.set_from_gicon(&row.icon());
-                    media.set_visible_child_name("icon");
+                    match app.cover_of(&row) {
+                        Some(pics) => {
+                            let cover_icon = cover.child().and_downcast::<gtk::Image>().unwrap();
+                            cover_icon.set_from_gicon(&row.icon());
+                            cover_icon.set_pixel_size(z.icon);
+                            super::covers::fill_cover(&cover_pics, &pics, z);
+                            media.set_visible_child_name("cover");
+                        }
+                        None => {
+                            icon.set_from_gicon(&row.icon());
+                            media.set_visible_child_name("icon");
+                        }
+                    }
                 }
             }
             let excluded = row.kind == KIND_EXCLUDED;
@@ -835,7 +1033,12 @@ impl App {
             name.set_text(&row.name);
             let place = if app.long_list() { app.row_place_text(&row) } else { String::new() };
             b.set_tooltip_text(Some(&if place.is_empty() { row.tooltip() } else { format!("{}\n{place}", row.tooltip()) }));
-            meta.set_text(&row.size_text());
+            // A file from a subfolder says which (Show Subfolder Contents).
+            if row.beneath && !place.is_empty() {
+                meta.set_text(&place);
+            } else {
+                meta.set_text(&row.size_text());
+            }
         });
         f
     }
@@ -849,11 +1052,8 @@ impl App {
         let li2 = li.clone();
         g.connect_pressed(move |g, _, x, y| {
             let (Some(app), Some(li)) = (weak.upgrade(), li2.upgrade()) else { return };
+            let Some(pos) = app.item_store_pos(&li) else { return };
             g.set_state(gtk::EventSequenceState::Claimed);
-            let pos = li.position();
-            if pos == gtk::INVALID_LIST_POSITION {
-                return;
-            }
             if !app.br.selection.is_selected(pos) {
                 app.br.selection.select_item(pos, true);
             }
@@ -885,7 +1085,7 @@ impl App {
             s.append(Some("Open"), Some("win.open"));
             s.append(Some("Open in New Tab"), Some("win.open-in-new-tab"));
             s.append(Some("Open With…"), Some("win.open-with"));
-            if self.long_list() {
+            if self.window.lookup_action("reveal").is_some_and(|a| a.is_enabled()) {
                 s.append(Some("Show in Folder"), Some("win.reveal"));
             }
             s.append(Some("Show in Files"), Some("win.show-in-files"));
@@ -900,6 +1100,19 @@ impl App {
             menu.append_section(None, &s);
             let s = gio::Menu::new();
             s.append(Some("Tags…"), Some("win.tags"));
+            let rating = gio::Menu::new();
+            for n in (1..=5u8).rev() {
+                rating.append(Some(&super::ratings::stars(n)), Some(&format!("win.rate::{n}")));
+            }
+            rating.append(Some("No Rating"), Some("win.rate::0"));
+            s.append_submenu(Some("Rating"), &rating);
+            let thumb = gio::Menu::new();
+            thumb.append(Some("Set Thumbnail from Clipboard"), Some("win.thumb-from-clipboard"));
+            thumb.append(Some("Set Thumbnail from File…"), Some("win.thumb-from-file"));
+            if self.selected_rows().iter().any(|r| r.custom_thumb) {
+                thumb.append(Some("Remove Custom Thumbnail"), Some("win.thumb-remove"));
+            }
+            menu.append_section(None, &thumb);
             s.append(Some("Show Identical Copies"), Some("win.show-copies"));
             s.append(Some("Copy Path"), Some("win.copy-path"));
             s.append(Some("Update Folder"), Some("win.scan-selected"));
@@ -954,8 +1167,13 @@ impl App {
     /// on a worker, the row then drawn again (its icon meanwhile), so
     /// scrolling through pictures does not wait for them.
     pub fn thumb_in_view(self: &Rc<Self>, row: &Row) -> Option<gdk::Texture> {
-        let id = row.id?;
-        if row.has_thumb != crate::catalog::THUMB_JPEG && row.has_thumb != crate::catalog::THUMB_PNG {
+        self.thumb_by_id(row.volume_id, row.id?, row.has_thumb, row.id?)
+    }
+
+    /// The thumbnail of entry `id` (as `thumb_in_view`), the row `redraw`
+    /// drawn again when it is decoded (a folder, for its cover).
+    pub(super) fn thumb_by_id(self: &Rc<Self>, volume_id: i64, id: i64, has_thumb: i64, redraw: i64) -> Option<gdk::Texture> {
+        if has_thumb != crate::catalog::THUMB_JPEG && has_thumb != crate::catalog::THUMB_PNG {
             return None;
         }
         if let Some(t) = self.cached_thumb(id) {
@@ -964,7 +1182,7 @@ impl App {
         if !self.state.borrow_mut().thumbs_loading.insert(id) {
             return None;
         }
-        let path = self.catalog_dir()?.thumb_path(row.volume_id, id, row.has_thumb)?;
+        let path = self.catalog_dir()?.thumb_path(volume_id, id, has_thumb)?;
         let weak = Rc::downgrade(self);
         glib::spawn_future_local(async move {
             let tex = gio::spawn_blocking(move || gdk::Texture::from_filename(path).ok()).await.ok().flatten();
@@ -972,7 +1190,10 @@ impl App {
             app.state.borrow_mut().thumbs_loading.remove(&id);
             if let Some(tex) = tex {
                 app.cache_thumb(id, tex);
-                app.redraw_row(id);
+                if redraw == id {
+                    app.state.borrow_mut().thumbs_fresh.insert(id);
+                }
+                app.redraw_row(redraw);
             }
         });
         None
@@ -1006,9 +1227,12 @@ impl App {
         if selected {
             self.br.selection.select_item(pos, false);
         }
+        if self.state.borrow().band_id == Some(id) {
+            self.update_grid_divider(true);
+        }
     }
 
-    pub fn apply_view(&self) {
+    pub fn apply_view(self: &Rc<Self>) {
         let view = self.state.borrow().config.view.clone();
         self.br.set_view_button(&view);
         // Only the view in use follows the rows: the other would build and
@@ -1018,7 +1242,8 @@ impl App {
             self.br.list.set_model(Some(&self.br.selection));
         } else {
             self.br.list.set_model(None::<&gtk::MultiSelection>);
-            self.br.grid.set_model(Some(&self.br.selection));
+            self.br.grid.set_model(Some(&self.br.grid_sel));
+            self.refit_grid_soon();
         }
         if self.state.borrow().listing != Listing::None || self.state.borrow().mode == Mode::Search {
             self.br.stack.set_visible_child_name(if view == "list" { "list" } else { "grid" });
@@ -1033,11 +1258,11 @@ impl App {
         if self.state.borrow().config.view == "list" {
             self.br.list.scroll_to(pos, None::<&gtk::ColumnViewColumn>, flags, None);
         } else {
-            self.br.grid.scroll_to(pos, flags, None);
+            self.br.grid.scroll_to(self.store_to_grid(pos), flags, None);
         }
     }
 
-    pub fn toggle_view(&self) {
+    pub fn toggle_view(self: &Rc<Self>) {
         {
             let mut st = self.state.borrow_mut();
             st.config.view = if st.config.view == "list" { "grid".into() } else { "list".into() };
@@ -1104,7 +1329,9 @@ impl App {
     /// Adds rows at the end of the list on screen (a paged list's next
     /// page), keeping the selection.
     pub(super) fn append_rows(self: &Rc<Self>, rows: Vec<Row>) {
+        let mut rows = rows;
         let start = self.br.store.n_items();
+        self.mark_band(&mut rows);
         {
             let mut st = self.state.borrow_mut();
             for (i, r) in rows.iter().enumerate() {
@@ -1115,6 +1342,7 @@ impl App {
         }
         let objs: Vec<glib::BoxedAnyObject> = rows.into_iter().map(glib::BoxedAnyObject::new).collect();
         self.br.store.splice(start, 0, &objs);
+        self.update_grid_divider(false);
     }
 
     /// Shows rows whose tags and notes are filled in already (`fill_marks`).
@@ -1124,15 +1352,22 @@ impl App {
             let mut st = self.state.borrow_mut();
             st.shown_place.clear();
             st.paging = None;
+            st.beneath_total = None;
+            st.band_id = None;
+            // Read again for what is listed now (`covers.rs`).
+            st.covers.clear();
         }
+        let mut rows = rows;
+        self.mark_band(&mut rows);
         // Long lists get thumbnails for the first few hundred, then for the
-        // rows scrolled to (`flat::thumbs_in_view`).
+        // rows scrolled to (`subfolders::thumbs_in_view`).
         let limit = if self.long_list() { 300 } else { usize::MAX };
         self.start_folder_thumbs(&rows, limit);
         self.state.borrow_mut().positions =
             rows.iter().enumerate().filter_map(|(i, r)| Some((r.id?, i as u32))).collect();
         let objs: Vec<glib::BoxedAnyObject> = rows.into_iter().map(glib::BoxedAnyObject::new).collect();
         self.br.store.splice(0, self.br.store.n_items(), &objs);
+        self.update_grid_divider(false);
         self.br.selection.unselect_all();
         if self.br.store.n_items() > 0 {
             self.scroll_view_to(0, gtk::ListScrollFlags::NONE);
@@ -1263,16 +1498,16 @@ impl App {
         let filter = self.state.borrow().filter.clone();
         if let Some(e) = entry.as_ref().filter(|e| e.kind == KIND_DIR) {
             self.state.borrow_mut().listing = Listing::Catalog;
-            if self.state.borrow().flat {
-                self.load_flat(&vs, &rel, sync);
-                self.finish_location();
-                return;
-            }
             let (parent_id, size) = (e.id, e.size);
-            let place = format!("folder:{volume_id}:{rel}:{}", filter.id());
+            // Show Subfolder Contents: the files below follow the folder's own.
+            let below = self.below_part(&rel, parent_id);
+            let subfolders = below.is_some();
+            let min_stars = self.state.borrow().min_stars;
+            let place = format!("folder:{volume_id}:{rel}:{}:{min_stars}:{subfolders}", filter.id());
             let hide_hidden = !self.state.borrow().config.show_hidden;
-            let list_filter = db::ListFilter { ext: filter.sql("e.ext"), hide_excluded: !show_excluded, hide_hidden };
-            let mut source = Source::Folder { volume_id, parent_id, filter: list_filter.clone(), after: None };
+            let list_filter = db::ListFilter { ext: self.state.borrow().files_cond(), hide_excluded: !show_excluded, hide_hidden };
+            let count_below = below.clone();
+            let mut source = Source::Folder { volume_id, parent_id, filter: list_filter.clone(), after: None, below };
             // The first page now; the rest as one scrolls (`paging.rs`).
             self.load_rows(
                 place,
@@ -1281,8 +1516,12 @@ impl App {
                     let rows = source.read(conn, FIRST_PAGE);
                     (total, rows, source)
                 },
-                move |app, (total, rows, source)| {
+                move |app, (own, rows, source)| {
                     let held = rows.len();
+                    if subfolders {
+                        app.br.location_col.set_title(Some("Folder"));
+                        app.br.location_col.set_visible(true);
+                    }
                     app.set_rows(rows);
                     if vs.root.is_none() {
                         app.br.banner.set_title("This disk is not attached. You are browsing the catalog; files open once it is attached.");
@@ -1292,11 +1531,13 @@ impl App {
                         app.br.banner.set_action_name(Some("win.volume-locate"));
                         app.br.banner.set_revealed(true);
                     }
-                    if held == 0 && !filter.is_all() {
+                    let shown = app.state.borrow().filter_label();
+                    if let (0, Some(shown)) = (held, shown) {
+                        let place = if subfolders { "this folder or its subfolders" } else { "this folder" };
                         app.show_status(
                             "catalogger-filter-symbolic",
                             "No Matching Files",
-                            &format!("Nothing in this folder is in “{}”.", filter.label()),
+                            &format!("Nothing in {place} is in “{shown}”."),
                             Some(("Show All Files", "win.filter-all")),
                         );
                     } else if held == 0 {
@@ -1304,15 +1545,45 @@ impl App {
                     } else {
                         app.apply_view();
                     }
-                    let subtitle: Rc<dyn Fn(usize, i64) -> String> = Rc::new(move |held, total| {
-                        if (held as i64) < total {
-                            let digits = super::sidebar::group_digits;
-                            format!("{} of {} items", digits(held as i64), digits(total))
-                        } else {
-                            folder_subtitle(total.max(0) as usize, size)
+                    let Some(below) = count_below else {
+                        let subtitle: Rc<dyn Fn(usize, i64) -> String> = Rc::new(move |held, total| {
+                            if (held as i64) < total {
+                                let digits = super::sidebar::group_digits;
+                                format!("{} of {} items", digits(held as i64), digits(total))
+                            } else {
+                                folder_subtitle(total.max(0) as usize, size)
+                            }
+                        });
+                        app.start_paging(source, own, held, subtitle);
+                        if sync && let Some(root) = &vs.root {
+                            app.sync_folder(volume_id, root.clone(), rel.clone());
                         }
-                    });
+                        return;
+                    };
+                    // The files below are counted after the first page (a
+                    // disk's root takes a while); until then more may come.
+                    let counted: Rc<std::cell::Cell<Option<(i64, i64)>>> = Rc::default();
+                    let known = counted.clone();
+                    let subtitle: Rc<dyn Fn(usize, i64) -> String> =
+                        Rc::new(move |held, _| super::subfolders::subtitle(held, own, known.get(), size));
+                    let total = if held < FIRST_PAGE { held as i64 } else { i64::MAX };
                     app.start_paging(source, total, held, subtitle);
+                    app.count_paged(
+                        move |conn| db::subtree_count(conn, volume_id, &below.rel, Some(&below.cond)).ok(),
+                        move |app, totals| {
+                            let Some((files, _bytes, excluded)) = totals else { return };
+                            counted.set(Some((files, excluded)));
+                            let band = {
+                                let mut st = app.state.borrow_mut();
+                                st.beneath_total = Some(files);
+                                st.band_id
+                            };
+                            if let Some(id) = band {
+                                app.redraw_row(id);
+                            }
+                            app.set_paged_total(own + files);
+                        },
+                    );
                     if sync && let Some(root) = &vs.root {
                         app.sync_folder(volume_id, root.clone(), rel.clone());
                     }
@@ -1322,17 +1593,20 @@ impl App {
             match vs.root.clone() {
                 Some(root) => {
                     self.state.borrow_mut().listing = Listing::Live;
-                    let place = format!("live:{volume_id}:{rel}:{}", filter.id());
+                    let min_stars = self.state.borrow().min_stars;
+                    let place = format!("live:{volume_id}:{rel}:{}:{min_stars}", filter.id());
                     let (r, f) = (rel.clone(), filter.clone());
                     let hide_hidden = !self.state.borrow().config.show_hidden;
-                    // Read from the disk, which may be slow.
+                    // Read from the disk, which may be slow: the subtitle says so.
+                    self.state.borrow_mut().loading_from = Some(vs.vol.name.clone());
                     self.load_rows(
                         place,
                         move |_| {
                             live_rows(volume_id, &root, &r)
                                 .into_iter()
                                 .filter(|r| !(hide_hidden && r.name.starts_with('.')))
-                                .filter(|r| r.is_dir() || f.matches(&r.name))
+                                // Nothing read from the disk has a rating.
+                                .filter(|r| r.is_dir() || (min_stars == 0 && f.matches(&r.name)))
                                 .collect::<Vec<Row>>()
                         },
                         move |app, rows| {
@@ -1441,8 +1715,8 @@ impl App {
             let keep = st.history_pos + 1;
             st.history.truncate(keep);
         }
-        let (flat, filter) = (st.flat, st.filter.clone());
-        st.history.push(Place { kind, flat, filter, scroll: 0.0, selected: Vec::new() });
+        let (subfolders, filter, min_stars) = (st.subfolders, st.filter.clone(), st.min_stars);
+        st.history.push(Place { kind, subfolders, filter, min_stars, scroll: 0.0, selected: Vec::new() });
         if st.history.len() > 100 {
             st.history.remove(0);
         }
@@ -1488,8 +1762,9 @@ impl App {
         {
             let mut st = self.state.borrow_mut();
             st.history_pos = index;
-            st.flat = place.flat;
+            st.subfolders = place.subfolders;
             st.filter = place.filter.clone();
+            st.min_stars = place.min_stars;
         }
         self.sync_view_actions();
         match place.kind {
@@ -1624,6 +1899,7 @@ impl App {
 
     /// Lists again what is on screen, folder or search results.
     pub fn reload_view(self: &Rc<Self>) {
+        self.refresh_ratings();
         if self.state.borrow().mode == Mode::Tags {
             self.refresh_tags();
             return;
@@ -1689,7 +1965,7 @@ impl App {
         };
         let (filter_sql, filter_id, hide_hidden) = {
             let st = self.state.borrow();
-            (st.filter.sql("e.ext"), st.filter.id(), !st.config.show_hidden)
+            (st.files_cond(), format!("{}:{}", st.filter.id(), st.min_stars), !st.config.show_hidden)
         };
         let query = text.clone();
         let work = move |conn: &rusqlite::Connection| {
@@ -1747,12 +2023,12 @@ impl App {
         self.br.location_col.set_title(Some("Location"));
         self.br.location_col.set_visible(true);
         self.set_rows(rows);
-        let filter = self.state.borrow().filter.clone();
-        if n == 0 && !filter.is_all() {
+        let shown = self.state.borrow().filter_label();
+        if let (0, Some(shown)) = (n, shown) {
             self.show_status(
                 "system-search-symbolic",
                 "No Results",
-                &format!("Nothing in “{}” has that name.", filter.label()),
+                &format!("Nothing in “{shown}” has that name."),
                 Some(("Show All Files", "win.filter-all")),
             );
         } else if n == 0 && !self.state.borrow().config.show_hidden && self.br.search_entry.text().split_whitespace().any(|w| w.starts_with('.')) {
@@ -1893,6 +2169,10 @@ fn live_rows(volume_id: i64, root: &std::path::Path, rel: &str) -> Vec<Row> {
                 dupes: false,
                 note: None,
                 note_snippet: None,
+                beneath: false,
+                rating: None,
+                custom_thumb: false,
+                band: false,
             })
         })
         .collect();
@@ -1906,4 +2186,13 @@ fn long_enough(text: &str) -> bool {
     let t = text.trim();
     let t = t.strip_prefix("tag:").or_else(|| t.strip_prefix("note:")).unwrap_or(t);
     t.chars().count() >= 2
+}
+
+/// Fades a thumbnail in when it was decoded just now (once: not when the
+/// row is drawn again from the cache).
+fn fade_if_fresh(app: &App, pic: &impl IsA<gtk::Widget>, row: &Row) {
+    pic.remove_css_class("thumb-new");
+    if row.id.is_some_and(|id| app.state.borrow_mut().thumbs_fresh.remove(&id)) {
+        pic.add_css_class("thumb-new");
+    }
 }

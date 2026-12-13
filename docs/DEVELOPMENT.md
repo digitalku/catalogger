@@ -38,7 +38,9 @@ cargo build && TMPDIR=<scratch> WAIT=40 scripts/headless.sh \
 
 Steps (full list in `src/ui/test_hook.rs`): `open:` `new:` `add:PATH|NAME|PATS`
 `adddialog:` `disk:N` `diskclick:N` (as a click on its sidebar row) `go:REL` `meta:KEY=VALUE` `search:TEXT` `view`
-`drop:PATHS>REL` `tag:NAME` `showtag:NAME` `keep:N` `flat:1|0`
+`drop:PATHS>REL` `tag:NAME` `showtag:NAME` `keep:N` `subfolders:1|0`
+(Show Subfolder Contents) `rows` (prints the rows held, where the band is,
+ids listed twice, the header)
 `tab:new|close|reopen|N|open:REL`
 `filter:KIND|.EXT,.EXT` `scroll:FRACTION`
 `type:TEXT` (into the search entry, searching after its pause) `enter`
@@ -48,6 +50,11 @@ Steps (full list in `src/ui/test_hook.rs`): `open:` `new:` `add:PATH|NAME|PATS`
 `backup:PARENT` `restore:FOLDER` `restorenew:BACKUP>PARENT` (no folder
 chooser) `locate:N|FOLDER` `keepall` (Identical Files' all-sets button)
 `snapfast:NAME` (40 ms after the step before, for an operation's box)
+`rate:N` (the selection; 0 removes) `ratingrow:N` (the sidebar's Ratings
+row) `minstars:N` (the filter's rating part) `customthumb:FILE` (on the
+selection, no file chooser) `window:new|N` (open a window, or act on the
+Nth; the steps after act there) `closewindow` `windows` (prints them)
+`cleanup` (Clean Up Catalog without its question)
 `select:N|all` `unselect` `inspector:1|0` `itag:NAME` (typed in the
 inspector's tag field) `untag:NAME` `note:TEXT` (`\n` for a new line) `action:NAME`
 `vaction:NAME:N` `notetype:TEXT` (typed, not yet saved) `pathbar` (prints
@@ -62,6 +69,9 @@ step before, to catch a list still loading) `run:SHELL` `quit`. Every step
 but `snapnow` first waits for a list load to finish. Steps are split
 on `;`, so `run:` cannot contain one; put such commands in a script file.
 `run:mv disk disk-away` simulates detaching a path-identified disk.
+`CATALOGGER_SLOW_LOAD=MS` makes every list read and page take that much
+longer, to see the waiting signs (`snapnow:`). The headless window behind
+another may not render: `window:N;wait:1` before `snap:`.
 `FLATPAK=1` runs the installed Flatpak instead (snapshots go to
 `~/.var/app/com.digitalku.catalogger/cache/tmp`; delete afterwards).
 
@@ -90,7 +100,18 @@ opening the 10,295-item folder or flat view of a 276,011-file disk stalls
 about 100 ms, and each further page 50–80 ms; before, putting every row in
 the list held the window 124 ms (folder), 181 ms (50,000 files) and 518 ms
 (200,000 files). Select All over all 276,011 files loads them in about two
-seconds with the window answering.
+seconds with the window answering. Show Subfolder Contents (2026-12-13,
+debug build) on /usr/lib/x86_64-linux-gnu, 3,005 rows of its own and 5,626
+below: 130–160 ms when it opens, 80 ms for a page. With folder covers, the
+rating filter and the waiting signs (2026-12-13, debug build, same catalog):
+50–90 ms opening a folder, 180–210 ms switching the view or Show Subfolder
+Contents. Cover queries need the v10 partial indexes: without them 110
+folders took 4.7 s; with them 400 take under 2 ms. Putting the first ~200
+rows in before the rest (planned) was left out: the opening stall is
+already under 100 ms. The rating filter on a disk's subfolder contents:
+150 ms (first page), 11 ms (count). Clean Up Catalog on a 33 MB catalog of
+102,616 entries: `quick_check` 161 ms, `VACUUM INTO` 66 ms (about 20 times
+that expected for the 650 MB one); the window keeps answering meanwhile.
 
 Limits: no keyboard or pointer input (no real drag and drop: `drop:` calls
 the drop handling directly; no clipboard), no portal dialogs (file choosers,

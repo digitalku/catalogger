@@ -10,3 +10,8 @@ Categories=Utility;FileTools;Archiving;GTK;GNOME;
 Keywords=catalog;disk;drive;index;search;thumbnail;offline;files;explorer;backup;
 StartupNotify=true
 DBusActivatable=false
+Actions=new-window;
+
+[Desktop Action new-window]
+Name=New Window
+Exec=catalogger --new-window

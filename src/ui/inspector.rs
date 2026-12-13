@@ -22,6 +22,13 @@ pub struct Widgets {
     preview: gtk::Image,
     name: gtk::Label,
     kind: gtk::Label,
+    /// The stars under the name (`ratings.rs`), "Mixed" when the items differ.
+    pub rating_box: gtk::Box,
+    pub star_buttons: Vec<gtk::Button>,
+    pub rating_mixed: gtk::Label,
+    /// The entries the stars rate, and the rating they share.
+    pub rating_ids: RefCell<Vec<i64>>,
+    pub rating_now: Cell<Option<u8>>,
     details: adw::PreferencesGroup,
     size_row: adw::ActionRow,
     items_row: adw::ActionRow,
@@ -95,6 +102,16 @@ pub fn build() -> Widgets {
     head.append(&preview);
     head.append(&name);
     head.append(&kind);
+    let rating_box = gtk::Box::builder().spacing(0).halign(gtk::Align::Center).css_classes(["rating-row"]).build();
+    let star_buttons: Vec<gtk::Button> = (1..=5)
+        .map(|_| gtk::Button::builder().icon_name("non-starred-symbolic").css_classes(["flat", "circular", "star"]).build())
+        .collect();
+    for b in &star_buttons {
+        rating_box.append(b);
+    }
+    let rating_mixed = gtk::Label::builder().label("Mixed").css_classes(["dim-label", "caption"]).margin_start(6).visible(false).build();
+    rating_box.append(&rating_mixed);
+    head.append(&rating_box);
 
     let details = adw::PreferencesGroup::new();
     let size_row = row("Size");
@@ -198,6 +215,11 @@ pub fn build() -> Widgets {
         size_row,
         items_row,
         modified_row,
+        rating_box,
+        star_buttons,
+        rating_mixed,
+        rating_ids: RefCell::new(Vec::new()),
+        rating_now: Cell::new(None),
         location_row,
         reveal_button,
         disk_row,
@@ -572,6 +594,10 @@ impl App {
                 dupes: false,
                 note: None,
                 note_snippet: None,
+                beneath: false,
+                rating: None,
+                custom_thumb: false,
+                band: false,
             },
         };
         if rel.is_empty()
@@ -616,7 +642,8 @@ impl App {
                 None => w.preview.set_from_gicon(&one.icon()),
             }
             w.name.set_text(&one.name);
-            w.kind.set_text(&kind_text(one));
+            // Why it looks that way.
+            w.kind.set_text(&if one.custom_thumb { format!("{} · Custom thumbnail", kind_text(one)) } else { kind_text(one) });
             self.inspect_details(one);
         } else {
             w.preview.set_icon_name(Some("edit-select-all-symbolic"));
@@ -639,6 +666,7 @@ impl App {
             }
         }
         w.details.set_visible(true);
+        self.inspect_rating(&rows);
         self.inspect_tags(&rows);
         self.inspect_notes(&rows);
         self.inspect_copies(&rows);
@@ -650,6 +678,8 @@ impl App {
         w.name.set_text(title);
         w.kind.set_text(text);
         w.details.set_visible(false);
+        w.rating_box.set_visible(false);
+        w.rating_ids.borrow_mut().clear();
         w.tags_group.set_visible(false);
         w.notes_group.set_visible(false);
         w.note_ids.borrow_mut().clear();

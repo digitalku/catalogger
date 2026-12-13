@@ -42,7 +42,7 @@ impl App {
     }
 
     /// Zooms the view in use: `1` in, `-1` out, `0` back to Medium.
-    pub fn zoom(&self, step: i32) {
+    pub fn zoom(self: &Rc<Self>, step: i32) {
         {
             let mut st = self.state.borrow_mut();
             let list = st.config.view == "list";
@@ -59,7 +59,7 @@ impl App {
 
     /// Binds the cells on screen again at the level now set, and updates the
     /// zoom controls.
-    pub(super) fn apply_zoom(&self) {
+    pub(super) fn apply_zoom(self: &Rc<Self>) {
         let list = self.state.borrow().config.view == "list";
         if list {
             if let Some(col) = self.br.list.columns().item(0).and_downcast::<gtk::ColumnViewColumn>() {
@@ -71,6 +71,7 @@ impl App {
             let f = self.br.grid.factory();
             self.br.grid.set_factory(None::<&gtk::ListItemFactory>);
             self.br.grid.set_factory(f.as_ref());
+            self.refit_grid_soon();
         }
         self.sync_zoom_actions();
     }

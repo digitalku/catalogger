@@ -3,7 +3,9 @@
 Features agreed with the owner but **not built**. Build one only when the
 owner says so; then move what is built into the main docs and delete the plan.
 
-Waiting: none.
+None waiting. Built on 2026-12-13: the grid divider, star ratings, custom
+thumbnails, folder covers, smoother loading, several windows and Clean Up
+Catalog; their open questions are in the table below.
 
 ## Open questions left from the built plans
 
@@ -17,8 +19,12 @@ Each was built with the default shown; the owner may still decide otherwise.
 | Adding a folder of a disk already in the catalog | Nothing is added; a toast, and the folder opens inside that disk |
 | Open With: a key (Ctrl+Enter)? | No key; item menu only |
 | Single click to open (Preferences)? | Not built; double click only |
-| Flat view: key, folders listed, row cap | Ctrl+B; files only; 50,000 with a banner |
-| Flat view and filter after leaving the folder | Stay on, saved per history place; reset when a catalog opens |
+| Show Subfolder Contents (replaced Flat View 2026-12-13): key | Ctrl+B |
+| Show Subfolder Contents and filter after leaving the folder | Stay on, saved per history place and tab; reset when a catalog opens without saved tabs |
+| Show Subfolder Contents: marking where subfolder files start in the grid | A divider across the whole grid width, "In Subfolders · 5,626" (built 2026-12-13); the line under each such file naming its subfolder stays |
+| Show Subfolder Contents: one band or a heading per subfolder (list) | One band, as Roost; the Folder column names the subfolder |
+| Keep Flat View (files only) too? | No; replaced |
+| Subfolder files: path order or by name across subfolders? | Path order (each subfolder's files together; by name over a disk needs a new index) |
 | Thumbnails of long lists | First 300, then the rows in view (+200) when scrolling stops |
 | A `type:` search term | No; the filter button applies to search |
 | Tabs: remembered for next time? | Yes, per catalog folder, in `settings.json` on this machine |
@@ -52,12 +58,12 @@ Each was built with the default shown; the owner may still decide otherwise.
 | Long lists: page sizes, when the next | First 1,000, then 2,000; within about two screens of the end |
 | Select All in a list not fully loaded | Loads the rest first; asks above 50,000 rows |
 | Search results paged too? | No, the first 2,000 |
-| Flat view cap | None (replaced streaming and its 200,000 cap) |
+| Flat view cap (now subfolder contents) | None (replaced streaming and its 200,000 cap) |
 | Exclude Hidden Folders in catalogs made before it | Off until switched on (asks first); on in new catalogs |
 | Hidden files too? Per disk? | No, folders only, every disk |
 | Identical Files: the copy kept unless another is chosen | The newest (the owner's choice; equal times: the one cataloged last) |
 | Show Hidden Files: kept where, keys | On this machine; Ctrl+H, the folder menu, Preferences → Application |
-| Search and flat view hide hidden files too? | Yes, and what is inside hidden folders |
+| Search and subfolder contents hide hidden files too? | Yes, and what is inside hidden folders |
 | Open With: the Flatpak permission | Added (`--talk-name=org.freedesktop.Flatpak`, `host-os:ro`, `host-etc:ro`) |
 | Open With: Always use at first, defaults per type, kept where | Off; per content type; on this machine; the system's defaults untouched |
 | Removing a disk: keep tags and notes for when it comes back? | No; a backup is the way back |
@@ -82,6 +88,27 @@ Each was built with the default shown; the owner may still decide otherwise.
 | Tags page: tag groups (Roost's left column) | No; one flat list |
 | Tags page: a key to open it | None; the sidebar row |
 | Search: `ext:`, `size:`, `modified:`, `disk:` fields | Not built; a plan of its own if wanted |
+| Ratings: stars on grid tiles? | No (as Roost); list column and inspector |
+| Ratings: keys 0–5; folders rated too? | Yes, on the file views only; yes |
+| Ratings: where they are found | The sidebar's Ratings group (exact, all disks, no Unrated row) and the filter button's "★★★★ and up" for the folder, folders still listed (the owner's choice); `is:unrated` in search |
+| Ratings: Undo for several items; sort by rating | A toast with Undo; no sort (a plan of its own) |
+| Custom thumbnails: folders too; in backups | Yes; yes (only the custom ones are copied) |
+| Custom thumbnails: clipboard item with no picture there | Greyed out (also takes a picture file copied in Files) |
+| Custom thumbnails: drag a picture onto the inspector; a key | Neither |
+| Folder covers: look | Pictures over the folder icon's front (as Dolphin); one fills it, two to four in a 2×2; one at the smallest zoom |
+| Folder covers: which pictures; make missing ones | Own newest first, then subfolders in path order; yes, after the folder's own, for up to 200 folders on screen |
+| Folder covers: list view; switch | Plain icon; Preferences → Application → Folder Covers, on |
+| Loading: a line at the top, "Loading more…" pill, thumbnails fade in | Yes, yes (bottom of the list), yes; none with the system's animations off |
+| Loading: first rows before the rest (two-step `set_rows`) | Left out after measuring (opening already under 100 ms) |
+| Several windows: what a new one shows; the same catalog twice | The welcome page; not allowed (its window comes to the front) |
+| Several windows: Open Catalog when this window has one | Opens here, as before; Open in New Window (recent rows) keeps both |
+| Several windows: reopen them all next start; scans in two at once | No; allowed |
+| Several windows: shared settings | Recent catalogs, tabs, backups, apps, Preferences; view, zoom, inspector, hidden files and size stay per window |
+| Several windows: closing one while its operation runs | Asks (Keep Window / Stop and Close) |
+| Clean Up Catalog: name, where | Clean Up Catalog (the owner's choice); Preferences → This Catalog → Maintenance, not the main menu |
+| Clean Up Catalog: ask first; run by itself | Yes, with the space it needs; never, a toast offers it after Remove Disk or Exclude from Index (≥ 50 MB and a quarter unused) |
+| Clean Up Catalog: damage found | Tell, point to Restore; change nothing |
+| Clean Up Catalog: remove unused thumbnails; backup first; remember when | Yes; no (the old database stays whole until the swap); yes, in the row's subtitle |
 
 ## Ideas mentioned, not planned
 

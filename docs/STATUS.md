@@ -107,7 +107,7 @@ Built and verified (unit tests + headless snapshots):
   desktop action `--new-window`); Clean Up Catalog (Preferences →
   Maintenance: check, search index tidy, unused thumbnails, compact; offered
   after a big removal).
-- 2026-12-13 (after 0.2.0, committed, not pushed): a double click that sometimes
+- 2026-12-13 (after 0.2.0, committed and pushed): a double click that sometimes
   did nothing (the row was redrawn between the presses, e.g. a thumbnail or
   cover just read, and GTK lost the count) is now counted by the view
   (`ui/dblclick.rs`), by event times, so a busy window no longer loses it
@@ -119,7 +119,7 @@ Built and verified (unit tests + headless snapshots):
   (`ui/clipboard.rs`) built with the plans' defaults; checked headless
   (another GTK app's copy and cut pasted in, Catalogger's cut read by it),
   not yet with the real Files.
-- 2026-12-13 (after 0.2.0, committed, not pushed): **Source** built from its plan
+- 2026-12-13 (after 0.2.0, committed and pushed): **Source** built from its plan
   with the proposed defaults (the owner: "kerjakan rencana source dengan
   default yang diusulkan"): schema v11 (`sources`, `sources_fts`), the
   inspector's Source field (several items, Undo), Open Source / Copy Source
@@ -134,7 +134,7 @@ Built and verified (unit tests + headless snapshots):
   only a rating (it lost it before); delete and remove questions count
   ratings and sources as marks. Not one file on this machine carries the
   attribute today (Firefox).
-- 2026-12-13 (after 0.2.0, committed, not pushed): **merging folders** built from
+- 2026-12-13 (after 0.2.0, committed and pushed): **merging folders** built from
   its plan with the defaults (the owner: "kerjakan semua dengan jawaban
   bawaan"). A paste or drop whose names are taken asks first: Cancel /
   Keep Both / Merge, with “Files with the same name”: Rename (default),
@@ -144,13 +144,13 @@ Built and verified (unit tests + headless snapshots):
   renames over. Unit tests (copy, move, another disk, from outside, Skip,
   a stopped Replace, catalog folders) and headless (both questions, Merge
   with Skip, Replace, Keep Both, Cancel); not yet with a real mouse drag.
-- 2026-12-13 (after 0.2.0, committed, not pushed): **Import File Properties…**,
+- 2026-12-13 (after 0.2.0, committed and pushed): **Import File Properties…**,
   temporary (the owner: "ikut semua jawaban bawaan, kerjakan"): a folder's
   menus read Roost Electron's new **Export file properties…** (tags, source,
   note, timeline into the note, subtitles written beside their files); every
   file must be found or nothing changes (Import Stopped lists them). Format
   and removal in `ARCHITECTURE.md`; the Roost half is in `../roost-electron`
-  (ADR-0081, committed there, not pushed). Checked by unit tests and a headless run
+  (ADR-0081, committed and pushed there). Checked by unit tests and a headless run
   (the stop dialog, tags, note, `film.srt` written and cataloged); the file
   chooser needs a real desktop.
 - Identical files (schema v3): staged hashing as the last phase of a scan (no

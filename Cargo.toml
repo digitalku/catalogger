@@ -1,6 +1,6 @@
 [package]
 name = "catalogger"
-version = "0.2.0"
+version = "0.3.0"
 edition = "2024"
 license = "MIT"
 description = "Catalog your disks: browse and search their files, with thumbnails, even when they are not attached"

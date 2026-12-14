@@ -1,15 +1,16 @@
 # Status
 
-Last updated 2026-12-13. Update this file at the end of every session that
+Last updated 2026-12-14. Update this file at the end of every session that
 changes something.
 
 ## Where it stands
 
-Version 0.2.0, released 2026-12-13 on the Digitalku remote (tag `v0.2.0`,
-commit `eb01a73`, pushed; stable `653d5725…`, delta from 0.1.1 1.1 MB): star ratings, custom thumbnails, folder covers, smoother loading,
-several windows, the grid's subfolder divider and Clean Up Catalog. Before it
-0.1.1 (2026-12-12, tag `v0.1.1`, stable `aa1ba511…`), a fix for the
-inspector's tag box, and 0.1.0 the same day.
+Version 0.3.0 (tag `v0.3.0`, 2026-12-14): Source, merging folders, New File,
+copy and paste with other apps, Import File Properties (temporary), and the
+rename and double-click fixes. Before it 0.2.0 (2026-12-13, tag `v0.2.0`,
+stable `653d5725…`, delta from 0.1.1 1.1 MB): star ratings, custom
+thumbnails, folder covers, smoother loading, several windows, the grid's
+subfolder divider and Clean Up Catalog; 0.1.1 and 0.1.0 on 2026-12-12.
 
 Built and verified (unit tests + headless snapshots):
 - Catalog chooser at start (new / open / recent); catalog = portable folder.
@@ -107,7 +108,7 @@ Built and verified (unit tests + headless snapshots):
   desktop action `--new-window`); Clean Up Catalog (Preferences →
   Maintenance: check, search index tidy, unused thumbnails, compact; offered
   after a big removal).
-- 2026-12-13 (after 0.2.0, committed and pushed): a double click that sometimes
+- 2026-12-13 (released in 0.3.0): a double click that sometimes
   did nothing (the row was redrawn between the presses, e.g. a thumbnail or
   cover just read, and GTK lost the count) is now counted by the view
   (`ui/dblclick.rs`), by event times, so a busy window no longer loses it
@@ -119,7 +120,7 @@ Built and verified (unit tests + headless snapshots):
   (`ui/clipboard.rs`) built with the plans' defaults; checked headless
   (another GTK app's copy and cut pasted in, Catalogger's cut read by it),
   not yet with the real Files.
-- 2026-12-13 (after 0.2.0, committed and pushed): **Source** built from its plan
+- 2026-12-13 (released in 0.3.0): **Source** built from its plan
   with the proposed defaults (the owner: "kerjakan rencana source dengan
   default yang diusulkan"): schema v11 (`sources`, `sources_fts`), the
   inspector's Source field (several items, Undo), Open Source / Copy Source
@@ -134,7 +135,7 @@ Built and verified (unit tests + headless snapshots):
   only a rating (it lost it before); delete and remove questions count
   ratings and sources as marks. Not one file on this machine carries the
   attribute today (Firefox).
-- 2026-12-13 (after 0.2.0, committed and pushed): **merging folders** built from
+- 2026-12-13 (released in 0.3.0): **merging folders** built from
   its plan with the defaults (the owner: "kerjakan semua dengan jawaban
   bawaan"). A paste or drop whose names are taken asks first: Cancel /
   Keep Both / Merge, with “Files with the same name”: Rename (default),
@@ -144,7 +145,7 @@ Built and verified (unit tests + headless snapshots):
   renames over. Unit tests (copy, move, another disk, from outside, Skip,
   a stopped Replace, catalog folders) and headless (both questions, Merge
   with Skip, Replace, Keep Both, Cancel); not yet with a real mouse drag.
-- 2026-12-13 (after 0.2.0, committed and pushed): **Import File Properties…**,
+- 2026-12-13 (released in 0.3.0): **Import File Properties…**,
   temporary (the owner: "ikut semua jawaban bawaan, kerjakan"): a folder's
   menus read Roost Electron's new **Export file properties…** (tags, source,
   note, timeline into the note, subtitles written beside their files); every

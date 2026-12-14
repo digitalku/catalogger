@@ -5,7 +5,8 @@ changes something.
 
 ## Where it stands
 
-Version 0.3.0 (tag `v0.3.0`, 2026-12-14): Source, merging folders, New File,
+Version 0.3.0, released 2026-12-14 on the Digitalku remote (tag `v0.3.0`,
+commit `e230756`, pushed; stable `de0f008e…`, delta from 0.2.0 840 KB): Source, merging folders, New File,
 copy and paste with other apps, Import File Properties (temporary), and the
 rename and double-click fixes. Before it 0.2.0 (2026-12-13, tag `v0.2.0`,
 stable `653d5725…`, delta from 0.1.1 1.1 MB): star ratings, custom

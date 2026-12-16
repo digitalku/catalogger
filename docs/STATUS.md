@@ -5,8 +5,10 @@ changes something.
 
 ## Where it stands
 
-Version 1.2.0, tagged 2026-12-16 (`v1.2.0`): Undo/Redo of file
-operations, locations in any order by dragging, quick drags from items.
+Version 1.2.0, released 2026-12-16 on the Digitalku remote (tag `v1.2.0`,
+commit `f83104e`, pushed; stable `3c9c1faa…`, 4.2 MB download): Undo/Redo
+of file operations, locations in any order by dragging, quick drags from
+items.
 Before it 1.1.0, released 2026-12-16 on the Digitalku remote (tag `v1.1.0`,
 commit `613c6a1`, pushed; stable `c118aec4…`, 4.1 MB download): locations instead of disks
 with their icons, the Tags menu following the scope, Attached Locations

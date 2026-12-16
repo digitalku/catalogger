@@ -381,12 +381,19 @@ impl App {
                 app.fit_note_soon();
             }
         });
+        // Saved a turn later, once the focus has moved: saving redraws the
+        // items' rows, and a row replaced while the focus moves into it
+        // (the files, with several items selected) left GTK looping on a
+        // freed widget (`gtk_widget_get_parent` criticals, the window stuck).
         let focus = gtk::EventControllerFocus::new();
         let weak = Rc::downgrade(self);
         focus.connect_leave(move |_| {
-            if let Some(app) = weak.upgrade() {
-                app.save_note();
-            }
+            let weak = weak.clone();
+            glib::idle_add_local_once(move || {
+                if let Some(app) = weak.upgrade() {
+                    app.save_note();
+                }
+            });
         });
         self.insp.note_view.add_controller(focus);
         let keys = gtk::EventControllerKey::new();

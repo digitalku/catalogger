@@ -398,6 +398,16 @@ field as its focus (headless had filled the list directly). Now it opens a
 turn later, and a click (capture phase) opens it again after Escape;
 checked headless with the focus moved away and back (`tagblur`,
 `tagfocus`).
+After 1.3.0 (2026-12-17, not released, not committed): the owner found
+the window often stuck after writing a note on many selected items (12).
+Saving on leaving the note redraws the items' rows; with the focus moving
+into the files, the row taking it was replaced mid-move and GTK looped on
+`gtk_widget_get_parent` criticals (64 MB of them in a headless run; gdb
+put the first in `grab_focus` of the grid). The note and the source now
+save a turn after the focus has left (`fill_inspector` still saves first,
+so nothing typed is lost). Checked headless on 12 pictures: four notes and
+a source on all of them, a note left for the tag field, and three rounds of
+tags put on, made and taken off, with no critical.
 Defaults taken for open questions are listed in `plans/README.md`; the owner
 should try them with `cargo run` (drag and drop, Open With, Back/Forward
 keys and mouse buttons need a real desktop).

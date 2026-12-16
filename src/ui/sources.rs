@@ -71,10 +71,15 @@ impl App {
         // Saved when left (focus elsewhere, Enter, Escape, another
         // selection), never while typing.
         let weak = Rc::downgrade(self);
+        // A turn later, once the focus has moved (as the note: saving
+        // redraws rows the focus may be moving into).
         w.focus.connect_leave(move |_| {
-            if let Some(app) = weak.upgrade() {
-                app.save_source();
-            }
+            let weak = weak.clone();
+            glib::idle_add_local_once(move || {
+                if let Some(app) = weak.upgrade() {
+                    app.save_source();
+                }
+            });
         });
         let weak = Rc::downgrade(self);
         w.entry.connect_entry_activated(move |_| {

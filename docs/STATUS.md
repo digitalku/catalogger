@@ -1,13 +1,16 @@
 # Status
 
-Last updated 2026-12-16. Update this file at the end of every session that
+Last updated 2026-12-17. Update this file at the end of every session that
 changes something.
 
 ## Where it stands
 
-Version 1.2.1, released 2026-12-16 on the Digitalku remote (tag `v1.2.1`,
+Version 1.3.0, tagged 2026-12-17 (`v1.3.0`): the inspector's tag field
+lists recent and matching tags, a chip's name searches its tag, and Import
+File Properties imports the files it finds (below).
+Before it 1.2.1, released 2026-12-16 on the Digitalku remote (tag `v1.2.1`,
 commit `55c05f4`, pushed; stable `8f78f2a4…`, delta from 1.2.0 612 KB):
-files open the first time from the Flatpak (below).
+files open the first time from the Flatpak.
 Before it 1.2.0, released 2026-12-16 on the Digitalku remote (tag `v1.2.0`,
 commit `f83104e`, pushed; stable `3c9c1faa…`, 4.2 MB download): Undo/Redo
 of file operations, locations in any order by dragging, quick drags from
@@ -367,7 +370,7 @@ inspector's Identical Copies moved up, under the details and before Tags
 The inspector's Notes box grows with its text, from 72 px up to three
 times that (216 px) before it scrolls (`fit_note_soon`), at the owner's
 word the same day.
-After 1.2.1 (not released, not committed): **Import File Properties
+In 1.3.0: **Import File Properties
 imports what is found** (planned and built on the owner's word, defaults
 taken): files not found are skipped and listed in **Properties Imported**
 (Copy List), a subtitle that is missing or would land on a different file
@@ -376,8 +379,8 @@ subtitles wait; nothing found → **Nothing Imported**, nothing changed.
 Checked by unit tests (103) and headless (both dialogs, tag, note and
 `film.srt` of the file found; no tag made for files skipped); the owner
 has not tried it with a real Roost export.
-The same day, planned and built on the owner's word (not released, not
-committed): **the inspector's tags**. A click on a chip's name searches its
+Also in 1.3.0, planned and built on the owner's word: **the inspector's
+tags**. A click on a chip's name searches its
 tag (All Locations); its right click offers Search for, Add to Search and
 Search Without (while searching), Search in New Tab, Take Off / Put on All.
 The **Add** list of offered tags is gone: the **Add a tag** field opens a

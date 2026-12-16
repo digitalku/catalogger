@@ -31,19 +31,19 @@
   <screenshots>
     <screenshot type="default">
       <caption>A disk in the catalog, with tags on each file and the details of the selected one</caption>
-      <image>https://raw.githubusercontent.com/digitalku/catalogger/v1.2.0/docs/screenshots/library.png</image>
+      <image>https://raw.githubusercontent.com/digitalku/catalogger/v1.2.1/docs/screenshots/library.png</image>
     </screenshot>
     <screenshot>
       <caption>Searching every disk at once for files with either of two tags</caption>
-      <image>https://raw.githubusercontent.com/digitalku/catalogger/v1.2.0/docs/screenshots/search.png</image>
+      <image>https://raw.githubusercontent.com/digitalku/catalogger/v1.2.1/docs/screenshots/search.png</image>
     </screenshot>
     <screenshot>
       <caption>The tags page, with how many files carry each tag</caption>
-      <image>https://raw.githubusercontent.com/digitalku/catalogger/v1.2.0/docs/screenshots/tags.png</image>
+      <image>https://raw.githubusercontent.com/digitalku/catalogger/v1.2.1/docs/screenshots/tags.png</image>
     </screenshot>
     <screenshot>
       <caption>Copies of the same file found across disks, with the one to keep selected</caption>
-      <image>https://raw.githubusercontent.com/digitalku/catalogger/v1.2.0/docs/screenshots/identical.png</image>
+      <image>https://raw.githubusercontent.com/digitalku/catalogger/v1.2.1/docs/screenshots/identical.png</image>
     </screenshot>
   </screenshots>
   <content_rating type="oars-1.1"/>
@@ -55,6 +55,11 @@
     <control>pointing</control>
   </supports>
   <releases>
+    <release version="1.2.1" date="2026-12-16">
+      <description>
+        <p>Opening a file now always works the first time. A double click on a picture often did nothing when the image viewer was not open yet, and only the next one opened it. The app that opens the file now also comes to the front.</p>
+      </description>
+    </release>
     <release version="1.2.0" date="2026-12-16">
       <description>
         <p>Undo and Redo for file operations, as in Files: Ctrl+Z puts back a move or a rename, sends copies and new items to the Trash, and brings items back from the Trash, five steps back; Ctrl+Shift+Z does it again. Locations in the sidebar can be dragged into any order, or moved with Move Up and Move Down in their menu, and the catalog keeps that order. A quick drag from a file in the grid or list now drags it instead of drawing a selection box.</p>

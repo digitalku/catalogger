@@ -5,7 +5,9 @@ changes something.
 
 ## Where it stands
 
-Version 1.2.0, released 2026-12-16 on the Digitalku remote (tag `v1.2.0`,
+Version 1.2.1, tagged 2026-12-16 (`v1.2.1`): files open the first time
+from the Flatpak (below).
+Before it 1.2.0, released 2026-12-16 on the Digitalku remote (tag `v1.2.0`,
 commit `f83104e`, pushed; stable `3c9c1faa…`, 4.2 MB download): Undo/Redo
 of file operations, locations in any order by dragging, quick drags from
 items.
@@ -35,7 +37,7 @@ the folder menu; five steps). Checked by unit tests and headless runs on
 an ext4 scratch folder (move, copy, rename, new folder, trash, toast Undo,
 redo); real mouse drags and keys are for the owner to try.
 
-After 1.2.0 (2026-12-16, not released): fixed, in the Flatpak about 60%
+In 1.2.1: in the Flatpak about 60%
 of double clicks on a picture opened nothing and the next one worked. The
 click log added for it (`CATALOGGER_CLICKS=1`, removed after) showed every
 double click counted: the open failed. `flatpak-spawn --host gio launch`

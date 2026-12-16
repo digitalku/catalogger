@@ -3,7 +3,14 @@
 Features agreed with the owner but **not built**. Build one only when the
 owner says so; then move what is built into the main docs and delete the plan.
 
-Waiting for the owner's word: none.
+Waiting for the owner's word:
+
+- [Location order by dragging](location-order.md) (2026-12-16): sidebar
+  locations put in any order by dragging, kept in `settings.json`; the
+  defaults agreed, to build on the owner's word.
+- [Undo and Redo](undo.md) (2026-12-16): Ctrl+Z / Ctrl+Shift+Z for moves,
+  copies, renames, Move to Trash and new items, as in Files; 5 steps, the
+  other defaults agreed, to build on the owner's word.
 
 Built on 2026-12-16 after 1.0.0: Identical Files' Attached Locations Only,
 the Tags menu following the scope, and locations instead of disks (with

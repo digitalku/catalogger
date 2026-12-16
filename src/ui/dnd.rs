@@ -8,7 +8,7 @@ use super::{App, Location, Mode};
 use crate::ops;
 use adw::prelude::*;
 use gtk::{gdk, gio, glib};
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::os::unix::fs::MetadataExt;
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
@@ -83,6 +83,34 @@ impl App {
             }
             let list = gdk::FileList::from_array(&files);
             Some(gdk::ContentProvider::for_value(&list.to_value()))
+        });
+        // GTK lets a drag start only 100 ms after the press, while the
+        // view's rubberband takes the press as soon as the pointer passes
+        // the drag threshold: a quick drag from an item drew a selection
+        // box instead. Past the threshold the press is claimed for the drag
+        // when the item can be dragged (the rubberband then stops), and the
+        // drag starts on the next motion after GTK's wait.
+        let start: Rc<Cell<Option<(f64, f64)>>> = Rc::default();
+        let s = start.clone();
+        source.connect_begin(move |g, seq| s.set(g.point(seq)));
+        let weak = Rc::downgrade(self);
+        let wli = li.downgrade();
+        source.connect_update(move |g, seq| {
+            let (Some((x0, y0)), Some((x, y)), Some(w)) = (start.get(), g.point(seq), g.widget()) else { return };
+            let t = f64::from(gtk::Settings::for_display(&w.display()).gtk_dnd_drag_threshold());
+            if (x - x0).abs() <= t && (y - y0).abs() <= t {
+                return;
+            }
+            // Decided once per press.
+            start.set(None);
+            let draggable = || {
+                let (app, li) = (weak.upgrade()?, wli.upgrade()?);
+                let row = li.item().as_ref().and_then(row_of)?;
+                (!row.is_catalog() && app.volume(row.volume_id)?.root.is_some()).then_some(())
+            };
+            if draggable().is_some() {
+                g.set_state(gtk::EventSequenceState::Claimed);
+            }
         });
         let w = widget.as_ref().downgrade();
         source.connect_drag_begin(move |src, _| {

@@ -31,19 +31,19 @@
   <screenshots>
     <screenshot type="default">
       <caption>A disk in the catalog, with tags on each file and the details of the selected one</caption>
-      <image>https://raw.githubusercontent.com/digitalku/catalogger/v1.1.0/docs/screenshots/library.png</image>
+      <image>https://raw.githubusercontent.com/digitalku/catalogger/v1.2.0/docs/screenshots/library.png</image>
     </screenshot>
     <screenshot>
       <caption>Searching every disk at once for files with either of two tags</caption>
-      <image>https://raw.githubusercontent.com/digitalku/catalogger/v1.1.0/docs/screenshots/search.png</image>
+      <image>https://raw.githubusercontent.com/digitalku/catalogger/v1.2.0/docs/screenshots/search.png</image>
     </screenshot>
     <screenshot>
       <caption>The tags page, with how many files carry each tag</caption>
-      <image>https://raw.githubusercontent.com/digitalku/catalogger/v1.1.0/docs/screenshots/tags.png</image>
+      <image>https://raw.githubusercontent.com/digitalku/catalogger/v1.2.0/docs/screenshots/tags.png</image>
     </screenshot>
     <screenshot>
       <caption>Copies of the same file found across disks, with the one to keep selected</caption>
-      <image>https://raw.githubusercontent.com/digitalku/catalogger/v1.1.0/docs/screenshots/identical.png</image>
+      <image>https://raw.githubusercontent.com/digitalku/catalogger/v1.2.0/docs/screenshots/identical.png</image>
     </screenshot>
   </screenshots>
   <content_rating type="oars-1.1"/>
@@ -55,6 +55,11 @@
     <control>pointing</control>
   </supports>
   <releases>
+    <release version="1.2.0" date="2026-12-16">
+      <description>
+        <p>Undo and Redo for file operations, as in Files: Ctrl+Z puts back a move or a rename, sends copies and new items to the Trash, and brings items back from the Trash, five steps back; Ctrl+Shift+Z does it again. Locations in the sidebar can be dragged into any order, or moved with Move Up and Move Down in their menu, and the catalog keeps that order. A quick drag from a file in the grid or list now drags it instead of drawing a selection box.</p>
+      </description>
+    </release>
     <release version="1.1.0" date="2026-12-16">
       <description>
         <p>What the catalog holds is now called a location, a whole disk or a folder, each with the icon of what it is. The Tags menu in search lists only the tags in This Location or This Folder, with their counts there. Identical Files can show only the locations attached now, and says plainly that copies in locations away are skipped. The details pane shows identical copies before the tags. Fixes a file moved to the Trash staying listed until the folder was opened again.</p>

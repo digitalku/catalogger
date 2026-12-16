@@ -5,7 +5,9 @@ changes something.
 
 ## Where it stands
 
-Version 1.1.0, released 2026-12-16 on the Digitalku remote (tag `v1.1.0`,
+Version 1.2.0, tagged 2026-12-16 (`v1.2.0`): Undo/Redo of file
+operations, locations in any order by dragging, quick drags from items.
+Before it 1.1.0, released 2026-12-16 on the Digitalku remote (tag `v1.1.0`,
 commit `613c6a1`, pushed; stable `c118aec4…`, 4.1 MB download): locations instead of disks
 with their icons, the Tags menu following the scope, Attached Locations
 Only and the clearer all-sets button in Identical Files, identical copies
@@ -22,11 +24,10 @@ stable `653d5725…`, delta from 0.1.1 1.1 MB): star ratings, custom
 thumbnails, folder covers, smoother loading, several windows, the grid's
 subfolder divider and Clean Up Catalog; 0.1.1 and 0.1.0 on 2026-12-12.
 
-Since 1.1.0 (not released; committed, not pushed): a quick drag from a
-grid or list item drew a selection box (GTK lets a drag start only 100 ms
-after the press; the rubberband took it first): the drag source now claims
-the press. Built on the owner's word the same day: locations in any order
-by dragging them in the sidebar (Move Up / Move Down too, kept in
+In 1.2.0: a quick drag from a grid or list item drew a selection box (GTK
+lets a drag start only 100 ms after the press; the rubberband took it
+first): the drag source now claims the press. Locations in any order by
+dragging them in the sidebar (Move Up / Move Down too, kept in
 `settings.json`), and Undo/Redo of file operations (Ctrl+Z, Ctrl+Shift+Z,
 the folder menu; five steps). Checked by unit tests and headless runs on
 an ext4 scratch folder (move, copy, rename, new folder, trash, toast Undo,

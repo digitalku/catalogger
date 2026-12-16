@@ -5,8 +5,9 @@ changes something.
 
 ## Where it stands
 
-Version 1.2.1, tagged 2026-12-16 (`v1.2.1`): files open the first time
-from the Flatpak (below).
+Version 1.2.1, released 2026-12-16 on the Digitalku remote (tag `v1.2.1`,
+commit `55c05f4`, pushed; stable `8f78f2a4…`, delta from 1.2.0 612 KB):
+files open the first time from the Flatpak (below).
 Before it 1.2.0, released 2026-12-16 on the Digitalku remote (tag `v1.2.0`,
 commit `f83104e`, pushed; stable `3c9c1faa…`, 4.2 MB download): Undo/Redo
 of file operations, locations in any order by dragging, quick drags from

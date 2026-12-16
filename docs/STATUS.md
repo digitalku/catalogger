@@ -5,7 +5,8 @@ changes something.
 
 ## Where it stands
 
-Version 1.0.0, tagged 2026-12-16 (`v1.0.0`; Digitalku remote: see below):
+Version 1.0.0, released 2026-12-16 on the Digitalku remote (tag `v1.0.0`,
+commit `91ecd24`, pushed; stable `78b28c7d…`, 4.0 MB download):
 search by relevance, per-catalog settings, the Identical Files page, bigger
 grid sizes and a compact list, Open Catalog in a new window, items gone kept
 until Clean Up, Open With for Flatpak apps, and the fix for the view not

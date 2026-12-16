@@ -5,7 +5,8 @@ changes something.
 
 ## Where it stands
 
-Version 1.1.0, tagged 2026-12-16 (`v1.1.0`): locations instead of disks
+Version 1.1.0, released 2026-12-16 on the Digitalku remote (tag `v1.1.0`,
+commit `613c6a1`, pushed; stable `c118aec4…`, 4.1 MB download): locations instead of disks
 with their icons, the Tags menu following the scope, Attached Locations
 Only and the clearer all-sets button in Identical Files, identical copies
 before tags in the inspector. Before it 1.0.0, released 2026-12-16 on the Digitalku remote (tag `v1.0.0`,

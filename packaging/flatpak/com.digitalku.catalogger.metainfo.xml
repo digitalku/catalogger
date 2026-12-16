@@ -31,19 +31,19 @@
   <screenshots>
     <screenshot type="default">
       <caption>A disk in the catalog, with tags on each file and the details of the selected one</caption>
-      <image>https://raw.githubusercontent.com/digitalku/catalogger/v0.3.0/docs/screenshots/library.png</image>
+      <image>https://raw.githubusercontent.com/digitalku/catalogger/v1.0.0/docs/screenshots/library.png</image>
     </screenshot>
     <screenshot>
       <caption>Searching every disk at once for files with either of two tags</caption>
-      <image>https://raw.githubusercontent.com/digitalku/catalogger/v0.3.0/docs/screenshots/search.png</image>
+      <image>https://raw.githubusercontent.com/digitalku/catalogger/v1.0.0/docs/screenshots/search.png</image>
     </screenshot>
     <screenshot>
       <caption>The tags page, with how many files carry each tag</caption>
-      <image>https://raw.githubusercontent.com/digitalku/catalogger/v0.3.0/docs/screenshots/tags.png</image>
+      <image>https://raw.githubusercontent.com/digitalku/catalogger/v1.0.0/docs/screenshots/tags.png</image>
     </screenshot>
     <screenshot>
       <caption>Copies of the same file found across disks, with the one to keep selected</caption>
-      <image>https://raw.githubusercontent.com/digitalku/catalogger/v0.3.0/docs/screenshots/identical.png</image>
+      <image>https://raw.githubusercontent.com/digitalku/catalogger/v1.0.0/docs/screenshots/identical.png</image>
     </screenshot>
   </screenshots>
   <content_rating type="oars-1.1"/>
@@ -55,6 +55,11 @@
     <control>pointing</control>
   </supports>
   <releases>
+    <release version="1.0.0" date="2026-12-16">
+      <description>
+        <p>Search puts the best matches first, finds words in the folders above, shows the matching words in bold and where each result is. Each catalog remembers how it is shown, and search keeps its own view. Bigger grid sizes with sharper thumbnails, a compact list, and list columns that fit their text. Identical Files is now a page in the window that opens at once and keeps its place after Keep Selected. Open Catalog opens a new window, so the catalog already open stays as it is. Files gone from a disk keep their tags and notes until Clean Up Catalog, and Move to Trash offers Undo instead of asking. Copy Path is easier to find, and Open With lists apps installed as Flatpaks.</p>
+      </description>
+    </release>
     <release version="0.3.0" date="2026-12-14">
       <description>
         <p>A Source for each file: the address it came from, filled in from downloads that record it, shown in the details pane, in a Source column and searched with source:. Pasting or dropping a folder onto one of the same name asks whether to merge them or keep both, and what to do with files of the same name. New File creates an empty file. Copy, cut and paste work with other apps such as Files. Import File Properties reads the tags, notes, sources and subtitles exported by Roost. Rename selects the name without its extension again, and a double click no longer goes missing while the window is busy.</p>

@@ -5,7 +5,11 @@ changes something.
 
 ## Where it stands
 
-Version 0.3.0, released 2026-12-14 on the Digitalku remote (tag `v0.3.0`,
+Version 1.0.0, tagged 2026-12-16 (`v1.0.0`; Digitalku remote: see below):
+search by relevance, per-catalog settings, the Identical Files page, bigger
+grid sizes and a compact list, Open Catalog in a new window, items gone kept
+until Clean Up, Open With for Flatpak apps, and the fix for the view not
+following file operations. Before it 0.3.0, released 2026-12-14 on the Digitalku remote (tag `v0.3.0`,
 commit `e230756`, pushed; stable `de0f008e…`, delta from 0.2.0 840 KB): Source, merging folders, New File,
 copy and paste with other apps, Import File Properties (temporary), and the
 rename and double-click fixes. Before it 0.2.0 (2026-12-13, tag `v0.2.0`,

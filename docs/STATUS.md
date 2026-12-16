@@ -5,7 +5,8 @@ changes something.
 
 ## Where it stands
 
-Version 1.3.1, tagged 2026-12-17 (`v1.3.1`): the window no longer sticks
+Version 1.3.1, released 2026-12-17 on the Digitalku remote (tag `v1.3.1`,
+commit `443af12`, pushed; stable `dd12ddfe…`, 4.2 MB download): the window no longer sticks
 after a note or source on many selected items (below).
 Before it 1.3.0, released 2026-12-17 on the Digitalku remote (tag `v1.3.0`,
 commit `a3119a0`, pushed; stable `2dfbd8df…`, 4.1 MB download): the inspector's tag field

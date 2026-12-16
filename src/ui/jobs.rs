@@ -550,6 +550,7 @@ impl App {
                     };
                     app.toast(&format!("{what} skipped: a file of the same name was there{stays}"));
                 }
+                app.record_outcome(if cut { "Move" } else { "Copy" }, &out, cut);
                 app.apply_outcome(out, true);
             },
         );

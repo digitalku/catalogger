@@ -35,6 +35,7 @@ mod tagpick;
 mod tagspage;
 mod tags;
 mod test_hook;
+mod undo;
 mod welcome;
 mod windows;
 mod zoom;
@@ -326,6 +327,8 @@ pub struct App {
     pub insp: inspector::Widgets,
     pub split: adw::NavigationSplitView,
     pub state: RefCell<State>,
+    /// Undo and Redo of file operations (`undo.rs`).
+    pub history: RefCell<undo::History>,
 }
 
 thread_local! {
@@ -463,6 +466,7 @@ impl App {
             br,
             insp,
             split,
+            history: RefCell::default(),
             state: RefCell::new(State {
                 config,
                 catalog: None,
@@ -682,6 +686,8 @@ impl App {
             let mut st = self.state.borrow_mut();
             // How this catalog is shown: from its own folder, or (the first
             // time) as this window shows things now.
+            // Another catalog's locations have other ids.
+            st.config.location_order.clear();
             if let Some(s) = crate::catalog_settings::CatalogSettings::load(&dir.root) {
                 s.apply_to(&mut st.config, &dir.root);
             }
@@ -699,6 +705,7 @@ impl App {
             st.filter = TypeFilter::All;
             st.min_stars = 0;
         }
+        self.clear_history();
         self.sync_view_actions();
         self.apply_catalog_settings();
         let name = path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
@@ -782,6 +789,7 @@ impl App {
             st.filter = TypeFilter::All;
             st.min_stars = 0;
         }
+        self.clear_history();
         self.sync_view_actions();
         self.br.store.remove_all();
         self.state.borrow_mut().band_id = None;

@@ -3,15 +3,11 @@
 Features agreed with the owner but **not built**. Build one only when the
 owner says so; then move what is built into the main docs and delete the plan.
 
-Waiting for the owner's word:
+Waiting for the owner's word: none.
 
-- [Location order by dragging](location-order.md) (2026-12-16): sidebar
-  locations put in any order by dragging, kept in `settings.json`; the
-  defaults agreed, to build on the owner's word.
-- [Undo and Redo](undo.md) (2026-12-16): Ctrl+Z / Ctrl+Shift+Z for moves,
-  copies, renames, Move to Trash and new items, as in Files; 5 steps, the
-  other defaults agreed, to build on the owner's word.
-
+Built on 2026-12-16 after 1.1.0: locations in any order by dragging, and
+Undo/Redo of file operations (Ctrl+Z), both with the answers the owner
+agreed (below).
 Built on 2026-12-16 after 1.0.0: Identical Files' Attached Locations Only,
 the Tags menu following the scope, and locations instead of disks (with
 their icons).
@@ -228,6 +224,16 @@ Each was built with the default shown; the owner may still decide otherwise.
 | Identical Files: a page, a window of its own too? | A page like Tags, a history place; no window |
 | Identical Files: a set kept | Leaves at once; the view stays, the next set takes its place |
 | Identical Files: the sidebar row while it shows | Selected, as the Tags row |
+| Location order: kept where | `settings.json` (the owner, 2026-12-16; no schema step, 1.1.0 still opens the catalog) |
+| Location order: back to name order, keys for Move Up / Move Down | No; menu only (agreed) |
+| Location order: where a new location goes; a disk taking over a folder | At the end; the folder's place |
+| Dragging a location out (to Files, or to copy it whole); groups in the list | No; no (agreed) |
+| Undo: steps back | 5 (the owner, 2026-12-16; Files keeps one) |
+| Undo: Redo; undo of a copy | Ctrl+Shift+Z; the copies to the Trash (Redo puts them back from it) |
+| Undo: ask before a big undo; marks in the same history; kept after closing | No; no (tags, notes, ratings, sources keep their toast Undo); no |
+| Undo / Redo in the main menu | No; the folder's right-click menu and keys |
+| Undo: a location removed or taken over | The whole history is emptied |
+| Undo: Identical Files' Keep Selected | Not in the history (its own page and flow) |
 
 ## Ideas mentioned, not planned
 

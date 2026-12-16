@@ -63,6 +63,14 @@ gridview {
   border-radius: 8px;
 }
 
+.navigation-sidebar row.drop-above {
+  box-shadow: inset 0 2px 0 @accent_bg_color;
+}
+
+.navigation-sidebar row.drop-below {
+  box-shadow: inset 0 -2px 0 @accent_bg_color;
+}
+
 .tag-dot {
   min-width: 10px;
   min-height: 10px;

@@ -31,6 +31,24 @@ pub struct Outcome {
     /// Items come back (from the Trash, or put back) that got their tags,
     /// notes, ratings or sources back (`db::unpark`).
     pub restored: usize,
+    /// Each item put somewhere: where from, where it is now, for Undo.
+    pub done: Vec<Done>,
+    /// Something was overwritten or merged into, which no Undo brings back.
+    pub lossy: bool,
+}
+
+/// One item a copy or move put somewhere (`Outcome::done`).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Done {
+    pub from: PathBuf,
+    pub to: PathBuf,
+    /// What is at `to` (`ident`), so Undo touches it only while it is the same.
+    pub ident: Option<(u64, u64)>,
+}
+
+/// The device and inode of what is at `p` (a link itself, not where it points).
+pub fn ident(p: &Path) -> Option<(u64, u64)> {
+    fs::symlink_metadata(p).ok().map(|m| (m.dev(), m.ino()))
 }
 
 impl Outcome {
@@ -41,6 +59,8 @@ impl Outcome {
         self.stopped |= o.stopped;
         self.skipped += o.skipped;
         self.restored += o.restored;
+        self.done.extend(o.done);
+        self.lossy |= o.lossy;
     }
 }
 
@@ -830,6 +850,13 @@ impl Paster<'_> {
     /// it: a move on one disk keeps the entries (ids, marks, thumbnails), a
     /// copy takes its original's marks, a file from another app is new.
     fn place(&mut self, src: &Path, item: Option<&Item>, dest: &Item, new_name: &str) -> Result<Outcome, String> {
+        let dst = abs_path(&dest.root, &dest.rel).join(new_name);
+        let mut o = self.place_inner(src, item, dest, new_name)?;
+        o.done.push(Done { from: src.to_path_buf(), to: dst.clone(), ident: ident(&dst) });
+        Ok(o)
+    }
+
+    fn place_inner(&mut self, src: &Path, item: Option<&Item>, dest: &Item, new_name: &str) -> Result<Outcome, String> {
         let (conn, cat, cut) = (self.conn, self.cat, self.cut);
         let new_rel = join_rel(&dest.rel, new_name);
         let dst = abs_path(&dest.root, &dest.rel).join(new_name);
@@ -891,7 +918,7 @@ impl Paster<'_> {
     /// move the source folder is removed once empty, never with anything
     /// still in it.
     fn merge_dir(&mut self, src: &Path, item: Option<&Item>, folder: &Item) -> Outcome {
-        let mut o = Outcome { changed: true, ..Default::default() };
+        let mut o = Outcome { changed: true, lossy: true, ..Default::default() };
         let (conn, cat) = (self.conn, self.cat);
         let label = folder.rel.rsplit('/').next().unwrap_or(&folder.rel).to_string();
         if let Some(item) = item
@@ -944,7 +971,7 @@ impl Paster<'_> {
         let dest_dir = abs_path(&dest.root, &dest.rel);
         let dst = dest_dir.join(name);
         let rel = join_rel(&dest.rel, name);
-        let mut o = Outcome { changed: true, ..Default::default() };
+        let mut o = Outcome { changed: true, lossy: true, ..Default::default() };
         let incoming = match item {
             Some(i) => db::entry_by_path(conn, i.volume_id, &i.rel).map_err(err)?,
             None => None,
@@ -1107,6 +1134,122 @@ pub fn paste_external(
         }
     }
     finish(&conn, [dest.volume_id]);
+    out
+}
+
+// ---- Undo -------------------------------------------------------------------
+
+/// The item of an attached location (`roots`: its id and where it is
+/// attached) at `p`; the innermost location when they nest.
+pub fn item_of(roots: &[(i64, PathBuf)], p: &Path) -> Option<Item> {
+    roots
+        .iter()
+        .filter_map(|(id, root)| Some((root.as_os_str().len(), *id, root, p.strip_prefix(root).ok()?)))
+        .max_by_key(|x| x.0)
+        .map(|(_, volume_id, root, rel)| Item { volume_id, root: root.clone(), rel: rel.to_string_lossy().into_owned() })
+}
+
+/// Moves items back where they were (Undo of a move, and its Redo): each
+/// `Done` is an item now at `to` (while still `ident`) going to `from`,
+/// under that name, never over something there. In the catalog as any
+/// move: on one disk the entries keep their marks; a place outside the
+/// catalog (where a file dropped in from another app came from) only
+/// forgets them.
+pub fn move_back(cat: &CatalogDir, roots: &[(i64, PathBuf)], items: &[Done], progress: &mut dyn FnMut(&str, u64), cancel: &AtomicBool) -> Outcome {
+    let mut out = Outcome::default();
+    let conn = match db::open(&cat.db_path()) {
+        Ok(c) => c,
+        Err(e) => {
+            out.errors.push(e.to_string());
+            return out;
+        }
+    };
+    let mut volumes = Vec::new();
+    let mut p = Paster { conn: &conn, cat, cut: true, on_clash: OnClash::KeepBoth, progress, cancel };
+    for d in items {
+        if cancel.load(Ordering::Relaxed) {
+            out.stopped = true;
+            break;
+        }
+        let name = d.to.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+        let (Some(back_dir), Some(back_name)) = (d.from.parent(), d.from.file_name()) else { continue };
+        let back_name = back_name.to_string_lossy().into_owned();
+        if d.ident.is_some() && ident(&d.to) != d.ident {
+            out.errors.push(format!("{name}: not where it was put; left alone"));
+            continue;
+        }
+        if d.from.symlink_metadata().is_ok() {
+            out.errors.push(format!("{back_name}: something else has its name now; left where it is"));
+            continue;
+        }
+        if !back_dir.is_dir() {
+            out.errors.push(format!("{name}: the folder it came from is gone; left where it is"));
+            continue;
+        }
+        let src_item = item_of(roots, &d.to);
+        if let Some(i) = &src_item {
+            volumes.push(i.volume_id);
+        }
+        let r = match item_of(roots, back_dir) {
+            Some(dest) => {
+                volumes.push(dest.volume_id);
+                p.place(&d.to, src_item.as_ref(), &dest, &back_name)
+            }
+            // Outside the catalog: moved there, and forgotten here.
+            None => (|| {
+                if fs::rename(&d.to, &d.from).is_err() {
+                    p.copy(&d.to, &d.from, &back_name)?;
+                    remove_tree(&d.to).map_err(|e| format!("copied, but the original could not be removed: {e}"))?;
+                }
+                if let Some(i) = &src_item {
+                    forget(&conn, cat, i.volume_id, &i.rel).map_err(err)?;
+                }
+                Ok(Outcome { changed: true, done: vec![Done { from: d.to.clone(), to: d.from.clone(), ident: ident(&d.from) }], ..Default::default() })
+            })(),
+        };
+        if out.take(r, &name) {
+            break;
+        }
+    }
+    finish(&conn, volumes);
+    out
+}
+
+/// Moves items made by an operation (copies, a new folder, items back from
+/// the Trash) to the Trash, for Undo; each only while it is still the same
+/// (`ident`). `done` lists the paths trashed.
+pub fn trash_made(cat: &CatalogDir, roots: &[(i64, PathBuf)], items: &[(PathBuf, Option<(u64, u64)>)], progress: &mut dyn FnMut(u64, u64, &str), cancel: &AtomicBool) -> Outcome {
+    let mut out = Outcome::default();
+    let mut groups: Vec<(Item, Vec<String>)> = Vec::new();
+    for (p, id) in items {
+        let name = p.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+        if ident(p).is_none() || (id.is_some() && ident(p) != *id) {
+            out.errors.push(format!("{name}: not where it was put; left alone"));
+            continue;
+        }
+        let Some(item) = item_of(roots, p) else {
+            out.errors.push(format!("{name}: its location is not attached"));
+            continue;
+        };
+        match groups.iter_mut().find(|g| g.0.volume_id == item.volume_id) {
+            Some(g) => g.1.push(item.rel),
+            None => groups.push((item.clone(), vec![item.rel])),
+        }
+    }
+    for (item, rels) in groups {
+        if cancel.load(Ordering::Relaxed) {
+            out.stopped = true;
+            break;
+        }
+        let o = trash_with(cat, item.volume_id, &item.root, &rels, false, progress, cancel);
+        for rel in &rels {
+            let p = abs_path(&item.root, rel);
+            if p.symlink_metadata().is_err() {
+                out.done.push(Done { from: p.clone(), to: p, ident: None });
+            }
+        }
+        out.merge(o);
+    }
     out
 }
 
@@ -1995,6 +2138,90 @@ mod tests {
         let mut t = db::tags_of(c, &[id]).unwrap().remove(&id).unwrap_or_default();
         t.sort();
         t
+    }
+
+    #[test]
+    fn a_move_goes_back_and_again() {
+        let (_t, cat, disk, v) = setup();
+        let c = db::open(&cat.db_path()).unwrap();
+        let tag = db::create_tag(&c, "keep", "blue").unwrap();
+        let id = db::entry_by_path(&c, v, "A/g.txt").unwrap().unwrap().id;
+        db::set_tag(&c, &[id], tag, true).unwrap();
+        let item = |rel: &str| Item { volume_id: v, root: disk.clone(), rel: rel.into() };
+        let roots = [(v, disk.clone())];
+        let stop = AtomicBool::new(false);
+        let o = paste(&cat, &[item("A/g.txt"), item("A/sub")], &item("B"), true, OnClash::KeepBoth, &mut |_, _| {}, &stop);
+        assert!(o.errors.is_empty() && !o.lossy, "{:?}", o.errors);
+        assert_eq!(o.done.len(), 2);
+        assert_eq!((o.done[0].from.clone(), o.done[0].to.clone()), (disk.join("A/g.txt"), disk.join("B/g.txt")));
+        assert_eq!(o.done[0].ident, ident(&disk.join("B/g.txt")));
+        // Undo: back, the same entry with its tag.
+        let back = move_back(&cat, &roots, &o.done, &mut |_, _| {}, &stop);
+        assert!(back.errors.is_empty(), "{:?}", back.errors);
+        assert!(disk.join("A/g.txt").is_file() && disk.join("A/sub/f.txt").is_file());
+        assert!(!disk.join("B/g.txt").exists());
+        assert_eq!(db::entry_by_path(&c, v, "A/g.txt").unwrap().unwrap().id, id);
+        assert_eq!(size_of(&cat, v, "A"), Some(8));
+        assert_eq!(size_of(&cat, v, "B"), Some(0));
+        // Redo: the undo's own record, the other way.
+        let again = move_back(&cat, &roots, &back.done, &mut |_, _| {}, &stop);
+        assert!(again.errors.is_empty(), "{:?}", again.errors);
+        assert!(disk.join("B/g.txt").is_file() && disk.join("B/sub/f.txt").is_file());
+        assert_eq!(db::entry_by_path(&c, v, "B/g.txt").unwrap().unwrap().id, id);
+    }
+
+    #[test]
+    fn undo_leaves_changed_items_alone() {
+        let (_t, cat, disk, v) = setup();
+        let item = |rel: &str| Item { volume_id: v, root: disk.clone(), rel: rel.into() };
+        let roots = [(v, disk.clone())];
+        let stop = AtomicBool::new(false);
+        let o = paste(&cat, &[item("A/g.txt"), item("A/sub")], &item("B"), true, OnClash::KeepBoth, &mut |_, _| {}, &stop);
+        // g.txt replaced by another file since; A/sub's place taken.
+        fs::remove_file(disk.join("B/g.txt")).unwrap();
+        fs::write(disk.join("B/g.txt"), "other").unwrap();
+        fs::create_dir(disk.join("A/sub")).unwrap();
+        let back = move_back(&cat, &roots, &o.done, &mut |_, _| {}, &stop);
+        assert_eq!(back.errors.len(), 2, "{:?}", back.errors);
+        assert!(back.done.is_empty());
+        assert_eq!(fs::read_to_string(disk.join("B/g.txt")).unwrap(), "other");
+        assert!(disk.join("B/sub/f.txt").is_file());
+        // Copies made, then changed: not trashed.
+        let made = [(disk.join("B/g.txt"), o.done[0].ident)];
+        let t = trash_made(&cat, &roots, &made, &mut |_, _, _| {}, &stop);
+        assert_eq!(t.errors.len(), 1);
+        assert!(disk.join("B/g.txt").exists());
+    }
+
+    #[test]
+    fn a_file_from_outside_goes_back_out() {
+        let (t, cat, disk, v) = setup();
+        let outside = t.path().join("elsewhere");
+        fs::create_dir(&outside).unwrap();
+        fs::write(outside.join("in.txt"), "xy").unwrap();
+        let dest = Item { volume_id: v, root: disk.clone(), rel: "B".into() };
+        let stop = AtomicBool::new(false);
+        let o = paste_external(&cat, &[outside.join("in.txt")], &dest, true, OnClash::KeepBoth, &mut |_, _| {}, &stop);
+        assert!(o.errors.is_empty(), "{:?}", o.errors);
+        assert_eq!(size_of(&cat, v, "B/in.txt"), Some(2));
+        let back = move_back(&cat, &[(v, disk.clone())], &o.done, &mut |_, _| {}, &stop);
+        assert!(back.errors.is_empty(), "{:?}", back.errors);
+        assert!(outside.join("in.txt").is_file() && !disk.join("B/in.txt").exists());
+        assert_eq!(size_of(&cat, v, "B/in.txt"), None);
+        assert_eq!(size_of(&cat, v, "B"), Some(0));
+    }
+
+    #[test]
+    fn copies_are_made_and_merges_are_lossy() {
+        let (_t, cat, disk, v) = setup_clash();
+        let item = |rel: &str| Item { volume_id: v, root: disk.clone(), rel: rel.into() };
+        let stop = AtomicBool::new(false);
+        let o = paste(&cat, &[item("A/g.txt")], &item("B"), false, OnClash::KeepBoth, &mut |_, _| {}, &stop);
+        assert!(!o.lossy);
+        assert_eq!(o.done.iter().map(|d| d.to.clone()).collect::<Vec<_>>(), [disk.join("B/g.txt")]);
+        let o = paste(&cat, &[item("A")], &item("B"), false, OnClash::Merge(FileRule::Rename), &mut |_, _| {}, &stop);
+        assert!(o.lossy, "merged into: no undo");
+        assert_eq!(item_of(&[(v, disk.clone()), (9, disk.join("B"))], &disk.join("B/x")).map(|i| (i.volume_id, i.rel)), Some((9, "x".into())));
     }
 
     /// `B/A/g.txt` (“old!!”) beside the setup's `A/g.txt` (“123”).

@@ -180,6 +180,23 @@ pub fn start(app: &Rc<App>) {
                         app.navigate(Location::Folder { volume_id: id, rel: String::new() });
                     }
                 }
+                "moveloc" => {
+                    // As a drag of the sidebar's location FROM to the gap GAP
+                    // (0 before the first); prints the order.
+                    let (from, gap) = arg.split_once(',').unwrap_or((arg, "0"));
+                    let id = app.state.borrow().volumes.get(from.parse::<usize>().unwrap_or(0)).map(|v| v.vol.id);
+                    if let Some(id) = id {
+                        app.move_location(id, gap.parse().unwrap_or(0));
+                    }
+                    let names: Vec<String> = app.state.borrow().volumes.iter().map(|v| v.vol.name.clone()).collect();
+                    eprintln!("catalogger: locations {}", names.join(", "));
+                }
+                "history" => {
+                    // The Undo and Redo steps, oldest first.
+                    let h = app.history.borrow();
+                    let labels = |v: &[super::undo::Step]| v.iter().map(|s| s.label.clone()).collect::<Vec<_>>().join(", ");
+                    eprintln!("catalogger: history undo [{}] redo [{}]", labels(&h.undo), labels(&h.redo));
+                }
                 "go" => {
                     if let Some(v) = app.current_volume() {
                         app.navigate(Location::Folder { volume_id: v.vol.id, rel: arg.to_string() });

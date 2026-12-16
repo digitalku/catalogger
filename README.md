@@ -19,7 +19,9 @@ even when the disk sits in a drawer. Files open once their disk is attached.
   Search In and the open tabs. It looks the same on another computer.
 - **Any disk or folder** can be added: each is a **location** in the
   sidebar (Add Location…, Ctrl+D), shown with a folder icon when it is a
-  folder and a disk icon when it is a whole disk. Disks are recognised by their filesystem
+  folder and a disk icon when it is a whole disk. Drag a location up or
+  down the sidebar (or **Move Up** / **Move Down** in its menu) to put the
+  list in your own order; the catalog keeps it. Disks are recognised by their filesystem
   UUID, so a USB disk is found wherever it is mounted, on any machine. Network
   mounts are recognised by their type and source (`cifs://nas/share`), and a
   filesystem with no UUID (tmpfs, say) by its path.
@@ -246,7 +248,13 @@ even when the disk sits in a drawer. Files open once their disk is attached.
   Trash), and each shows where it stands while it is handled.
 - **Move to Trash at once,** as in Files: a toast says what went, with
   **Undo**, which puts the items back from the Trash with their tags and
-  notes. Delete Permanently (Shift+Delete) asks first, saying how many
+  notes.
+- **Undo and Redo** (Ctrl+Z, Ctrl+Shift+Z, or the folder's right-click
+  menu), as in Files, five steps back: a move or a rename goes back, copies
+  and new items go to the Trash, items moved to the Trash come back. Items
+  changed since are left alone, and nothing is put over something new.
+  Delete Permanently and merging folders cannot be undone, and empty the
+  history. Delete Permanently (Shift+Delete) asks first, saying how many
   items the folders hold and how many have tags, notes, ratings or
   sources, which are lost with them.
 - **Copy Path** sits beside Cut and Copy in an item's menu, as a button
@@ -356,6 +364,7 @@ even when the disk sits in a drawer. Files open once their disk is attached.
 | Backspace, Alt+Up | Parent folder |
 | Alt+Left, Alt+Right, mouse side buttons | Back, forward (right click or long press on the buttons lists the places) |
 | Ctrl+C, Ctrl+X, Ctrl+V | Copy, cut, paste |
+| Ctrl+Z, Ctrl+Shift+Z | Undo, redo (file operations) |
 | F2 | Rename |
 | Delete / Shift+Delete | Move to trash / delete permanently |
 | Ctrl+Shift+N | New folder |

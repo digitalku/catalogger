@@ -4,8 +4,78 @@
 use super::{App, Location, VolumeState};
 use crate::db;
 use adw::prelude::*;
-use gtk::{gio, glib};
+use gtk::{gdk, gio, glib};
+use std::cell::Cell;
+use std::path::PathBuf;
 use std::rc::Rc;
+use std::time::Duration;
+
+/// What a location dragged in the sidebar carries: its catalog (another
+/// window's sidebar takes no drop from this one) and its id. A private
+/// value: nothing outside Catalogger can take it.
+struct LocationDrag {
+    catalog: PathBuf,
+    volume_id: i64,
+}
+
+/// `items` (by name) in `order`; those not in it follow, still by name.
+pub(super) fn in_order<T>(mut items: Vec<T>, id: impl Fn(&T) -> i64, order: &[i64]) -> Vec<T> {
+    items.sort_by_key(|t| order.iter().position(|o| *o == id(t)).unwrap_or(usize::MAX));
+    items
+}
+
+/// `ids` with `id` moved to the gap `gap` (0 before the first, `ids.len()`
+/// after the last); nothing when that changes nothing.
+pub(super) fn moved(ids: &[i64], id: i64, gap: usize) -> Option<Vec<i64>> {
+    let from = ids.iter().position(|x| *x == id)?;
+    let mut v = ids.to_vec();
+    v.remove(from);
+    let to = if gap > from { gap - 1 } else { gap };
+    v.insert(to.min(v.len()), id);
+    (v != ids).then_some(v)
+}
+
+/// A disk taking over its folder `old` as `new`: `new` takes `old`'s place
+/// in the order (the first such place), and `old` leaves it.
+pub(super) fn replace_in_order(order: &mut Vec<i64>, old: i64, new: i64) {
+    if let Some(i) = order.iter().position(|x| *x == old) {
+        if order.contains(&new) {
+            order.remove(i);
+        } else {
+            order[i] = new;
+        }
+    }
+}
+
+/// The gap of `list` at `y`: before the row whose upper half is there.
+fn gap_at(list: &gtk::ListBox, y: f64) -> usize {
+    let mut i = 0;
+    while let Some(row) = list.row_at_index(i) {
+        if let Some(b) = row.compute_bounds(list)
+            && y < f64::from(b.y() + b.height() / 2.0)
+        {
+            break;
+        }
+        i += 1;
+    }
+    i as usize
+}
+
+/// Draws the line where a dragged location lands (`None`: nowhere).
+fn mark_gap(list: &gtk::ListBox, gap: Option<usize>) {
+    let mut i = 0;
+    while let Some(row) = list.row_at_index(i) {
+        row.remove_css_class("drop-above");
+        row.remove_css_class("drop-below");
+        i += 1;
+    }
+    let Some(g) = gap else { return };
+    if let Some(row) = list.row_at_index(g as i32) {
+        row.add_css_class("drop-above");
+    } else if let Some(row) = list.row_at_index(g as i32 - 1) {
+        row.add_css_class("drop-below");
+    }
+}
 
 pub struct Widgets {
     pub root: adw::ToolbarView,
@@ -199,6 +269,7 @@ impl App {
                 app.show_review(None);
             }
         });
+        self.setup_location_drop();
         let weak = Rc::downgrade(self);
         self.side.thumbs.cancel.set_tooltip_text(Some("Stop Making Thumbnails"));
         self.side.thumbs.cancel.connect_clicked(move |_| {
@@ -245,7 +316,7 @@ impl App {
                     VolumeState { vol, root }
                 })
                 .collect();
-            out
+            in_order(out, |v| v.vol.id, &st.config.location_order)
         };
         {
             let mut st = self.state.borrow_mut();
@@ -272,7 +343,7 @@ impl App {
         while let Some(child) = list.first_child() {
             list.remove(&child);
         }
-        for v in &volumes {
+        for (i, v) in volumes.iter().enumerate() {
             let icon = gtk::Image::from_icon_name(location_icon(&v.vol));
             let name = gtk::Label::builder()
                 .label(&v.vol.name)
@@ -308,6 +379,10 @@ impl App {
             s1.append_item(&item("Make All Thumbnails", if v.root.is_some() { "win.volume-thumbs" } else { "win.unavailable" }));
             s1.append_item(&item("Properties", "win.volume-properties"));
             menu.append_section(None, &s1);
+            let order = gio::Menu::new();
+            order.append_item(&item("Move Up", if i > 0 { "win.volume-move-up" } else { "win.unavailable" }));
+            order.append_item(&item("Move Down", if i + 1 < volumes.len() { "win.volume-move-down" } else { "win.unavailable" }));
+            menu.append_section(None, &order);
             let s2 = gio::Menu::new();
             // Not found: point at where it is now.
             if v.root.is_none() {
@@ -341,6 +416,7 @@ impl App {
                 }
             });
             row.add_controller(middle);
+            self.attach_location_drag(&row, volume_id);
             self.attach_drop(
                 &row,
                 Rc::new(move |app: &Rc<App>| {
@@ -357,6 +433,151 @@ impl App {
             }
         }
         self.state.borrow_mut().rebuilding = false;
+    }
+
+    /// Moves the location `id` to the gap `gap` of the sidebar's list and
+    /// keeps that order with the catalog (`settings.json`).
+    pub(super) fn move_location(self: &Rc<Self>, id: i64, gap: usize) {
+        let cfg = {
+            let mut st = self.state.borrow_mut();
+            let ids: Vec<i64> = st.volumes.iter().map(|v| v.vol.id).collect();
+            let Some(order) = moved(&ids, id, gap) else { return };
+            let vols = std::mem::take(&mut st.volumes);
+            st.volumes = in_order(vols, |v| v.vol.id, &order);
+            st.config.location_order = order;
+            st.config.clone()
+        };
+        cfg.save();
+        self.rebuild_sidebar();
+    }
+
+    /// Move Up (`by` -1) and Move Down (1) in the location menu.
+    pub(super) fn step_location(self: &Rc<Self>, id: i64, by: isize) {
+        let Some(i) = self.state.borrow().volumes.iter().position(|v| v.vol.id == id) else { return };
+        let gap = if by < 0 { i.checked_sub(1) } else { Some(i + 2) };
+        if let Some(gap) = gap {
+            self.move_location(id, gap);
+        }
+    }
+
+    /// A location row can be dragged up or down the list.
+    fn attach_location_drag(self: &Rc<Self>, row: &gtk::ListBoxRow, volume_id: i64) {
+        let source = gtk::DragSource::builder().actions(gdk::DragAction::MOVE).build();
+        let at: Rc<Cell<(f64, f64)>> = Rc::default();
+        let a = at.clone();
+        let weak = Rc::downgrade(self);
+        source.connect_prepare(move |_, x, y| {
+            let catalog = weak.upgrade()?.state.borrow().config.catalog.clone()?;
+            a.set((x, y));
+            Some(gdk::ContentProvider::for_value(&glib::BoxedAnyObject::new(LocationDrag { catalog, volume_id }).to_value()))
+        });
+        let w = row.downgrade();
+        source.connect_drag_begin(move |src, _| {
+            if let Some(w) = w.upgrade() {
+                let (x, y) = at.get();
+                src.set_icon(Some(&gtk::WidgetPaintable::new(Some(&w))), x as i32, y as i32);
+            }
+        });
+        row.add_controller(source);
+    }
+
+    /// The location list takes its own rows dropped between others, with a
+    /// line where they land; held near the top or bottom edge it scrolls.
+    fn setup_location_drop(self: &Rc<Self>) {
+        let list = self.side.list.clone();
+        let target = gtk::DropTarget::new(glib::BoxedAnyObject::static_type(), gdk::DragAction::MOVE);
+        target.set_preload(true);
+        // The id dragged, when it is one of this window's catalog.
+        let ours = {
+            let weak = Rc::downgrade(self);
+            move |t: &gtk::DropTarget| -> Option<i64> {
+                let app = weak.upgrade()?;
+                let obj = t.value()?.get::<glib::BoxedAnyObject>().ok()?;
+                let d = obj.try_borrow::<LocationDrag>().ok()?;
+                (app.state.borrow().config.catalog.as_ref() == Some(&d.catalog)).then_some(d.volume_id)
+            }
+        };
+        // Scrolling near the edges: -1 up, 1 down, 0 not.
+        let scroll: Rc<Cell<i32>> = Rc::default();
+        let ticking: Rc<Cell<bool>> = Rc::default();
+        let o = ours.clone();
+        let (s, tk) = (scroll.clone(), ticking.clone());
+        target.connect_motion(move |t, _, y| {
+            let Some(list) = t.widget().and_downcast::<gtk::ListBox>() else { return gdk::DragAction::empty() };
+            if o(t).is_none() {
+                mark_gap(&list, None);
+                return gdk::DragAction::empty();
+            }
+            mark_gap(&list, Some(gap_at(&list, y)));
+            let Some(sw) = list.ancestor(gtk::ScrolledWindow::static_type()).and_downcast::<gtk::ScrolledWindow>() else { return gdk::DragAction::MOVE };
+            let sy = list.compute_point(&sw, &gtk::graphene::Point::new(0.0, y as f32)).map_or(0.0, |p| f64::from(p.y()));
+            const EDGE: f64 = 32.0;
+            s.set(if sy < EDGE { -1 } else if sy > f64::from(sw.height()) - EDGE { 1 } else { 0 });
+            if s.get() != 0 && !tk.get() {
+                tk.set(true);
+                let (s, tk) = (s.clone(), tk.clone());
+                glib::timeout_add_local(Duration::from_millis(30), move || {
+                    if s.get() == 0 {
+                        tk.set(false);
+                        return glib::ControlFlow::Break;
+                    }
+                    let adj = sw.vadjustment();
+                    adj.set_value(adj.value() + f64::from(s.get()) * 8.0);
+                    glib::ControlFlow::Continue
+                });
+            }
+            gdk::DragAction::MOVE
+        });
+        let s = scroll.clone();
+        target.connect_leave(move |t| {
+            s.set(0);
+            if let Some(list) = t.widget().and_downcast::<gtk::ListBox>() {
+                mark_gap(&list, None);
+            }
+        });
+        let weak = Rc::downgrade(self);
+        target.connect_drop(move |t, _, _, y| {
+            scroll.set(0);
+            let Some(list) = t.widget().and_downcast::<gtk::ListBox>() else { return false };
+            mark_gap(&list, None);
+            let (Some(app), Some(id)) = (weak.upgrade(), ours(t)) else { return false };
+            let gap = gap_at(&list, y);
+            // After the drop is done with: the rows are built anew.
+            glib::idle_add_local_once(move || app.move_location(id, gap));
+            true
+        });
+        list.add_controller(target);
+    }
+}
+
+#[cfg(test)]
+mod order_tests {
+    use super::{in_order, moved, replace_in_order};
+
+    #[test]
+    fn moving_and_ordering() {
+        let ids = [1, 2, 3, 4];
+        // Down past the next one, up to the top, to the end, nowhere.
+        assert_eq!(moved(&ids, 2, 4).unwrap(), [1, 3, 4, 2]);
+        assert_eq!(moved(&ids, 3, 0).unwrap(), [3, 1, 2, 4]);
+        assert_eq!(moved(&ids, 1, 2).unwrap(), [2, 1, 3, 4]);
+        assert_eq!(moved(&ids, 2, 1), None);
+        assert_eq!(moved(&ids, 2, 2), None);
+        assert_eq!(moved(&ids, 9, 0), None);
+        // Saved order first; new ones after, still by name; gone ones ignored.
+        let by_name = vec![(5, "a"), (1, "b"), (3, "c"), (2, "d")];
+        let got: Vec<i64> = in_order(by_name, |t| t.0, &[3, 7, 1]).into_iter().map(|t| t.0).collect();
+        assert_eq!(got, [3, 1, 5, 2]);
+        let none: Vec<i64> = in_order(vec![(5, "a"), (1, "b")], |t| t.0, &[]).into_iter().map(|t| t.0).collect();
+        assert_eq!(none, [5, 1]);
+        // A disk takes over two folders: the first one's place.
+        let mut order = vec![4, 2, 6, 3];
+        replace_in_order(&mut order, 2, 9);
+        replace_in_order(&mut order, 3, 9);
+        assert_eq!(order, [4, 9, 6]);
+        let mut empty = Vec::new();
+        replace_in_order(&mut empty, 2, 9);
+        assert!(empty.is_empty());
     }
 }
 

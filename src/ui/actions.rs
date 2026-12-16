@@ -64,6 +64,8 @@ impl App {
         self.int_action("unavailable", |_, _| {});
         self.int_action("volume-properties", |app, id| app.show_volume_properties(id));
         self.int_action("volume-remove", |app, id| app.confirm_remove_volume(id));
+        self.int_action("volume-move-up", |app, id| app.step_location(id, -1));
+        self.int_action("volume-move-down", |app, id| app.step_location(id, 1));
         self.action("scan-current", |app| {
             if let Some(v) = app.current_volume() {
                 app.queue_scan(v.vol.id, String::new());
@@ -214,7 +216,17 @@ impl App {
             app.ask_name("New Folder", "New Folder", "Create", move |app, name| {
                 let Some(cat) = app.catalog_dir() else { return };
                 let dest = dest.clone();
-                app.run_op(move || ops::create_folder(&cat, dest.volume_id, &dest.root, &dest.rel, &name));
+                app.run_op_then(
+                    move || {
+                        let mut out = ops::create_folder(&cat, dest.volume_id, &dest.root, &dest.rel, &name)?;
+                        out.done.push(made(&dest, &name));
+                        Ok(out)
+                    },
+                    |app, out| {
+                        app.record_outcome("New Folder", &out, false);
+                        app.apply_outcome(out, true);
+                    },
+                );
             });
         });
         self.action("new-file", |app| {
@@ -223,9 +235,15 @@ impl App {
                 let Some(cat) = app.catalog_dir() else { return };
                 let dest = dest.clone();
                 let rel = ops::join_rel(&dest.rel, ops::validate_name(&name).unwrap_or(&name));
+                let d2 = dest.clone();
                 app.run_op_then(
-                    move || ops::create_file(&cat, dest.volume_id, &dest.root, &dest.rel, &name),
+                    move || {
+                        let mut out = ops::create_file(&cat, d2.volume_id, &d2.root, &d2.rel, &name)?;
+                        out.done.push(made(&d2, &name));
+                        Ok(out)
+                    },
                     move |app, out| {
+                        app.record_outcome("New File", &out, false);
                         let volume_id = dest.volume_id;
                         app.apply_outcome(out, true);
                         // The new file selected, so Enter opens it.
@@ -248,9 +266,25 @@ impl App {
             app.ask_name(&format!("Rename “{}”", row.name), &row.name.clone(), "Rename", move |app, name| {
                 let Some(cat) = app.catalog_dir() else { return };
                 let (root, row) = (root.clone(), row.clone());
-                app.run_op(move || ops::rename(&cat, row.volume_id, &root, &row.rel, &name));
+                app.run_op_then(
+                    move || {
+                        let mut out = ops::rename(&cat, row.volume_id, &root, &row.rel, &name)?;
+                        let from = ops::abs_path(&root, &row.rel);
+                        let to = from.with_file_name(ops::validate_name(&name).unwrap_or(&name));
+                        if from != to {
+                            out.done.push(ops::Done { from, ident: ops::ident(&to), to });
+                        }
+                        Ok(out)
+                    },
+                    |app, out| {
+                        app.record_outcome("Rename", &out, true);
+                        app.apply_outcome(out, true);
+                    },
+                );
             });
         });
+        self.action("undo", |app| app.undo());
+        self.action("redo", |app| app.redo());
         self.action("trash", |app| app.confirm_remove(false));
         self.action("delete", |app| app.confirm_remove(true));
 
@@ -267,6 +301,8 @@ impl App {
             ("F2", "win.rename"),
             ("BackSpace", "win.go-up"),
             ("<Control><Shift>c", "win.copy-path"),
+            ("<Control>z", "win.undo"),
+            ("<Control><Shift>z", "win.redo"),
         ] {
             local.add_shortcut(gtk::Shortcut::new(gtk::ShortcutTrigger::parse_string(accel), Some(gtk::NamedAction::new(action))));
         }
@@ -425,9 +461,14 @@ impl App {
                 } else {
                     format!("{} items {verb}", super::sidebar::group_digits(done as i64))
                 };
+                if permanently && (done > 0 || stopped) {
+                    // Nothing brings these back: no Undo may skip over them.
+                    app.clear_history();
+                }
                 if done > 0 && !permanently {
                     let gone: Vec<String> = all.iter().filter(|r| !ops::abs_path(&app.volume(volume_id).and_then(|v| v.root).unwrap_or_default(), r).exists()).cloned().collect();
-                    app.toast_undo_trash(&text, volume_id, gone, since.clone());
+                    let step = app.record_step("Move to Trash", super::undo::Kind::Trashed { groups: vec![(volume_id, gone)], since: since.clone() });
+                    app.toast_undo(&text, step);
                 } else if done > 0 || stopped {
                     app.toast(&text);
                 }
@@ -449,44 +490,38 @@ impl App {
                 app.confirm("Could Not Move to the Trash", &body, "Delete Permanently", move |app| {
                     let (Some(cat), Some(root)) = (app.catalog_dir(), app.volume(volume_id).and_then(|v| v.root)) else { return };
                     let left = left.clone();
+                    app.clear_history();
                     app.run_op(move || Ok(ops::trash(&cat, volume_id, &root, &left, true)));
                 });
             },
         );
     }
 
-    /// The toast after Move to Trash, with Undo: the items come back from
-    /// the Trash (`ops::untrash`), and the catalog gives them back what it
-    /// kept for them.
-    fn toast_undo_trash(self: &Rc<Self>, text: &str, volume_id: i64, rels: Vec<String>, since: String) {
+    /// A toast after an operation, with Undo when it has a step: the same
+    /// as Ctrl+Z for that step (`undo.rs`), gone once the step is undone.
+    pub(super) fn toast_undo(self: &Rc<Self>, text: &str, step: Option<super::undo::Step>) {
+        let Some(step) = step else {
+            self.toast(text);
+            return;
+        };
         let t = adw::Toast::builder().title(text).button_label("Undo").priority(adw::ToastPriority::High).timeout(8).build();
+        let id = step.id;
         let weak = Rc::downgrade(self);
         t.connect_button_clicked(move |_| {
-            let Some(app) = weak.upgrade() else { return };
-            let (Some(cat), Some(root)) = (app.catalog_dir(), app.volume(volume_id).and_then(|v| v.root)) else {
-                app.toast("The location is not attached: restore the items from the Trash in Files");
-                return;
-            };
-            let (rels, since) = (rels.clone(), since.clone());
-            let n = rels.len();
-            app.run_op_then(
-                move || Ok(ops::untrash(&cat, volume_id, &root, &rels, &since)),
-                move |app, mut out| {
-                    let errors = std::mem::take(&mut out.errors);
-                    let restored = std::mem::take(&mut out.restored);
-                    app.apply_outcome(out, false);
-                    if errors.is_empty() {
-                        let mut text = if n == 1 { "Put back from the Trash".to_string() } else { format!("{n} items put back from the Trash") };
-                        if restored > 0 {
-                            text = format!("{text} · {}", super::jobs::came_back(restored));
-                        }
-                        app.toast(&text);
-                    } else {
-                        app.error("Some Items Stayed in the Trash", &ops::summarize(&errors));
-                    }
-                },
-            );
+            if let Some(app) = weak.upgrade() {
+                app.undo_from_toast(step.clone());
+            }
         });
+        let w2 = Rc::downgrade(self);
+        t.connect_dismissed(move |_| {
+            if let Some(app) = w2.upgrade() {
+                let mut h = app.history.borrow_mut();
+                if h.toast.as_ref().is_some_and(|x| x.0 == id) {
+                    h.toast = None;
+                }
+            }
+        });
+        self.history.borrow_mut().toast = Some((id, t.clone()));
         self.toasts.add_toast(t);
     }
 
@@ -547,6 +582,7 @@ impl App {
 
     /// Enables what makes sense for the folder on screen and the selection.
     pub fn update_actions(&self) {
+        self.update_undo_actions();
         let rows = self.selected_rows();
         let (has_catalog, clip, mode, listing, loc_online, has_volumes) = {
             let st = self.state.borrow();
@@ -633,4 +669,10 @@ impl App {
             online_rows && rows.iter().any(|r| r.kind == crate::db::KIND_DIR && r.id.is_some()),
         );
     }
+}
+
+/// A new item `name` in the folder `dest`, for Undo.
+fn made(dest: &ops::Item, name: &str) -> ops::Done {
+    let p = ops::abs_path(&dest.root, &ops::join_rel(&dest.rel, ops::validate_name(name).unwrap_or(name)));
+    ops::Done { from: p.clone(), ident: ops::ident(&p), to: p }
 }

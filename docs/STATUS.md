@@ -22,14 +22,15 @@ stable `653d5725…`, delta from 0.1.1 1.1 MB): star ratings, custom
 thumbnails, folder covers, smoother loading, several windows, the grid's
 subfolder divider and Clean Up Catalog; 0.1.1 and 0.1.0 on 2026-12-12.
 
-Since 1.1.0 (not released, not committed): a quick drag from a grid or list
-item drew a selection box instead of dragging (GTK lets a drag start only
-100 ms after the press; the view's rubberband takes the press at once).
-The drag source now claims the press past the threshold (`dnd.rs`).
-Built and tested; real mouse drags are for the owner to try.
-Planned, not built: locations ordered by dragging them in the sidebar
-(`plans/location-order.md`, defaults agreed) and Undo/Redo of file
-operations with Ctrl+Z (`plans/undo.md`, 5 steps, defaults agreed).
+Since 1.1.0 (not released; committed, not pushed): a quick drag from a
+grid or list item drew a selection box (GTK lets a drag start only 100 ms
+after the press; the rubberband took it first): the drag source now claims
+the press. Built on the owner's word the same day: locations in any order
+by dragging them in the sidebar (Move Up / Move Down too, kept in
+`settings.json`), and Undo/Redo of file operations (Ctrl+Z, Ctrl+Shift+Z,
+the folder menu; five steps). Checked by unit tests and headless runs on
+an ext4 scratch folder (move, copy, rename, new folder, trash, toast Undo,
+redo); real mouse drags and keys are for the owner to try.
 
 Built and verified (unit tests + headless snapshots):
 - Catalog chooser at start (new / open / recent); catalog = portable folder.

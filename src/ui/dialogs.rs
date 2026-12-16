@@ -329,6 +329,10 @@ impl App {
             }
             self.remap_volume_in_tabs(old.id, new_id, &prefix);
             let mut st = self.state.borrow_mut();
+            super::sidebar::replace_in_order(&mut st.config.location_order, old.id, new_id);
+            drop(st);
+            self.clear_history();
+            let mut st = self.state.borrow_mut();
             st.queue.retain(|q| q.volume_id != old.id);
             if let Location::Folder { volume_id, rel } = &st.location
                 && *volume_id == old.id
@@ -336,6 +340,8 @@ impl App {
                 open_rel = ops::join_rel(&prefix, rel);
             }
         }
+        let cfg = self.state.borrow().config.clone();
+        cfg.save();
         self.refresh_volumes();
         self.navigate(Location::Folder { volume_id: new_id, rel: open_rel });
         self.queue_scan(new_id, String::new());
@@ -412,6 +418,7 @@ impl App {
                 app.refresh_dupe_count();
                 app.refresh_tags();
                 app.refresh_volumes();
+                app.clear_history();
                 app.forget_volume_in_tabs(volume_id);
                 app.offer_clean_up();
                 let first = app.state.borrow().volumes.first().map(|v| v.vol.id);

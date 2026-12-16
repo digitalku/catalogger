@@ -1194,6 +1194,13 @@ impl App {
             }
             menu.append_section(None, &s);
         } else {
+            let (undo, redo) = self.undo_labels();
+            if undo.is_some() || redo.is_some() {
+                let s = gio::Menu::new();
+                s.append(Some(undo.as_deref().unwrap_or("Undo")), Some("win.undo"));
+                s.append(Some(redo.as_deref().unwrap_or("Redo")), Some("win.redo"));
+                menu.append_section(None, &s);
+            }
             let s = gio::Menu::new();
             s.append(Some("New Folder…"), Some("win.new-folder"));
             s.append(Some("New File…"), Some("win.new-file"));

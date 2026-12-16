@@ -66,6 +66,9 @@ after their chooser)
 `clipboard` (prints the clipboard's text) `menu:Y` / `menu:Y,item` (opens
 the empty space's or the item's menu at x 300, y Y; prints whether it
 scrolls) `toastbutton:LABEL` (clicks a toast's button, e.g. `Undo`)
+`history` (prints the Undo and Redo steps; `action:undo`, `action:redo`
+run them) `moveloc:FROM,GAP` (location FROM to the gap GAP of the
+sidebar, as a drag; prints the order)
 `select:N|all` `unselect` `inspector:1|0` `itag:NAME` (typed in the
 inspector's tag field) `untag:NAME` `note:TEXT` (`\n` for a new line) `action:NAME`
 `vaction:NAME:N` `notetype:TEXT` (typed, not yet saved) `pathbar` (prints

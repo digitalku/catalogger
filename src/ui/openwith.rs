@@ -79,10 +79,22 @@ impl App {
         self.show_app_chooser(apps, row.name.clone(), path, ct, chosen);
     }
 
-    fn launch_app(&self, apps: &Apps, app: &HostApp, path: &Path) {
+    fn launch_app(self: &Rc<Self>, apps: &Apps, app: &HostApp, path: &Path) {
         let ctx = WidgetExt::display(&self.window).app_launch_context();
-        if let Err(e) = apps.launch(app, path, Some(ctx.upcast_ref())) {
-            self.toast(&format!("Could not open with {}: {e}", app.name));
+        match apps.launch(app, path, ctx.upcast_ref()) {
+            Ok(None) => {}
+            // The Flatpak: started on the host, waited for on a worker.
+            Ok(Some(launch)) => {
+                let weak = Rc::downgrade(self);
+                glib::spawn_future_local(async move {
+                    if let Ok(Err(e)) = gio::spawn_blocking(move || launch.run()).await
+                        && let Some(app) = weak.upgrade()
+                    {
+                        app.toast(&e);
+                    }
+                });
+            }
+            Err(e) => self.toast(&format!("Could not open with {}: {e}", app.name)),
         }
     }
 

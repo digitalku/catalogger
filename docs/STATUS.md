@@ -35,6 +35,20 @@ the folder menu; five steps). Checked by unit tests and headless runs on
 an ext4 scratch folder (move, copy, rename, new folder, trash, toast Undo,
 redo); real mouse drags and keys are for the owner to try.
 
+After 1.2.0 (2026-12-16, not released): fixed, in the Flatpak about 60%
+of double clicks on a picture opened nothing and the next one worked. The
+click log added for it (`CATALOGGER_CLICKS=1`, removed after) showed every
+double click counted: the open failed. `flatpak-spawn --host gio launch`
+sends a D-Bus activatable app (Loupe) `Open` and exits without waiting; when
+the app was not running, the call was lost and it started with no window.
+Now such an app gets `org.freedesktop.Application.Open` by `gdbus call`
+on the host, waited for on a worker (`apps.rs`, `HostLaunch`), `gio launch`
+for the others and as the fallback, both with the window's activation
+token; a failure shows a toast. Checked headless in the Flatpak's sandbox
+(debug binary, GNOME 51 runtime, Loupe not running): 1.1.0 left Loupe with
+no window 2 of 2, the fix opened it 3 of 3. The owner tried it on the
+desktop (debug binary in the Flatpak's sandbox): every picture opens.
+
 Built and verified (unit tests + headless snapshots):
 - Catalog chooser at start (new / open / recent); catalog = portable folder.
 - Add disk or folder (UUID identity), per-disk and global excludes, scan with

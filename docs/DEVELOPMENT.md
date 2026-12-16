@@ -201,6 +201,15 @@ wayland/x11 fallback/ipc/dri. GLib trash goes through the portal. The runtime
 ships `ffmpeg` (h264/hevc/vp9/av1 decoders). Verified in the sandbox: UUID via
 UDisks2, video thumbnails, excludes.
 
+To try a change against the Flatpak's GTK (GNOME 51 runtime: GTK 4.24.2,
+the host has 4.22.4) and its Open With path without building a Flatpak,
+run the debug binary in the installed app's sandbox (the runtime's glibc is
+newer than the host's); it opens a window and uses the app's own data:
+
+```
+flatpak run --command=$PWD/target/debug/catalogger com.digitalku.catalogger
+```
+
 ## Releasing
 
 Follow `../Linux/digitalku-flatpak/RELEASING.md` (read its `CLAUDE.md` first:

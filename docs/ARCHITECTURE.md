@@ -9,7 +9,7 @@ binary, no build script, no GObject subclasses, no `.ui` files.
 | File | Role | Depends on GTK? |
 | --- | --- | --- |
 | `catalog.rs` | `CatalogDir`: paths inside a catalog folder; thumbnail files (write, remove); `backup_to` / `restore_from` (`VACUUM INTO`, thumbnails left out but for custom ones); `clean_up` (check, FTS optimize, unused thumbnails, compact) | gio (free space) |
-| `apps.rs` | The computer's apps for Open With: `gio::AppInfo` outside the Flatpak; inside it the host's `.desktop` files (`/run/host`, Flatpak and Snap exports) and `mimeapps.list`, launched with `flatpak-spawn --host gio launch` | gio |
+| `apps.rs` | The computer's apps for Open With: `gio::AppInfo` outside the Flatpak; inside it the host's `.desktop` files (`/run/host`, Flatpak and Snap exports) and `mimeapps.list`, launched through `flatpak-spawn --host`: `gdbus call` of `org.freedesktop.Application.Open` (waited for) for D-Bus activatable apps, else `gio launch`, both with an activation token | gio |
 | `rank.rs` | Search order: how well a name matches the plain words of a query (1 exact folder … 6 not in the name), name splitting into words | no |
 | `query.rs` | The search language (Roost's grammar): parser to a `Node` tree, errors with their place, `last_word` for suggestions, `tag_view` / `with_tags` for the Tags button, `tag_term` quoting | no |
 | `db.rs` | Schema + migrations, all SQL: volumes (overlaps, absorb), excludes, entries, search (`query_sql` from a `query::Node`), subtree ops, tags (rename, `merge_tags`), hashes and duplicate sets | no |

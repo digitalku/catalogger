@@ -31,19 +31,19 @@
   <screenshots>
     <screenshot type="default">
       <caption>A disk in the catalog, with tags on each file and the details of the selected one</caption>
-      <image>https://raw.githubusercontent.com/digitalku/catalogger/v1.3.0/docs/screenshots/library.png</image>
+      <image>https://raw.githubusercontent.com/digitalku/catalogger/v1.3.1/docs/screenshots/library.png</image>
     </screenshot>
     <screenshot>
       <caption>Searching every disk at once for files with either of two tags</caption>
-      <image>https://raw.githubusercontent.com/digitalku/catalogger/v1.3.0/docs/screenshots/search.png</image>
+      <image>https://raw.githubusercontent.com/digitalku/catalogger/v1.3.1/docs/screenshots/search.png</image>
     </screenshot>
     <screenshot>
       <caption>The tags page, with how many files carry each tag</caption>
-      <image>https://raw.githubusercontent.com/digitalku/catalogger/v1.3.0/docs/screenshots/tags.png</image>
+      <image>https://raw.githubusercontent.com/digitalku/catalogger/v1.3.1/docs/screenshots/tags.png</image>
     </screenshot>
     <screenshot>
       <caption>Copies of the same file found across disks, with the one to keep selected</caption>
-      <image>https://raw.githubusercontent.com/digitalku/catalogger/v1.3.0/docs/screenshots/identical.png</image>
+      <image>https://raw.githubusercontent.com/digitalku/catalogger/v1.3.1/docs/screenshots/identical.png</image>
     </screenshot>
   </screenshots>
   <content_rating type="oars-1.1"/>
@@ -55,6 +55,11 @@
     <control>pointing</control>
   </supports>
   <releases>
+    <release version="1.3.1" date="2026-12-17">
+      <description>
+        <p>The window no longer gets stuck after writing a note or a source on several selected files and then clicking back into the files.</p>
+      </description>
+    </release>
     <release version="1.3.0" date="2026-12-17">
       <description>
         <p>Tags are quicker to put on and to search for. Clicking the Add a tag field lists the tags used last, and typing lists the tags whose name has the text, with Create for a new one. Clicking a tag in the details pane searches for it; right click it to add it to the search, search without it or search in a new tab.</p>

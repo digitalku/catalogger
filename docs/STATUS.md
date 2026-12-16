@@ -5,7 +5,9 @@ changes something.
 
 ## Where it stands
 
-Version 1.3.0, released 2026-12-17 on the Digitalku remote (tag `v1.3.0`,
+Version 1.3.1, tagged 2026-12-17 (`v1.3.1`): the window no longer sticks
+after a note or source on many selected items (below).
+Before it 1.3.0, released 2026-12-17 on the Digitalku remote (tag `v1.3.0`,
 commit `a3119a0`, pushed; stable `2dfbd8df…`, 4.1 MB download): the inspector's tag field
 lists recent and matching tags, a chip's name searches its tag, and Import
 File Properties imports the files it finds (below).
@@ -398,7 +400,7 @@ field as its focus (headless had filled the list directly). Now it opens a
 turn later, and a click (capture phase) opens it again after Escape;
 checked headless with the focus moved away and back (`tagblur`,
 `tagfocus`).
-After 1.3.0 (2026-12-17, not released, not committed): the owner found
+In 1.3.1: the owner found
 the window often stuck after writing a note on many selected items (12).
 Saving on leaving the note redraws the items' rows; with the focus moving
 into the files, the row taking it was replaced mid-move and GTK looped on

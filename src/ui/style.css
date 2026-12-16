@@ -108,9 +108,17 @@ menubutton.filter-on > button {
 }
 
 .tag-chip {
-  padding: 4px 4px 4px 12px;
+  padding: 2px 4px 2px 2px;
   border-radius: 999px;
   background: alpha(currentColor, 0.08);
+}
+
+/* The dot and name: a click searches for the tag. */
+.tag-chip-name {
+  padding: 2px 6px 2px 10px;
+  min-height: 22px;
+  border-radius: 999px;
+  font-weight: normal;
 }
 
 .tag-chip.partial {

@@ -47,11 +47,14 @@ pub struct Widgets {
     tags_group: adw::PreferencesGroup,
     tag_chips: adw::WrapBox,
     pub tag_entry: gtk::Entry,
-    offers_label: gtk::Label,
-    suggestions: adw::WrapBox,
-    /// "Show All (30)" past the first offered tags, and whether it was used.
-    offers_more: gtk::Button,
-    offers_all: Cell<bool>,
+    /// The list under the tag field (`tagfield.rs`): recent tags, or those
+    /// matching what is typed; what each row puts on.
+    pub tag_pop: gtk::Popover,
+    pub tag_pop_title: gtk::Label,
+    pub tag_pop_list: gtk::ListBox,
+    pub tag_offers: RefCell<Vec<super::tagfield::TagOffer>>,
+    /// Tags on every item the tags are set on (not offered again).
+    pub tags_on_all: RefCell<std::collections::HashSet<i64>>,
     tags_note: gtk::Label,
     notes_group: adw::PreferencesGroup,
     pub note_view: gtk::TextView,
@@ -90,9 +93,6 @@ fn clear(b: &adw::WrapBox) {
         b.remove(&c);
     }
 }
-
-/// Offered tags shown before "Show All".
-const OFFERS_SHOWN: usize = 12;
 
 pub fn build() -> Widgets {
     let preview = gtk::Image::builder().pixel_size(128).css_classes(["inspector-preview"]).margin_top(6).build();
@@ -154,16 +154,14 @@ pub fn build() -> Widgets {
     let tag_chips = flow();
     let tag_entry = gtk::Entry::builder().placeholder_text("Add a tag").secondary_icon_name("list-add-symbolic").build();
     tag_entry.set_secondary_icon_tooltip_text(Some("Add (Enter)"));
-    let offers_label = gtk::Label::builder().label("Add").xalign(0.0).css_classes(["dim-label", "caption"]).build();
-    let suggestions = flow();
-    let offers_more = gtk::Button::builder().css_classes(["flat", "tag-offer"]).halign(gtk::Align::Start).visible(false).build();
+    let tag_field = gtk::Box::builder().orientation(gtk::Orientation::Vertical).build();
+    tag_field.append(&tag_entry);
+    let (tag_pop, tag_pop_title, tag_pop_list) = super::tagfield::build_popover();
+    tag_pop.set_parent(&tag_field);
     let tags_note = gtk::Label::builder().wrap(true).xalign(0.0).css_classes(["dim-label"]).build();
     let tbox = gtk::Box::builder().orientation(gtk::Orientation::Vertical).spacing(10).build();
     tbox.append(&tag_chips);
-    tbox.append(&tag_entry);
-    tbox.append(&offers_label);
-    tbox.append(&suggestions);
-    tbox.append(&offers_more);
+    tbox.append(&tag_field);
     tbox.append(&tags_note);
     tags_group.add(&tbox);
 
@@ -250,10 +248,11 @@ pub fn build() -> Widgets {
         tags_group,
         tag_chips,
         tag_entry,
-        offers_label,
-        suggestions,
-        offers_more,
-        offers_all: Cell::new(false),
+        tag_pop,
+        tag_pop_title,
+        tag_pop_list,
+        tag_offers: RefCell::new(Vec::new()),
+        tags_on_all: RefCell::new(Default::default()),
         tags_note,
         notes_group,
         note_view,
@@ -346,20 +345,7 @@ impl App {
                 app.add_typed_tag(&e.text());
             }
         });
-        // Typing narrows the tags offered below.
-        let weak = Rc::downgrade(self);
-        self.insp.tag_entry.connect_changed(move |_| {
-            if let Some(app) = weak.upgrade() {
-                app.filter_offers();
-            }
-        });
-        let weak = Rc::downgrade(self);
-        self.insp.offers_more.connect_clicked(move |_| {
-            if let Some(app) = weak.upgrade() {
-                app.insp.offers_all.set(true);
-                app.filter_offers();
-            }
-        });
+        self.setup_tag_field();
         // Escape goes back to the files.
         let keys = gtk::EventControllerKey::new();
         let weak = Rc::downgrade(self);
@@ -780,14 +766,14 @@ impl App {
         let w = &self.insp;
         w.tags_group.set_visible(true);
         clear(&w.tag_chips);
-        clear(&w.suggestions);
+        w.tags_on_all.borrow_mut().clear();
         let indexed = rows.iter().all(|r| r.id.is_some());
         *w.target.borrow_mut() = if indexed { rows.iter().filter_map(|r| r.id).collect() } else { Vec::new() };
         w.tag_entry.set_visible(indexed);
         w.tags_note.set_visible(!indexed);
         if !indexed {
             w.tag_chips.set_visible(false);
-            w.suggestions.set_visible(false);
+            w.tag_pop.popdown();
             w.tags_note.set_text(if rows.len() == 1 {
                 "Tags need the item in the catalog, and this one is in a folder that is not indexed."
             } else {
@@ -803,66 +789,58 @@ impl App {
             }
         }
         let tags = self.state.borrow().tag_list.clone();
-        let (mut on, mut offered) = (0, 0);
+        let mut on = 0;
         for t in &tags {
             match count.get(&t.id).copied().unwrap_or(0) {
-                0 => {
-                    w.suggestions.append(&self.tag_button(t));
-                    offered += 1;
-                }
+                0 => {}
                 c => {
                     w.tag_chips.append(&self.tag_chip(t, (c < n).then_some((c, n))));
                     on += 1;
+                    if c == n {
+                        w.tags_on_all.borrow_mut().insert(t.id);
+                    }
                 }
             }
         }
         w.tag_chips.set_visible(on > 0);
-        w.suggestions.set_visible(offered > 0);
-        w.offers_label.set_visible(offered > 0);
-        self.filter_offers();
+        self.refresh_tag_field();
         // libadwaita 1.9's wrap box keeps its old height when its tags change
         // while it is shown: what follows is drawn over the new lines, and
         // with its spacing set it can abort the app (`box_allocate:
         // extra_space >= 0`). Measuring it again avoids both.
         w.tag_chips.queue_resize();
-        w.suggestions.queue_resize();
         if tags.is_empty() {
             w.tags_note.set_visible(true);
             w.tags_note.set_text("Type a name and press Enter to make the first tag.");
         }
     }
 
-    /// Shows the offered tags whose name has what is typed; with nothing
-    /// typed, the first few and "Show All (N)" for the rest.
-    fn filter_offers(&self) {
-        let w = &self.insp;
-        let typed = w.tag_entry.text().trim().to_lowercase();
-        let mut matching = 0;
-        let mut child = w.suggestions.first_child();
-        while let Some(c) = child {
-            let fits = typed.is_empty() || c.widget_name().to_lowercase().contains(&typed);
-            c.set_visible(fits && (!typed.is_empty() || w.offers_all.get() || matching < OFFERS_SHOWN));
-            matching += usize::from(fits);
-            child = c.next_sibling();
-        }
-        let hidden = typed.is_empty() && !w.offers_all.get() && matching > OFFERS_SHOWN;
-        w.offers_more.set_visible(hidden);
-        w.offers_more.set_label(&format!("Show All ({matching})"));
-    }
-
     /// A tag that is on the items: × takes it off; on only some of them
     /// (`part`), + puts it on the rest.
+    /// A click on its dot or name searches for the tag; a right click (or a
+    /// long press) offers more (`tagfield.rs`).
     fn tag_chip(self: &Rc<Self>, t: &db::Tag, part: Option<(usize, usize)>) -> gtk::Widget {
-        let b = gtk::Box::builder().spacing(6).css_classes(["tag-chip"]).build();
-        b.append(&dot(&t.color));
+        let b = gtk::Box::builder().spacing(2).css_classes(["tag-chip"]).build();
+        let face = gtk::Box::builder().spacing(6).build();
+        face.append(&dot(&t.color));
         let label = match part {
             Some((c, n)) => format!("{} · {c} of {n}", t.name),
             None => t.name.clone(),
         };
-        b.append(&gtk::Label::builder().label(&label).ellipsize(gtk::pango::EllipsizeMode::End).max_width_chars(24).build());
+        face.append(&gtk::Label::builder().label(&label).ellipsize(gtk::pango::EllipsizeMode::End).max_width_chars(24).build());
+        let name_button = gtk::Button::builder().child(&face).css_classes(["flat", "tag-chip-name"]).tooltip_text(format!("Search for “{}”", t.name)).build();
+        name_button.set_widget_name(&t.name);
+        let (weak, name) = (Rc::downgrade(self), t.name.clone());
+        name_button.connect_clicked(move |_| {
+            if let Some(app) = weak.upgrade() {
+                app.show_tag(&name);
+            }
+        });
+        b.append(&name_button);
+        self.chip_menu_on(&b, t, part.is_some());
         if part.is_some() {
             b.add_css_class("partial");
-            b.set_tooltip_text(Some(&format!("“{}” is on some of the selected items", t.name)));
+            name_button.set_tooltip_text(Some(&format!("“{}” is on some of the selected items. Search for it", t.name)));
             b.append(&self.tag_action_button(t.id, true, "list-add-symbolic", "Put on All"));
         }
         b.append(&self.tag_action_button(t.id, false, "window-close-symbolic", if part.is_some() { "Take off All" } else { "Take Off" }));
@@ -875,25 +853,26 @@ impl App {
         button.connect_clicked(move |_| {
             if let Some(app) = weak.upgrade() {
                 app.apply_tag(id, on);
+                if on {
+                    app.note_recent_tag(id);
+                }
             }
         });
         button
     }
 
-    /// A tag the items don't have, offered with a click.
-    fn tag_button(self: &Rc<Self>, t: &db::Tag) -> gtk::Widget {
-        let b = gtk::Box::builder().spacing(6).build();
-        b.append(&dot(&t.color));
-        b.append(&gtk::Label::builder().label(&t.name).ellipsize(gtk::pango::EllipsizeMode::End).max_width_chars(24).build());
-        let button = gtk::Button::builder().child(&b).css_classes(["tag-offer"]).tooltip_text(format!("Add “{}”", t.name)).build();
-        button.set_widget_name(&t.name);
-        let (weak, id) = (Rc::downgrade(self), t.id);
-        button.connect_clicked(move |_| {
-            if let Some(app) = weak.upgrade() {
-                app.apply_tag(id, true);
+    /// The chip of tag `name` and its dot-and-name button (headless steps).
+    pub(super) fn chip_named(&self, name: &str) -> Option<(gtk::Box, gtk::Button)> {
+        let mut c = self.insp.tag_chips.first_child();
+        while let Some(chip) = c {
+            if let Some(b) = chip.first_child().and_downcast::<gtk::Button>()
+                && b.widget_name().eq_ignore_ascii_case(name)
+            {
+                return Some((chip.downcast().ok()?, b));
             }
-        });
-        button.upcast()
+            c = chip.next_sibling();
+        }
+        None
     }
 
     /// Fills the inspector now if the selection changed meanwhile, so tags
@@ -922,7 +901,7 @@ impl App {
     }
 
     /// The tag field: an existing tag by name (case ignored), or a new one.
-    fn add_typed_tag(self: &Rc<Self>, text: &str) {
+    pub(super) fn add_typed_tag(self: &Rc<Self>, text: &str) {
         self.flush_inspector();
         let name = text.trim();
         let ids = self.insp.target.borrow().clone();
@@ -933,12 +912,16 @@ impl App {
             let st = self.state.borrow();
             let Some(cat) = &st.catalog else { return };
             let color = TAG_COLORS[st.tag_list.len() % TAG_COLORS.len()];
-            db::create_tag(&cat.conn, name, color).and_then(|t| db::set_tag(&cat.conn, &ids, t, true))
+            db::create_tag(&cat.conn, name, color).and_then(|t| db::set_tag(&cat.conn, &ids, t, true).map(|_| t))
         };
-        if let Err(e) = r {
-            self.toast(&format!("Could not make the tag: {e}"));
-            return;
-        }
+        let tag = match r {
+            Ok(t) => t,
+            Err(e) => {
+                self.toast(&format!("Could not make the tag: {e}"));
+                return;
+            }
+        };
+        self.note_recent_tag(tag);
         self.insp.tag_entry.set_text("");
         self.tags_set();
     }

@@ -316,6 +316,47 @@ pub fn start(app: &Rc<App>) {
                     app.reload_view();
                 }
                 "showtag" => app.show_tag(arg),
+                // The inspector's tag field: focus it (and type), print its
+                // list; `TEXT>N` puts on row N.
+                "tagfield" => {
+                    let (text, take) = match arg.split_once('>') {
+                        Some((t, n)) => (t, n.parse::<i32>().ok()),
+                        None => (arg, None),
+                    };
+                    app.insp.tag_entry.grab_focus();
+                    app.insp.tag_entry.set_text(text);
+                    app.refresh_tag_field();
+                    app.print_tag_field();
+                    if let Some(n) = take {
+                        app.take_tag_row(n);
+                        app.print_tag_field();
+                    }
+                }
+                // Only moves the focus into the tag field (what opens its
+                // list is left to the field); `tagprint` prints the list.
+                "tagfocus" => {
+                    app.insp.tag_entry.grab_focus();
+                }
+                "tagprint" => app.print_tag_field(),
+                "tagblur" => {
+                    if app.state.borrow().shows_list() {
+                        app.br.list.grab_focus();
+                    } else {
+                        app.br.grid.grab_focus();
+                    }
+                }
+                "chipclick" => match app.chip_named(arg) {
+                    Some((_, b)) => b.emit_clicked(),
+                    None => eprintln!("catalogger: no chip “{arg}”"),
+                },
+                // A chip's menu: `NAME` prints it, `NAME,ITEM` runs chip.ITEM.
+                "chipmenu" => {
+                    let (name, item) = arg.split_once(',').map_or((arg, None), |(n, i)| (n, Some(i)));
+                    match app.chip_named(name) {
+                        Some((chip, _)) => app.chip_menu_step(name, chip.has_css_class("partial"), item, &chip),
+                        None => eprintln!("catalogger: no chip “{name}”"),
+                    }
+                }
                 "inspector" => {
                     if arg == "1" {
                         app.show_inspector();

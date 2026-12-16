@@ -74,7 +74,12 @@ inspector's tag field) `untag:NAME` `note:TEXT` (`\n` for a new line) `action:NA
 `vaction:NAME:N` `notetype:TEXT` (typed, not yet saved) `pathbar` (prints
 whether the path bar is shown) `suggestions` (prints the search field's
 offers) `tagspage` `tagchoose:A,B` (tags chosen on the Tags page) `tp:ACTION[:ARG]`
-(a Tags page action) `tagtick:NAME` `tagfind:TEXT` (the Tags menu's search,
+(a Tags page action) `tagfield` / `tagfield:TEXT` / `tagfield:TEXT>N`
+(focus the inspector's tag field, type, print its list; put on row N)
+`tagfocus` `tagblur` `tagprint` (only move the focus into the field or to
+the files, and print the list: what opens it is left to the field)
+`chipclick:NAME` `chipmenu:NAME` / `chipmenu:NAME,ITEM` (print a chip's
+menu; run `chip.ITEM`) `tagtick:NAME` `tagfind:TEXT` (the Tags menu's search,
 then Enter) `tagrule:any|all` `tagview` (prints the query, the Tags
 button and the rule) `dialogtext:TEXT` (the open dialog's
 first entry) `combo:N` (its first combo row, e.g. the merge question's

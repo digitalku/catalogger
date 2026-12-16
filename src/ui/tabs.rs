@@ -170,7 +170,7 @@ impl App {
 
     /// Adds a tab showing `history`; `select` brings it to the front, else
     /// it opens beside the current tab.
-    fn add_tab(self: &Rc<Self>, history: Vec<Place>, history_pos: usize, select: bool) -> adw::TabPage {
+    pub(super) fn add_tab(self: &Rc<Self>, history: Vec<Place>, history_pos: usize, select: bool) -> adw::TabPage {
         let id = {
             let mut st = self.state.borrow_mut();
             let id = st.next_tab;

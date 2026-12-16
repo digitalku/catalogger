@@ -200,7 +200,8 @@ Built and verified (unit tests + headless snapshots):
   temporary (the owner: "ikut semua jawaban bawaan, kerjakan"): a folder's
   menus read Roost Electron's new **Export file properties…** (tags, source,
   note, timeline into the note, subtitles written beside their files); every
-  file must be found or nothing changes (Import Stopped lists them). Format
+  file must be found or nothing changes (Import Stopped lists them; since
+  2026-12-16 the files found are imported and the rest listed, below). Format
   and removal in `ARCHITECTURE.md`; the Roost half is in `../roost-electron`
   (ADR-0081, committed and pushed there). Checked by unit tests and a headless run
   (the stop dialog, tags, note, `film.srt` written and cataloged); the file
@@ -366,6 +367,33 @@ inspector's Identical Copies moved up, under the details and before Tags
 The inspector's Notes box grows with its text, from 72 px up to three
 times that (216 px) before it scrolls (`fit_note_soon`), at the owner's
 word the same day.
+After 1.2.1 (not released, not committed): **Import File Properties
+imports what is found** (planned and built on the owner's word, defaults
+taken): files not found are skipped and listed in **Properties Imported**
+(Copy List), a subtitle that is missing or would land on a different file
+skips only that subtitle, with the disk away the marks are imported and the
+subtitles wait; nothing found → **Nothing Imported**, nothing changed.
+Checked by unit tests (103) and headless (both dialogs, tag, note and
+`film.srt` of the file found; no tag made for files skipped); the owner
+has not tried it with a real Roost export.
+The same day, planned and built on the owner's word (not released, not
+committed): **the inspector's tags**. A click on a chip's name searches its
+tag (All Locations); its right click offers Search for, Add to Search and
+Search Without (while searching), Search in New Tab, Take Off / Put on All.
+The **Add** list of offered tags is gone: the **Add a tag** field opens a
+list on focus, Recent (eight, per catalog in `settings.json`
+`recent_tags`, filled up with the most used), and while typing the tags
+holding the text with Create “…” (`ui/tagfield.rs`). Checked by unit tests
+(104) and headless (the list printed for Recent, typing, a row taken,
+chip click, menu items in and out of a search, Search Without, a new tab,
+Take Off, `recent_tags` written); the popover itself is not in headless
+snapshots, and a real mouse, long press and the look of the list are for
+the owner to try with `cargo run`. Trying it, the owner found a click on the
+field opened nothing: the focus `enter` ran before the window named the
+field as its focus (headless had filled the list directly). Now it opens a
+turn later, and a click (capture phase) opens it again after Escape;
+checked headless with the focus moved away and back (`tagblur`,
+`tagfocus`).
 Defaults taken for open questions are listed in `plans/README.md`; the owner
 should try them with `cargo run` (drag and drop, Open With, Back/Forward
 keys and mouse buttons need a real desktop).

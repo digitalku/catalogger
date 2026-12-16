@@ -2,10 +2,10 @@
 //! Electron's "Export file properties…" writes (`roost-properties.json` and
 //! the subtitle files beside it; `docs/ARCHITECTURE.md`, “Temporary: file properties from Roost”).
 //!
-//! Every file of the export must be found under the folder chosen, or
-//! nothing changes. Then subtitles are written beside their files and tags,
-//! sources and notes (with Roost's timeline under the note) are written in one
-//! transaction. To remove the feature: delete this file, `ui/roostprops.rs`
+//! The files of the export found under the folder chosen get their
+//! properties; the others are skipped and listed (nothing changes when none is
+//! found). Subtitles are written beside their files, then tags, sources and
+//! notes (with Roost's timeline under the note) in one transaction. To remove the feature: delete this file, `ui/roostprops.rs`
 //! and the lines marked `roost-props`.
 
 use crate::catalog::CatalogDir;
@@ -134,11 +134,13 @@ pub fn combined_note(existing: Option<&str>, incoming: &str) -> Option<String> {
 
 // ---- checking ---------------------------------------------------------------
 
-/// A file of the export that stops the import, and why.
+/// A file of the export skipped (not found), or a subtitle not written, and why.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Problem {
     pub path: String,
     pub why: String,
+    /// A subtitle; its file's properties were imported.
+    pub subtitle: bool,
 }
 
 #[derive(Debug, Default)]
@@ -148,14 +150,20 @@ pub struct Summary {
     pub tagged: usize,
     pub notes: usize,
     pub sources: usize,
+    /// Files in the export.
+    pub total: usize,
+    /// Files not found and subtitles not written.
+    pub skipped: Vec<Problem>,
+    /// Subtitles not written because the disk is away.
+    pub waiting: usize,
 }
 
 #[derive(Debug)]
 pub enum Done {
+    /// The files found got their properties (`Summary::skipped`: the rest).
     Imported(Summary),
-    /// Nothing was changed. `needs_disk`: subtitles to write and the disk
-    /// away. `total`: files in the export.
-    Stopped { problems: Vec<Problem>, needs_disk: bool, total: usize },
+    /// No file of the export was found: nothing was changed.
+    NothingFound { problems: Vec<Problem>, total: usize },
     /// The Stop button, before anything was changed.
     Cancelled,
 }
@@ -170,7 +178,7 @@ struct Subtitle {
 
 /// Imports an export (`read`) into the folder `folder_rel` of disk
 /// `volume_id` (`root`: where it is attached, if it is). Checks every file
-/// first; changes nothing unless all are found.
+/// first, then imports those found; the others are skipped and listed.
 #[allow(clippy::too_many_arguments)]
 pub fn import(
     cat: &CatalogDir,
@@ -192,7 +200,7 @@ pub fn import(
     let mut matched: Vec<(usize, i64, String)> = Vec::new();
     let mut used = HashSet::new();
     let mut subtitles: Vec<Subtitle> = Vec::new();
-    let mut needs_disk = false;
+    let mut waiting: HashSet<String> = HashSet::new();
     for (i, f) in export.files.iter().enumerate() {
         if cancel.load(Ordering::Relaxed) {
             return Ok(Done::Cancelled);
@@ -202,7 +210,7 @@ pub fn import(
         let (id, rel) = match found {
             Found::At(id, rel) => (id, rel),
             Found::Missing(why) => {
-                problems.push(Problem { path: f.path.clone(), why });
+                problems.push(Problem { path: f.path.clone(), why, subtitle: false });
                 continue;
             }
         };
@@ -210,7 +218,7 @@ pub fn import(
         for s in &f.subtitles {
             let from = dir.join(s);
             if !from.is_file() {
-                problems.push(Problem { path: s.clone(), why: "subtitle missing from the export".into() });
+                problems.push(Problem { path: s.clone(), why: "subtitle missing from the export".into(), subtitle: true });
                 continue;
             }
             let target = subtitle_rel(&f.path, s, &rel);
@@ -218,7 +226,7 @@ pub fn import(
                 continue;
             }
             let Some(root) = root else {
-                needs_disk = true;
+                waiting.insert(target);
                 continue;
             };
             let abs = ops::abs_path(root, &target);
@@ -226,7 +234,7 @@ pub fn import(
                 Err(_) => true,
                 Ok(_) if dupes::same_bytes_with(&from, &abs, &mut |_| {}, cancel).ok().flatten() == Some(true) => false,
                 Ok(_) => {
-                    problems.push(Problem { path: s.clone(), why: format!("a different “{}” is already there", file_name(&target)) });
+                    problems.push(Problem { path: s.clone(), why: format!("a different “{}” is already there", file_name(&target)), subtitle: true });
                     continue;
                 }
             };
@@ -237,13 +245,13 @@ pub fn import(
     if cancel.load(Ordering::Relaxed) {
         return Ok(Done::Cancelled);
     }
-    if !problems.is_empty() || needs_disk {
-        return Ok(Done::Stopped { problems, needs_disk, total });
+    if matched.is_empty() && !problems.is_empty() {
+        return Ok(Done::NothingFound { problems, total });
     }
 
-    // Everything is there: subtitles first (all or none), then the marks.
+    // The files found: subtitles first (all or none), then the marks.
     report(total as u64, total as u64, "Writing…");
-    let mut summary = Summary { files: matched.len(), ..Summary::default() };
+    let mut summary = Summary { files: matched.len(), total, skipped: problems, waiting: waiting.len(), ..Summary::default() };
     if let Some(root) = root {
         summary.subtitles = write_subtitles(root, &subtitles)?;
         let mut dirs: Vec<&str> = subtitles.iter().filter(|s| s.write).map(|s| ops::parent_rel(&s.rel)).collect();
@@ -526,20 +534,38 @@ mod tests {
     }
 
     #[test]
-    fn missing_or_different_files_change_nothing() {
+    fn missing_or_different_files_are_skipped() {
         let (tmp, cat, disk, v) = setup();
         let mut f = files();
         f[1]["size"] = serde_json::json!(4);
         f.as_array_mut().unwrap().push(serde_json::json!({ "path": "Day 2/clip.mov", "size": 1, "tags": ["x"] }));
         let dir = export_dir(tmp.path(), f);
-        let Done::Stopped { problems, needs_disk, total } = run(&cat, v, Some(&disk), &dir) else { panic!() };
-        assert!(!needs_disk);
-        assert_eq!(total, 3);
-        assert_eq!(problems.iter().map(|p| p.path.as_str()).collect::<Vec<_>>(), ["beach.jpg", "Day 2/clip.mov"]);
-        assert!(problems[0].why.starts_with("different size"));
-        assert_eq!(problems[1].why, "not found");
-        assert_eq!(marks(&cat, id(&cat, v, "Bali/Day 1/film.mp4")), (vec![], None, None));
-        assert!(!disk.join("Bali/Day 1/film.srt").exists());
+        let Done::Imported(s) = run(&cat, v, Some(&disk), &dir) else { panic!() };
+        assert_eq!((s.files, s.total, s.subtitles, s.waiting), (1, 3, 1, 0));
+        assert_eq!(s.skipped.iter().map(|p| p.path.as_str()).collect::<Vec<_>>(), ["beach.jpg", "Day 2/clip.mov"]);
+        assert!(s.skipped[0].why.starts_with("different size") && !s.skipped[0].subtitle);
+        assert_eq!(s.skipped[1].why, "not found");
+        assert_eq!(marks(&cat, id(&cat, v, "Bali/Day 1/film.mp4")).2.as_deref(), Some("https://example.com/post/1"));
+        assert!(disk.join("Bali/Day 1/film.srt").is_file());
+        let c = db::open(&cat.db_path()).unwrap();
+        assert!(db::tag_named(&c, "x", -1).unwrap().is_none(), "nothing made for a file skipped");
+
+        // Once the file is back, importing again fills in only what was skipped.
+        fs::write(disk.join("Bali/beach.jpg"), "jpeg").unwrap();
+        let Done::Imported(s) = run(&cat, v, Some(&disk), &dir) else { panic!() };
+        assert_eq!((s.files, s.subtitles, s.tagged, s.notes, s.sources, s.skipped.len()), (2, 0, 0, 0, 0, 1));
+        assert_eq!(marks(&cat, id(&cat, v, "Bali/Day 1/film.mp4")).1.as_deref(), Some(NOTE));
+    }
+
+    #[test]
+    fn nothing_found_changes_nothing() {
+        let (tmp, cat, disk, v) = setup();
+        let dir = export_dir(tmp.path(), serde_json::json!([{ "path": "Day 2/clip.mov", "size": 1, "tags": ["x"], "subtitles": ["Day 1/film.srt"] }]));
+        let Done::NothingFound { problems, total } = run(&cat, v, Some(&disk), &dir) else { panic!() };
+        assert_eq!(total, 1);
+        assert_eq!(problems, [Problem { path: "Day 2/clip.mov".into(), why: "not found".into(), subtitle: false }]);
+        assert!(db::tag_named(&db::open(&cat.db_path()).unwrap(), "x", -1).unwrap().is_none());
+        assert!(!disk.join("Bali/Day 2").exists() && !disk.join("Bali/Day 1/film.srt").exists());
     }
 
     #[test]
@@ -554,22 +580,29 @@ mod tests {
     }
 
     #[test]
-    fn a_different_subtitle_stops_and_the_disk_away() {
+    fn a_different_subtitle_is_skipped() {
         let (tmp, cat, disk, v) = setup();
         let dir = export_dir(tmp.path(), files());
         fs::write(disk.join("Bali/Day 1/film.srt"), "mine").unwrap();
-        let Done::Stopped { problems, .. } = run(&cat, v, Some(&disk), &dir) else { panic!() };
-        assert_eq!(problems, [Problem { path: "Day 1/film.srt".into(), why: "a different “film.srt” is already there".into() }]);
+        let Done::Imported(s) = run(&cat, v, Some(&disk), &dir) else { panic!() };
+        assert_eq!(s.skipped, [Problem { path: "Day 1/film.srt".into(), why: "a different “film.srt” is already there".into(), subtitle: true }]);
+        assert_eq!((s.files, s.subtitles, s.notes), (2, 0, 1), "its file's properties still imported");
         assert_eq!(fs::read_to_string(disk.join("Bali/Day 1/film.srt")).unwrap(), "mine");
+        assert_eq!(marks(&cat, id(&cat, v, "Bali/Day 1/film.mp4")).1.as_deref(), Some(NOTE));
+    }
 
-        // Away: marks only when there is no subtitle to write.
-        let Done::Stopped { problems, needs_disk, .. } = run(&cat, v, None, &dir) else { panic!() };
-        assert!(problems.is_empty() && needs_disk);
-        let mut f = files();
-        f[0]["subtitles"] = serde_json::json!([]);
-        let dir = export_dir(&tmp.path().join("2"), f);
+    #[test]
+    fn the_disk_away_imports_the_marks_and_subtitles_wait() {
+        let (tmp, cat, disk, v) = setup();
+        let dir = export_dir(tmp.path(), files());
         let Done::Imported(s) = run(&cat, v, None, &dir) else { panic!() };
-        assert_eq!((s.files, s.notes), (2, 1));
+        assert_eq!((s.files, s.subtitles, s.waiting, s.notes, s.skipped.len()), (2, 0, 1, 1, 0));
+        assert!(!disk.join("Bali/Day 1/film.srt").exists());
+
+        // Attached again: the subtitle is written, the marks stay as they are.
+        let Done::Imported(s) = run(&cat, v, Some(&disk), &dir) else { panic!() };
+        assert_eq!((s.subtitles, s.waiting, s.notes, s.tagged), (1, 0, 0, 0));
+        assert!(disk.join("Bali/Day 1/film.srt").is_file());
     }
 
     #[test]

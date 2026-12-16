@@ -118,19 +118,25 @@ impl App {
                 let r = result.lock().unwrap().take();
                 match r {
                     Some(Ok(Done::Imported(s))) => {
-                        let n = |n: usize| super::sidebar::group_digits(n as i64);
-                        let mut text = format!("Properties imported for {} files", n(s.files));
-                        if s.subtitles > 0 {
-                            text.push_str(&format!(" · {} subtitles", n(s.subtitles)));
+                        if s.skipped.is_empty() && s.waiting == 0 {
+                            let n = |n: usize| super::sidebar::group_digits(n as i64);
+                            let mut text = format!("Properties imported for {} files", n(s.files));
+                            if s.subtitles > 0 {
+                                text.push_str(&format!(" · {} subtitles", n(s.subtitles)));
+                            }
+                            app.toast(&text);
+                        } else {
+                            app.show_import_result("Properties Imported", &imported_text(&s, &folder, &disk), &s.skipped);
                         }
-                        app.toast(&text);
                         app.refresh_tags();
                         app.apply_outcome(out, true);
                         app.refresh_inspector();
                     }
-                    Some(Ok(Done::Stopped { problems, needs_disk, total })) => {
+                    Some(Ok(Done::NothingFound { problems, total })) => {
                         app.apply_outcome(out, false);
-                        app.show_import_stopped(&folder, &disk, &problems, needs_disk, total);
+                        let n = super::sidebar::group_digits(total as i64);
+                        let none = if total == 1 { format!("The file was not found under “{folder}”.") } else { format!("None of the {n} files was found under “{folder}”.") };
+                        app.show_import_result("Nothing Imported", &format!("{none} Nothing was changed."), &problems);
                     }
                     Some(Ok(Done::Cancelled)) => app.toast("Stopped: nothing was imported"),
                     Some(Err(e)) => app.error("Could Not Import", &e),
@@ -140,18 +146,9 @@ impl App {
         );
     }
 
-    fn show_import_stopped(self: &Rc<Self>, folder: &str, disk: &str, problems: &[roostprops::Problem], needs_disk: bool, total: usize) {
-        let n = |n: usize| super::sidebar::group_digits(n as i64);
-        let mut body = Vec::new();
-        if !problems.is_empty() {
-            let of = if problems.len() == 1 && total == 1 { "The file".to_string() } else { format!("{} of {} files", n(problems.len()), n(total)) };
-            body.push(format!("{of} could not be used under “{folder}”."));
-        }
-        if needs_disk {
-            body.push(format!("Attach “{disk}”: the subtitles are written beside their files."));
-        }
-        body.push("Nothing was changed.".into());
-        let d = adw::AlertDialog::new(Some("Import Stopped"), Some(&body.join(" ")));
+    /// The result with what was skipped listed (Copy List).
+    fn show_import_result(self: &Rc<Self>, title: &str, body: &str, problems: &[roostprops::Problem]) {
+        let d = adw::AlertDialog::new(Some(title), Some(body));
         let list: String = problems.iter().map(|p| format!("{} — {}", p.path, p.why)).collect::<Vec<_>>().join("\n");
         if !problems.is_empty() {
             let view = gtk::TextView::builder().left_margin(10).right_margin(10).top_margin(8).bottom_margin(8).editable(false).cursor_visible(false).wrap_mode(gtk::WrapMode::WordChar).monospace(true).build();
@@ -172,4 +169,28 @@ impl App {
         });
         d.present(Some(&self.window));
     }
+}
+
+/// What an import that skipped something did, for its dialog.
+fn imported_text(s: &roostprops::Summary, folder: &str, disk: &str) -> String {
+    let n = |n: usize| super::sidebar::group_digits(n as i64);
+    let plural = |k: usize, one: &str, many: &str| if k == 1 { one.to_string() } else { format!("{} {many}", n(k)) };
+    let mut body = Vec::new();
+    let files = if s.files == s.total { plural(s.files, "the file", "files") } else { format!("{} of {} files", n(s.files), n(s.total)) };
+    let subtitles = if s.subtitles > 0 { format!(" and {}", plural(s.subtitles, "1 subtitle", "subtitles")) } else { String::new() };
+    body.push(format!("Properties imported for {files}{subtitles}."));
+    let missing = s.skipped.iter().filter(|p| !p.subtitle).count();
+    if missing > 0 {
+        let (what, verb) = if missing == 1 { ("1 file was".to_string(), "was") } else { (format!("{} files were", n(missing)), "were") };
+        body.push(format!("{what} not found under “{folder}” and {verb} skipped."));
+    }
+    let subs = s.skipped.len() - missing;
+    if subs > 0 {
+        body.push(format!("{} not written.", if subs == 1 { "1 subtitle was".to_string() } else { format!("{} subtitles were", n(subs)) }));
+    }
+    if s.waiting > 0 {
+        let them = if s.waiting == 1 { "its subtitle".to_string() } else { format!("the {} subtitles", n(s.waiting)) };
+        body.push(format!("Attach “{disk}” and import again to write {them} beside the files."));
+    }
+    body.join(" ")
 }

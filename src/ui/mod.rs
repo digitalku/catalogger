@@ -31,6 +31,7 @@ mod sidebar;
 mod sources;
 mod tabs;
 mod suggest;
+mod tagfield;
 mod tagpick;
 mod tagspage;
 mod tags;
@@ -688,6 +689,7 @@ impl App {
             // time) as this window shows things now.
             // Another catalog's locations have other ids.
             st.config.location_order.clear();
+            st.config.recent_tags.clear();
             if let Some(s) = crate::catalog_settings::CatalogSettings::load(&dir.root) {
                 s.apply_to(&mut st.config, &dir.root);
             }

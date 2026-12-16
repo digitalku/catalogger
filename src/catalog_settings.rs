@@ -1,7 +1,7 @@
 //! How a catalog is shown, kept in its own folder (`settings.json` beside
 //! `catalogger.db`), so it goes wherever the folder goes: views, zoom,
 //! columns, inspector, hidden files, covers, Search In, the Tags menu's rule,
-//! the open tabs and the order of the locations. What the catalog stores (excludes, thumbnail kinds,
+//! the open tabs, the order of the locations and the tags used last. What the catalog stores (excludes, thumbnail kinds,
 //! Identical Files) stays in its database; what belongs to the machine
 //! (recent catalogs, window size, backup folders, apps) in `Config`.
 //!
@@ -44,6 +44,8 @@ pub struct CatalogSettings {
     /// The sidebar's locations by volume id, top first (dragged there);
     /// empty or missing: by name. Ids not in it follow, by name.
     pub location_order: Vec<i64>,
+    /// Tags put on last from the inspector (ids, newest first).
+    pub recent_tags: Vec<i64>,
     /// Keys of another build, kept as they are.
     #[serde(flatten)]
     pub other: serde_json::Map<String, serde_json::Value>,
@@ -111,6 +113,7 @@ impl CatalogSettings {
             dupes_attached_only: cfg.dupes_attached_only,
             tabs: cfg.tabs.get(&key(folder)).cloned().unwrap_or_default(),
             location_order: cfg.location_order.clone(),
+            recent_tags: cfg.recent_tags.clone(),
             other: old.map(|o| o.other.clone()).unwrap_or_default(),
         }
     }
@@ -131,6 +134,7 @@ impl CatalogSettings {
         cfg.dupes_attached_only = self.dupes_attached_only;
         cfg.tabs.insert(key(folder), self.tabs.clone());
         cfg.location_order = self.location_order.clone();
+        cfg.recent_tags = self.recent_tags.iter().copied().take(crate::config::RECENT_TAGS).collect();
     }
 }
 
@@ -167,6 +171,7 @@ mod tests {
         cfg.column_widths.insert("Location".into(), 420);
         cfg.tabs.insert(key(folder), SavedTabs { tabs: vec![Default::default(), Default::default()], selected: 1 });
         cfg.location_order = vec![3, 1, 2];
+        cfg.recent_tags = vec![7, 4];
         let s = CatalogSettings::from_config(&cfg, folder, None);
         assert_eq!((s.grid_zoom.as_str(), s.list_zoom.as_str()), ("Giant", "Compact"));
         s.save(folder).unwrap();
@@ -182,6 +187,7 @@ mod tests {
         assert_eq!(other.column_widths["Location"], 420);
         assert_eq!(other.tabs[&key(folder)].tabs.len(), 2);
         assert_eq!(other.location_order, [3, 1, 2]);
+        assert_eq!(other.recent_tags, [7, 4]);
         let again = CatalogSettings::from_config(&other, folder, Some(&back));
         again.save(folder).unwrap();
         assert_eq!(CatalogSettings::load(folder).unwrap().other["future_thing"], 7);

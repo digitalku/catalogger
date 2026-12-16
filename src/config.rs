@@ -62,7 +62,14 @@ pub struct Config {
     /// first), from and to its `settings.json`; empty: by name.
     #[serde(skip)]
     pub location_order: Vec<i64>,
+    /// That catalog's tags put on last from the inspector (tag ids, newest
+    /// first, `RECENT_TAGS` at most), from and to its `settings.json`.
+    #[serde(skip)]
+    pub recent_tags: Vec<i64>,
 }
+
+/// Recent tags kept (`Config::recent_tags`).
+pub const RECENT_TAGS: usize = 8;
 
 /// An app chosen with "Always use": its desktop id, and its name to show.
 #[derive(Clone, Debug, Default, Serialize, Deserialize, PartialEq)]
@@ -128,6 +135,7 @@ impl Default for Config {
             backup_dirs: HashMap::new(),
             default_apps: HashMap::new(),
             location_order: Vec::new(),
+            recent_tags: Vec::new(),
             columns: DEFAULT_COLUMNS.iter().map(|c| c.to_string()).collect(),
             column_widths: Default::default(),
             catalog: None,
@@ -183,17 +191,17 @@ impl Config {
     /// recent catalogs, saved tabs, backup folders, chosen apps and Search
     /// While Typing. What belongs to this window's catalog (views, zoom,
     /// columns, inspector, hidden files, covers, Search In, the Tags rule,
-    /// Identical Files' Attached Disks Only, the location order)
+    /// Identical Files' Attached Disks Only, the location order, recent tags)
     /// and its size stay its own.
     pub fn adopt(&mut self, other: &Config) {
         let keep = (
             (self.view.clone(), self.search_view.clone(), self.width, self.height, self.inspector, self.grid_zoom, self.list_zoom),
             (self.show_hidden, self.columns.clone(), self.column_widths.clone(), self.folder_covers, self.search_in, self.tag_rule_any, self.dupes_attached_only),
             (self.catalog.clone(), self.tabs.clone()),
-            self.location_order.clone(),
+            (self.location_order.clone(), self.recent_tags.clone()),
         );
         *self = other.clone();
-        ((self.view, self.search_view, self.width, self.height, self.inspector, self.grid_zoom, self.list_zoom), (self.show_hidden, self.columns, self.column_widths, self.folder_covers, self.search_in, self.tag_rule_any, self.dupes_attached_only), (self.catalog, _), self.location_order) = keep.clone();
+        ((self.view, self.search_view, self.width, self.height, self.inspector, self.grid_zoom, self.list_zoom), (self.show_hidden, self.columns, self.column_widths, self.folder_covers, self.search_in, self.tag_rule_any, self.dupes_attached_only), (self.catalog, _), (self.location_order, self.recent_tags)) = keep.clone();
         // This window's own catalog's tabs are its own; the others' come
         // from the other window.
         if let Some(c) = &keep.2.0 {

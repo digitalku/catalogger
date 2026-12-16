@@ -14,7 +14,7 @@ binary, no build script, no GObject subclasses, no `.ui` files.
 | `query.rs` | The search language (Roost's grammar): parser to a `Node` tree, errors with their place, `last_word` for suggestions, `tag_view` / `with_tags` for the Tags button, `tag_term` quoting | no |
 | `db.rs` | Schema + migrations, all SQL: volumes (overlaps, absorb), excludes, entries, search (`query_sql` from a `query::Node`), subtree ops, tags (rename, `merge_tags`), hashes and duplicate sets | no |
 | `sources.rs` | Where a file came from, read from its extended attributes (`libc` `llistxattr`/`lgetxattr`: `user.xdg.origin.url`, `user.xdg.referrer.url`, `user.Zone.Identifier`), `copy_attrs` for Catalogger's copies, `is_link`, `site_of`, `short` | no |
-| `roostprops.rs` | **Temporary** (roost-props): Import File Properties from Roost Electron's `roost-properties.json` (format below): `read`, `import` (match every file, all or nothing; subtitles then marks in one transaction), `note_text` / `combined_note` | glib (sizes) |
+| `roostprops.rs` | **Temporary** (roost-props): Import File Properties from Roost Electron's `roost-properties.json` (format below): `read`, `import` (the files found; the rest skipped and listed; subtitles then marks in one transaction), `note_text` / `combined_note` | glib (sizes) |
 | `exclude.rs` | `Excluder` (glob patterns), `validate`, `escape` | no |
 | `filetype.rs` | `TypeFilter` (all, a `Category` of extensions, typed extensions): `matches(name)`, `sql(col)`, `id`/`from_id` (the `win.filter` state) | no |
 | `thumbs.rs` | `kind_for(name)`, `make(path, kind, size)`: `image` for pictures, `ffmpeg` CLI for video/HEIC/AVIF, at most `SIZE` (256) or `LARGE` (512, the catalog's Large Thumbnails); `from_picture_file` / `from_bytes` for custom thumbnails; `needs_bigger` | no |
@@ -43,10 +43,11 @@ binary, no build script, no GObject subclasses, no `.ui` files.
 | `ui/tagspage.rs` | The Tags page (`pages` stack page `tags`, `Mode::Tags`, history `PlaceKind::Tags`): filter, sort, multiple selection, the `tp.*` actions, New Tag; hides the inspector while shown (`inspector_away`) | yes |
 | `ui/tagpick.rs` | The search bar's Tags button: tick tags, Any / All rule; a view of the query (`query::tag_view`, `with_tags`), the rule in `config.tag_rule_any`; a search field on top (Enter ticks the first match); with This Location / This Folder only the tags there (`db::tag_counts_within` on a worker) | yes |
 | `ui/suggest.rs` | The search field's error line and offers popover (tags, fields, `is:` values) | yes |
+| `ui/tagfield.rs` | The inspector's tag field list (`offers`: Recent from `config.recent_tags` filled up with the most used, or the tags holding what is typed and Create; Up/Down/Enter/Escape; `note_recent_tag`) and the chips' right-click menu (search, Add to Search, Search Without, Search in New Tab, Take Off) | yes |
 | `ui/protect.rs` | Catalog folders (`KIND_CATALOG`): `rows_allowed`/`paths_allowed` (refuse copy, move or delete of a catalog, delete of a folder holding one, any change to the folder holding the open catalog), `refuse_open` (toast with Open Catalog). Detection is `CatalogDir::is_catalog` in the scanner, `ops::folder_kind` and `live_rows`; `load_location` sends places inside a catalog to its parent | yes |
 | `ui/sources.rs` | The inspector's Source group (`EntryRow`, saved when left as the note, several items with Replace for All and Undo), `win.open-source`, `win.copy-source` | yes |
 | `ui/columns.rs` | The list's Columns menu (header menu of every column and the folder menu; `win.column-<name>`, kept with the catalog in `Config::columns`; Reset Column Widths), widths (`fit_columns`: with Location shown, Name and Location fit the longest of the first rows' texts, 40 measured, up to 600 / 1,500 px; a width dragged by hand, `watch_width`, kept in `column_widths`), the Source column's cells (site name as a link, `open_link` through `gtk::UriLauncher`) | yes |
-| `ui/inspector.rs` | The right pane (`AdwOverlaySplitView` around the tabs, `br.inspector_split`, collapsed below 900sp): the selection or the folder on screen, its details, identical copies (under the details, before tags, since 2026-12-16), tags set in place (`apply_tag`, `target` ids), the note (`note_ids`, saved when left: focus out, Escape, Ctrl+Enter, and before the selection or catalog changes: `save_note`, `drop_note`; several items get a toast with Undo), the source; filled 80 ms after selection changes, only while shown | yes |
+| `ui/inspector.rs` | The right pane (`AdwOverlaySplitView` around the tabs, `br.inspector_split`, collapsed below 900sp): the selection or the folder on screen, its details, identical copies (under the details, before tags, since 2026-12-16), tags set in place (`apply_tag`, `target` ids; a chip's name searches its tag, the field's list is `tagfield.rs`), the note (`note_ids`, saved when left: focus out, Escape, Ctrl+Enter, and before the selection or catalog changes: `save_note`, `drop_note`; several items get a toast with Undo), the source; filled 80 ms after selection changes, only while shown | yes |
 | `ui/opbox.rs` | The operations box: `run_op_boxed` (worker, progress `Report`, Stop flag, notification when long), `queue_if_busy`/`pump_ops` (one operation at a time, the rest wait), `State::op_listener` for Identical Files' groups |
 | `ui/locate.rs` | Locate…: refusals (catalog folder, another disk's folder), `ops::likeness` on a worker, then `db::set_volume_identity` |
 | `ui/loader.rs` | `Reader` (second connection), `load_rows`/`after_load`/`cancel_load`, the waiting signs (line, spinners, "Loading…" / "Reading from …") |
@@ -62,7 +63,7 @@ binary, no build script, no GObject subclasses, no `.ui` files.
 | `ui/jobs.rs` | Scan queue (with the duplicate phase's progress and notice), thumbnail jobs, mount watch, folder sync, `run_op`/`run_paste` (asks about taken names, then `run_paste_with`), `apply_outcome` | yes |
 | `ui/merge.rs` | `ask_clash`: the question when a paste's names are taken (Cancel / Keep Both / Merge with a “Files with the same name” combo row; files alone: Skip / Replace / Rename) | yes |
 | `ui/dialogs.rs` | Add disk, remove disk, disk properties, preferences, name prompt, confirm, about | yes |
-| `ui/roostprops.rs` | **Temporary** (roost-props): `win.import-properties` (folder on screen) and `win.import-properties-selected` (one folder selected), the chooser, the Import Stopped dialog (Copy List) | yes |
+| `ui/roostprops.rs` | **Temporary** (roost-props): `win.import-properties` (folder on screen) and `win.import-properties-selected` (one folder selected), the chooser, the result dialog when something was skipped or nothing found (Copy List) | yes |
 | `ui/test_hook.rs` | `CATALOGGER_TEST` script runner + window snapshots | yes |
 
 The non-GTK modules carry the unit tests (`cargo test`, 57 tests, temp dirs; the attribute tests need a filesystem
@@ -299,9 +300,11 @@ the catalog entry at that path with the same size (not if both hashes are
 known and differ), else a file of that size under the folder whose BLAKE3
 equals `content_hash` (hashed now when not stored; its subtitles then take
 its name). The folders named are synced first when the disk is attached.
-Anything not found, a subtitle missing from the export, a different file
-where a subtitle goes, or subtitles with the disk away stop the import before
-anything changes. Subtitles are copied to a hidden name and hard-linked to
+A file not found is skipped; a subtitle missing from the export or a different
+file where it goes skips only that subtitle; with the disk away subtitles wait
+(`Summary::waiting`) and the marks are still written. All are listed in
+**Properties Imported**; when no file is found, **Nothing Imported** and
+nothing changes. Importing again changes only what is still missing. Subtitles are copied to a hidden name and hard-linked to
 theirs (never over a file; all taken back if one fails), their folders
 synced; then tags (joined, made with the next colour), sources (Roost's
 wins) and notes (Roost's note, `Timeline` lines `m:ss.t  text`, `Comments`

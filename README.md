@@ -182,9 +182,10 @@ even when the disk sits in a drawer. Files open once their disk is attached.
 - **Import File Properties…** (temporary, to be removed): in a folder's
   menu, reads what Roost's **Export file properties…** wrote for that folder
   and gives each file its tags, source and note, with Roost's timeline under
-  the note, and puts its subtitles beside it (`film.srt`). Every file of the
-  export must be found under the folder, or nothing changes and a list says
-  which were not.
+  the note, and puts its subtitles beside it (`film.srt`). Files not found
+  under the folder are skipped and listed (Copy List); importing again once
+  they are back fills in only what was missing. With the disk away, the
+  tags, sources and notes are imported and the subtitles wait for it.
 - **Several windows** (Ctrl+N, the main menu, or the desktop icon's menu):
   each with a catalog of its own, so two catalogs are open at once. A
   catalog open in one window is brought to the front instead of opening
@@ -310,13 +311,16 @@ even when the disk sits in a drawer. Files open once their disk is attached.
   is selected. It shows a preview, size, items inside, date, location, the disk
   and whether it is attached, why a folder is not indexed, and identical
   copies. Several items selected show their count and total size.
-- **Tags**: coloured tags on files and folders, set in the inspector. Type a
-  name and press Enter to add a tag (it is made if new). Click an offered tag
-  to add it, or × to take one off. With several items selected, a tag on only
-  some of them shows "1 of 4", and + puts it on the rest. Tags are kept
-  in the catalog, so they work with the disk away. Tags sit side by side in the
-  inspector; past twelve offered tags, **Show All** lists the rest. Tagged
-  items show up to five dots, then "+N".
+- **Tags**: coloured tags on files and folders, set in the inspector's
+  **Add a tag** field. Clicking it lists the tags used last (Recent, kept per
+  catalog); typing lists the tags whose name has the text, and **Create
+  “…”** when none has that name. Click one, or Down/Up and Enter; Enter alone
+  puts on the tag typed (made if new); Escape closes the list. × takes a tag
+  off. Click a tag's name to search for it; right click it for Add to
+  Search, Search Without, Search in New Tab and Take Off. With several items
+  selected, a tag on only some of them shows "1 of 4", and + puts it on the
+  rest. Tags are kept in the catalog, so they work with the disk away.
+  Tagged items show up to five dots, then "+N".
 - **Tags page**: the sidebar's **Tags** row opens a page listing every tag
   with its colour and how many items carry it, filtered by name and sorted by
   name or use. Tags are chosen as files are; their menu (right click or ⋮)

@@ -5,6 +5,11 @@ owner says so; then move what is built into the main docs and delete the plan.
 
 Waiting for the owner's word: none.
 
+Built on 2026-12-16 after 1.2.1: Import File Properties imports the files
+found and lists the rest (defaults below); then the inspector's tags: a
+chip's name searches its tag (right click: more searches), and the Add list
+gave way to the tag field's list (Recent on focus, matches while typing).
+
 Built on 2026-12-16 after 1.1.0: locations in any order by dragging, and
 Undo/Redo of file operations (Ctrl+Z), both with the answers the owner
 agreed (below).
@@ -75,6 +80,14 @@ Each was built with the default shown; the owner may still decide otherwise.
 | Tags menu: This Location too, or This Folder only? | Both |
 | Tags menu: a ticked tag with none there | Listed with 0 |
 | Tags menu: items in hidden folders when Show Hidden Files is off | Not counted, as the search |
+| Import File Properties: a different file where a subtitle goes | Only the subtitle is skipped; its file's properties are imported |
+| Import File Properties: disk away with subtitles | Tags, sources and notes imported; the subtitles wait for the disk |
+| Import File Properties: result with skips | A dialog with the list and Copy List (a toast when nothing was skipped) |
+| Inspector tag chip: scope of its search | All Locations, as other tag links |
+| Inspector tag chip: a right-click menu besides the click | Yes (Search for, Add to Search, Search Without, Search in New Tab, Take Off) |
+| Tag field: how many recent tags, kept where | Eight, per catalog (`settings.json`), filled up with the most used |
+| Tag field: what counts as used | Put on from the field or a chip's + / Put on All; not copies, merges or imports |
+| Tag field: Enter with no row chosen | As before: the tag of that name, or a new one |
 | The word for what the catalog holds | Location (Source is the download address) |
 | Locations: attached / not attached | Kept |
 | The search column Location, the inspector's Location and Disk rows | Folder; Folder and Location (the inspector's Location row showed the folder an item is in, not a full path) |

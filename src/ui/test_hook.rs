@@ -147,6 +147,9 @@ pub fn start(app: &Rc<App>) {
                 }
                 "open" => app.open_catalog(PathBuf::from(arg)),
                 "new" => app.create_catalog(PathBuf::from(arg)),
+                // As Open Catalog… and New Catalog… after their chooser.
+                "opencatalog" => app.open_catalog_from_menu(PathBuf::from(arg)),
+                "newcatalog" => app.create_catalog_from_menu(PathBuf::from(arg)),
                 "add" => {
                     let mut parts = arg.split('|');
                     let path = parts.next().unwrap_or_default();
@@ -200,9 +203,47 @@ pub fn start(app: &Rc<App>) {
                 "scope" => app.br.search_scope.set_selected(arg.parse().unwrap_or(0)),
                 "hidden" => app.set_hidden_excluded(arg == "1", || {}),
                 "backup" => app.back_up_into(PathBuf::from(arg)),
+                // The Identical Files page: scroll so set N is at the top,
+                // click set N's Keep Selected, print the set at the top.
+                "dupescroll" | "dupekeep" | "dupetop" => {
+                    let w = &app.br.dupes_page;
+                    let mut sets = Vec::new();
+                    let mut c = w.sets.first_child();
+                    while let Some(x) = c {
+                        c = x.next_sibling();
+                        sets.push(x);
+                    }
+                    let n: usize = arg.parse().unwrap_or(0);
+                    let adj = w.scroller.vadjustment();
+                    let inner = w.scroller.child().unwrap();
+                    let y_of = |g: &gtk::Widget| g.compute_point(&inner, &gtk::graphene::Point::new(0.0, 0.0)).map_or(0.0, |p| p.y() as f64);
+                    match cmd {
+                        "dupescroll" => {
+                            if let Some(g) = sets.get(n) {
+                                // The viewport's own place, shifted by the scroll.
+                                adj.set_value(adj.value() + y_of(g));
+                            }
+                        }
+                        "dupekeep" => {
+                            let b = sets.get(n).and_then(|g| {
+                                let st = app.state.borrow();
+                                st.review.as_ref()?.groups.values().find(|r| r.widget.upcast_ref::<gtk::Widget>() == g).map(|r| r.keep_button.clone())
+                            });
+                            if let Some(b) = b {
+                                b.grab_focus();
+                                b.emit_clicked();
+                            }
+                        }
+                        _ => {
+                            let top = sets.iter().position(|g| y_of(g) + g.height() as f64 > 1.0);
+                            let name = top.and_then(|i| sets[i].downcast_ref::<adw::PreferencesGroup>().map(|g| g.title().to_string()));
+                            eprintln!("catalogger: dupes {} sets, scroll {:.0}, top #{:?} {:?}", sets.len(), adj.value(), top, name);
+                        }
+                    }
+                }
                 "keepall" => {
                     // As the all-sets button is clicked (its bar replaces it).
-                    let b = app.state.borrow().review.as_ref().and_then(|r| r.all_button.clone());
+                    let b = app.state.borrow().review.as_ref().map(|_| app.br.dupes_page.all_button.clone());
                     match b {
                         Some(b) => b.emit_clicked(),
                         None => app.confirm_keep_all(),
@@ -306,7 +347,7 @@ pub fn start(app: &Rc<App>) {
                     // Keep copy N of the first open set of identical files, trash the others.
                     let set = app.state.borrow().catalog.as_ref().and_then(|c| crate::db::dupe_sets(&c.conn, None).ok()).and_then(|s| s.into_iter().next());
                     if let Some(set) = set {
-                        app.keep_one(set, arg.parse().unwrap_or(0), None);
+                        app.keep_one(set, arg.parse().unwrap_or(0));
                     }
                 }
                 "drop" => {
@@ -350,7 +391,8 @@ pub fn start(app: &Rc<App>) {
                 "customthumb" => {
                     let rows: Vec<_> = app.selected_rows().into_iter().filter(|r| r.id.is_some()).collect();
                     let p = std::path::PathBuf::from(arg);
-                    app.set_custom_thumb(rows, move || crate::thumbs::from_picture_file(&p));
+                    let size = app.thumb_size();
+                    app.set_custom_thumb(rows, move || crate::thumbs::from_picture_file(&p, size));
                 }
                 "tab" => match arg {
                     "new" => app.new_tab(),
@@ -515,6 +557,65 @@ pub fn start(app: &Rc<App>) {
                 "pathbar" => {
                     let shown = app.br.path_row.is_visible() && app.br.path_scroller.is_visible();
                     eprintln!("catalogger: path bar {}", if shown { "shown" } else { "hidden" });
+                }
+                "toastbutton" => {
+                    // Clicks the button labelled `arg` of a toast on screen.
+                    fn find(w: &gtk::Widget, label: &str) -> Option<gtk::Button> {
+                        if let Some(b) = w.downcast_ref::<gtk::Button>()
+                            && b.label().is_some_and(|l| l == label)
+                        {
+                            return Some(b.clone());
+                        }
+                        let mut c = w.first_child();
+                        while let Some(child) = c {
+                            if let Some(b) = find(&child, label) {
+                                return Some(b);
+                            }
+                            c = child.next_sibling();
+                        }
+                        None
+                    }
+                    match find(app.toasts.upcast_ref(), arg) {
+                        Some(b) => b.emit_clicked(),
+                        None => eprintln!("catalogger: no toast button {arg}"),
+                    }
+                }
+                "clipboard" => {
+                    // Prints the clipboard's text (a moment later: read async).
+                    app.window.clipboard().read_text_async(None::<&gtk::gio::Cancellable>, |r| {
+                        println!("catalogger: clipboard {:?}", r.ok().flatten().map(|t| t.to_string()));
+                    });
+                }
+                "menu" => {
+                    // `menu:Y` (the empty space's menu) or `menu:Y,item`, at
+                    // x = 300, y = Y in the file view; prints whether it
+                    // scrolls once shown.
+                    let (y, which) = arg.split_once(',').unwrap_or((arg, ""));
+                    let w: gtk::Widget = if app.br.grid_scroller.is_mapped() { app.br.grid_scroller.clone().upcast() } else { app.br.list_scroller.clone().upcast() };
+                    app.popup_menu(&w, 300.0, y.parse().unwrap_or(0.0), which == "item");
+                    glib::timeout_add_local_once(Duration::from_millis(800), move || {
+                        let mut stack: Vec<gtk::Widget> = vec![w];
+                        let mut found = false;
+                        while let Some(x) = stack.pop() {
+                            if let Ok(sw) = x.clone().downcast::<gtk::ScrolledWindow>()
+                                && sw.is_mapped()
+                                && sw.ancestor(gtk::PopoverMenu::static_type()).is_some()
+                            {
+                                let a = sw.vadjustment();
+                                println!("catalogger: menu contents {} shown {} scrolls {}", a.upper(), a.page_size(), a.upper() > a.page_size() + 0.5);
+                                found = true;
+                                break;
+                            }
+                            let mut c = x.first_child();
+                            while let Some(ch) = c {
+                                c = ch.next_sibling();
+                                stack.push(ch);
+                            }
+                        }
+                        if !found {
+                            println!("catalogger: menu not shown");
+                        }
+                    });
                 }
                 "rows" => {
                     // The list held: rows, where the band is, ids listed twice, the header.

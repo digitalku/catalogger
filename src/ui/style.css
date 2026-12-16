@@ -186,3 +186,12 @@ progressbar.load-line progress {
 .rating-stars { color: @accent_color; letter-spacing: 1px; }
 .rating-row button.star { min-width: 24px; min-height: 24px; padding: 2px; }
 .rating-row button.star.star-lit { color: @accent_color; }
+
+/* The list's Compact zoom (ui/zoom.rs): smaller text, tighter rows. */
+columnview.compact > listview > row > cell {
+  padding-top: 1px;
+  padding-bottom: 1px;
+}
+columnview.compact > listview > row > cell label {
+  font-size: 0.85em;
+}

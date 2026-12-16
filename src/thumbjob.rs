@@ -18,6 +18,9 @@ pub struct ThumbItem {
     /// Where the file is now.
     pub path: PathBuf,
     pub kind: Kind,
+    /// Has a thumbnail already: made again only if it is smaller than the
+    /// job's size (Make All Thumbnails after Large Thumbnails is turned on).
+    pub remake: bool,
 }
 
 /// A folder on screen whose cover may lack thumbnails (`ui/covers.rs`):
@@ -45,6 +48,8 @@ pub struct ThumbJob {
     /// Folders whose covers get the thumbnails they lack, after `items`.
     pub covers: Vec<CoverFolder>,
     pub cover_rules: CoverRules,
+    /// `thumbs::SIZE`, or `thumbs::LARGE` with Large Thumbnails on.
+    pub size: u32,
     pub cancel: Arc<AtomicBool>,
     /// While set, the job waits between items (a disk job yields to the
     /// folder on screen).
@@ -103,7 +108,7 @@ pub fn cover_items(conn: &rusqlite::Connection, folders: &[CoverFolder], rules: 
                 .filter_map(|(entry_id, path)| {
                     let name = path.rsplit('/').next().unwrap_or(&path);
                     let kind = wanted(name, rules.pictures, rules.videos)?;
-                    Some(ThumbItem { volume_id: f.volume_id, entry_id, path: crate::ops::abs_path(&f.root, &path), kind })
+                    Some(ThumbItem { volume_id: f.volume_id, entry_id, path: crate::ops::abs_path(&f.root, &path), kind, remake: false })
                 })
                 .take(4 - have),
         );
@@ -154,7 +159,7 @@ fn run_items(
             break;
         }
         let results: Vec<(&ThumbItem, Option<thumbs::Thumb>)> =
-            pool.install(|| chunk.par_iter().map(|it| (it, thumbs::make(&it.path, it.kind))).collect());
+            pool.install(|| chunk.par_iter().filter_map(|it| make_item(job, it).map(|t| (it, t))).collect());
         conn.execute_batch("BEGIN")?;
         for (it, thumb) in results {
             let has = match thumb {
@@ -188,14 +193,37 @@ fn run_items(
     Ok(())
 }
 
-/// Every file of a disk still without a thumbnail, for Make All Thumbnails.
-pub fn disk_items(conn: &rusqlite::Connection, volume_id: i64, root: &std::path::Path, pictures: bool, videos: bool) -> Vec<ThumbItem> {
-    db::thumb_todo(conn, volume_id)
+/// The thumbnail of one item: `None` when it is left as it is (one big
+/// enough already), `Some(None)` when it cannot be made.
+fn make_item(job: &ThumbJob, it: &ThumbItem) -> Option<Option<thumbs::Thumb>> {
+    if it.remake {
+        let small = [crate::catalog::THUMB_JPEG, crate::catalog::THUMB_PNG]
+            .iter()
+            .filter_map(|k| job.catalog.thumb_path(it.volume_id, it.entry_id, *k))
+            .find(|p| p.exists())
+            .is_some_and(|p| thumbs::needs_bigger(&p, job.size));
+        // A picture no bigger than the usual size gains nothing (its
+        // thumbnail was scaled up to it).
+        let tiny = it.kind == Kind::Picture && image::image_dimensions(&it.path).is_ok_and(|(w, h)| w.max(h) <= thumbs::SIZE);
+        if !small || tiny {
+            return None;
+        }
+        // One that cannot be made bigger keeps the one it has.
+        return thumbs::make(&it.path, it.kind, job.size).map(Some);
+    }
+    Some(thumbs::make(&it.path, it.kind, job.size))
+}
+
+/// Every file of a disk still without a thumbnail, for Make All Thumbnails;
+/// with `remake`, also those with one made (not chosen), which the job
+/// makes again if smaller than its size.
+pub fn disk_items(conn: &rusqlite::Connection, volume_id: i64, root: &std::path::Path, pictures: bool, videos: bool, remake: bool) -> Vec<ThumbItem> {
+    db::thumb_todo(conn, volume_id, remake)
         .unwrap_or_default()
         .into_iter()
-        .filter_map(|(entry_id, path, name)| {
+        .filter_map(|(entry_id, path, name, has)| {
             let kind = wanted(&name, pictures, videos)?;
-            Some(ThumbItem { volume_id, entry_id, path: crate::ops::abs_path(root, &path), kind })
+            Some(ThumbItem { volume_id, entry_id, path: crate::ops::abs_path(root, &path), kind, remake: has != 0 })
         })
         .collect()
 }
@@ -238,10 +266,10 @@ mod tests {
     #[test]
     fn makes_and_stores_failures() {
         let (_tmp, cat, conn, v, disk) = setup();
-        let items = disk_items(&conn, v, &disk, true, true);
+        let items = disk_items(&conn, v, &disk, true, true, false);
         assert_eq!(items.len(), 2, "the text file is not wanted");
         let (tx, rx) = async_channel::unbounded();
-        let job = ThumbJob { catalog: cat.clone(), items, covers: Vec::new(), cover_rules: CoverRules::default(), cancel: Arc::default(), pause: Arc::default() };
+        let job = ThumbJob { catalog: cat.clone(), items, covers: Vec::new(), cover_rules: CoverRules::default(), size: thumbs::SIZE, cancel: Arc::default(), pause: Arc::default() };
         let ThumbMsg::Done { made, cancelled } = run(&job, &tx).unwrap() else { panic!() };
         assert_eq!((made, cancelled), (1, false));
         let a = db::entry_by_path(&conn, v, "a.jpg").unwrap().unwrap();
@@ -254,15 +282,41 @@ mod tests {
         }
         assert_eq!(seen, 2);
         // Nothing left to do on the next visit.
-        assert!(disk_items(&conn, v, &disk, true, true).is_empty());
+        assert!(disk_items(&conn, v, &disk, true, true, false).is_empty());
+    }
+
+    #[test]
+    fn large_thumbnails_remake_the_usual_ones_only() {
+        let (_tmp, cat, conn, v, disk) = setup();
+        image::RgbImage::from_pixel(1200, 900, image::Rgb([9, 9, 9])).save(disk.join("big.jpg")).unwrap();
+        let root = db::entry_by_path(&conn, v, "").unwrap().unwrap().id;
+        db::upsert_entry(&conn, v, Some(root), "big.jpg", "big.jpg", KIND_FILE, 1, None, 1).unwrap();
+        let run_with = |size: u32, remake: bool| {
+            let items = disk_items(&conn, v, &disk, true, true, remake);
+            let (tx, _rx) = async_channel::unbounded();
+            let job = ThumbJob { catalog: cat.clone(), items, covers: Vec::new(), cover_rules: CoverRules::default(), size, cancel: Arc::default(), pause: Arc::default() };
+            let ThumbMsg::Done { made, .. } = run(&job, &tx).unwrap() else { panic!() };
+            made
+        };
+        let dims = |name: &str| {
+            let e = db::entry_by_path(&conn, v, name).unwrap().unwrap();
+            image::image_dimensions(cat.thumb_path(v, e.id, e.has_thumb).unwrap()).unwrap()
+        };
+        assert_eq!(run_with(thumbs::SIZE, false), 2);
+        assert_eq!(dims("big.jpg"), (256, 192));
+        // Turned on: only the 256 px one is made again (the 40 px picture's
+        // thumbnail is as big as it gets).
+        assert_eq!(run_with(thumbs::LARGE, true), 1);
+        assert_eq!(dims("big.jpg"), (512, 384));
+        assert_eq!(run_with(thumbs::LARGE, true), 0, "nothing more to do");
     }
 
     #[test]
     fn cancel_is_honoured() {
         let (_tmp, cat, conn, v, disk) = setup();
-        let items = disk_items(&conn, v, &disk, true, true);
+        let items = disk_items(&conn, v, &disk, true, true, false);
         let (tx, _rx) = async_channel::unbounded();
-        let job = ThumbJob { catalog: cat, items, covers: Vec::new(), cover_rules: CoverRules::default(), cancel: Arc::new(AtomicBool::new(true)), pause: Arc::default() };
+        let job = ThumbJob { catalog: cat, items, covers: Vec::new(), cover_rules: CoverRules::default(), size: thumbs::SIZE, cancel: Arc::new(AtomicBool::new(true)), pause: Arc::default() };
         let ThumbMsg::Done { made, cancelled } = run(&job, &tx).unwrap() else { panic!() };
         assert_eq!((made, cancelled), (0, true));
         assert_eq!(db::entry_by_path(&conn, v, "a.jpg").unwrap().unwrap().has_thumb, 0);

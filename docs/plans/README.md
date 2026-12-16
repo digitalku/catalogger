@@ -3,9 +3,16 @@
 Features agreed with the owner but **not built**. Build one only when the
 owner says so; then move what is built into the main docs and delete the plan.
 
-None waiting.
+Waiting for the owner's word: none.
 
-Built on 2026-12-13: the grid divider, star ratings, custom
+Built on 2026-12-16 (last): the view follows file operations again (a
+regression of that day, fixed) and Open Catalog in a new window. Built on 2026-12-16 (later): each catalog keeps its own settings
+(`settings.json`), search keeps its own view, a bigger grid and smaller
+list (with Large Thumbnails), the Location column as wide as its text, and
+Identical Files as a page. Built on 2026-12-16: words in the folders above in search, more telling
+search results (type chips left for later), Copy Path easier to find,
+right-click menus at their full size, and nothing forgotten until Clean Up
+Catalog (with Move to Trash at once and Undo). Built on 2026-12-15: faster Keep Selected. Built on 2026-12-14: search results by relevance. Built on 2026-12-13: the grid divider, star ratings, custom
 thumbnails, folder covers, smoother loading, several windows, Clean Up
 Catalog, New File, Copy/Paste with other apps, Source, merging folders and
 Import File Properties (temporary, with Roost Electron's export); their open
@@ -31,7 +38,7 @@ Each was built with the default shown; the owner may still decide otherwise.
 | Subfolder files: path order or by name across subfolders? | Path order (each subfolder's files together; by name over a disk needs a new index) |
 | Thumbnails of long lists | First 300, then the rows in view (+200) when scrolling stops |
 | A `type:` search term | No; the filter button applies to search |
-| Tabs: remembered for next time? | Yes, per catalog folder, in `settings.json` on this machine |
+| Tabs: remembered for next time? | Yes, in the catalog folder's `settings.json` (on this machine until 2026-12-16) |
 | Tabs: what Ctrl+T opens | A copy of the current place |
 | Ctrl+Enter | Open in New Tab (not Open With) |
 | Closing the last tab | Not possible |
@@ -47,7 +54,12 @@ Each was built with the default shown; the owner may still decide otherwise.
 | Inspector width remembered? | No (`AdwOverlaySplitView` has no handle); 260–340 px |
 | Exclude from the menu: default scope | Only this folder (path pattern); every folder of its name is the other choice |
 | Exclude: an "every disk" scope, Undo, inspector button, key? | None of them; Preferences has every-disk patterns |
-| Search with more than 2,000 matches: which are listed? | The first 2,000 found, sorted by name |
+| Search with more than 2,000 matches: which are listed? | The best 2,000 by rank (relevance, 2026-12-14); the first 2,000 found when there is nothing to rank by |
+| Search order: `Wallpapers` as the word `wallpaper` | Yes (trailing `s` / `es`), from rank 3 on |
+| Search order: folders before files | At every rank |
+| Search order: bands | One, "Other Matches · N", after the exact matches |
+| Search order: a switch back to name order | No |
+| Search order: one-letter words | The first 20,000 found, ranked (ranking all took 0.7 s) |
 | Where the loading spinner sits | Header (search bar for search); a spinner page when the place changed |
 | Schema v6 (`ext` column) | Yes, migrated on open on a worker with a dialog |
 | Stall timer kept in the code | Yes, `CATALOGGER_STALLS=1` |
@@ -55,10 +67,10 @@ Each was built with the default shown; the owner may still decide otherwise.
 | Patterns from the settings: ask first? | Yes, when they match indexed folders |
 | Search: pause before searching | 1 s (the owner's choice); Enter at once |
 | Search: fewest characters while typing | 2 |
-| Search In: default, kept where | All Disks; on this machine (`settings.json`) |
+| Search In: default, kept where | All Disks; with the catalog (its `settings.json`) |
 | This Folder includes subfolders? | Yes |
 | Preferences layout | Two pages: This Catalog, Application |
-| Zoom levels | Grid four (Small, Medium, Large, Extra Large), list three; per machine |
+| Zoom levels | Grid six (Small, Medium, Large, Extra Large, Huge, Giant), list four (Compact, Small, Medium, Large); per catalog, saved by name |
 | Long lists: page sizes, when the next | First 1,000, then 2,000; within about two screens of the end |
 | Select All in a list not fully loaded | Loads the rest first; asks above 50,000 rows |
 | Search results paged too? | No, the first 2,000 |
@@ -66,7 +78,7 @@ Each was built with the default shown; the owner may still decide otherwise.
 | Exclude Hidden Folders in catalogs made before it | Off until switched on (asks first); on in new catalogs |
 | Hidden files too? Per disk? | No, folders only, every disk |
 | Identical Files: the copy kept unless another is chosen | The one modified longest ago (the owner's choice, 2026-12-13; it was the newest before; equal times: the one cataloged first) |
-| Show Hidden Files: kept where, keys | On this machine; Ctrl+H, the folder menu, Preferences → Application |
+| Show Hidden Files: kept where, keys | With the catalog; Ctrl+H, the folder menu, Preferences → This Catalog → View |
 | Search and subfolder contents hide hidden files too? | Yes, and what is inside hidden folders |
 | Open With: the Flatpak permission | Added (`--talk-name=org.freedesktop.Flatpak`, `host-os:ro`, `host-etc:ro`) |
 | Open With: Always use at first, defaults per type, kept where | Off; per content type; on this machine; the system's defaults untouched |
@@ -78,9 +90,12 @@ Each was built with the default shown; the owner may still decide otherwise.
 | WAL limit; the slimmer ext index | 64 MB; replaced (schema v7) after measuring |
 | Replaced databases kept on restore | The last three, dated |
 | Operations started while one runs; time left; notification | Wait in line; after 3 s; when it took over 10 s and the window is not focused |
+| Keep Selected: a switch to compare every copy byte for byte | Yes, Preferences → This Catalog → Identical Files, off |
+| Keep Selected: the stored inode in the check | Yes, where stored (copies made by Catalogger have none: size and mtime only) |
+| Keep Selected: copies on network disks | Always compared byte for byte |
 | Identical Files: sets per page, the all-sets button | 100 sets (the owner's choice); asks first with count and size |
 | Exclude from the scan box stops the scan going in | Yes, at once |
-| Move to Trash: ask even with no tags or notes; "Don't ask again"; Enter | Always asks; no such switch; Enter is Move to Trash |
+| Move to Trash: ask first? | No, at once with a toast and Undo (the owner's choice, 2026-12-16), even for many items or big folders; Delete Permanently still asks |
 | Note: Escape saves or throws away what was typed? | Saves and leaves (nothing typed is lost) |
 | Note on several items: ask first, or Undo? | A toast with Undo (8 s) |
 | Inspector: offered tags before "Show All" | 12 |
@@ -101,13 +116,16 @@ Each was built with the default shown; the owner may still decide otherwise.
 | Custom thumbnails: drag a picture onto the inspector; a key | Neither |
 | Folder covers: look | Pictures over the folder icon's front (as Dolphin); one fills it, two to four in a 2×2; one at the smallest zoom |
 | Folder covers: which pictures; make missing ones | Own newest first, then subfolders in path order; yes, after the folder's own, for up to 200 folders on screen |
-| Folder covers: list view; switch | Plain icon; Preferences → Application → Folder Covers, on |
+| Folder covers: list view; switch | Plain icon; Preferences → This Catalog → View → Folder Covers, on |
 | Loading: a line at the top, "Loading more…" pill, thumbnails fade in | Yes, yes (bottom of the list), yes; none with the system's animations off |
 | Loading: first rows before the rest (two-step `set_rows`) | Left out after measuring (opening already under 100 ms) |
 | Several windows: what a new one shows; the same catalog twice | The welcome page; not allowed (its window comes to the front) |
-| Several windows: Open Catalog when this window has one | Opens here, as before; Open in New Window (recent rows) keeps both |
+| Several windows: Open Catalog when this window has one | A new window (the owner's wish, 2026-12-16); New Catalog… and the toast's Open Catalog too; on the start page it opens there |
+| Open Catalog: another catalog in this window | Close Catalog first, then the start page; no extra item |
+| Open Catalog: reopen every window's catalog at the next start | No; one window with the start page |
+| A panic in a callback: caught so the window carries on? | No; it stays loud, the tests catch it |
 | Several windows: reopen them all next start; scans in two at once | No; allowed |
-| Several windows: shared settings | Recent catalogs, tabs, backups, apps, Preferences; view, zoom, inspector, hidden files and size stay per window |
+| Several windows: shared settings | Recent catalogs, backups, apps, Search While Typing; what belongs to the catalog (views, zoom, columns, inspector, hidden files, covers, Search In, tabs) goes with its window's catalog; size per window |
 | Several windows: closing one while its operation runs | Asks (Keep Window / Stop and Close) |
 | Clean Up Catalog: name, where | Clean Up Catalog (the owner's choice); Preferences → This Catalog → Maintenance, not the main menu |
 | Clean Up Catalog: ask first; run by itself | Yes, with the space it needs; never, a toast offers it after Remove Disk or Exclude from Index (≥ 50 MB and a quarter unused) |
@@ -120,7 +138,7 @@ Each was built with the default shown; the owner may still decide otherwise.
 | Copy/Cut in Catalogger usable in Files? | Yes (desktop clipboard too) |
 | After pasting files cut in Files, empty the clipboard? | Yes, as Files does |
 | Source: name | Source |
-| Source: the list column at first | Hidden; the Columns menu (list header right click, folder menu) turns it and the others on, per window |
+| Source: the list column at first | Hidden; the Columns menu (list header right click, folder menu) turns it and the others on, per catalog |
 | Source: what the cell shows | The site (`example.com`) as a link that opens with a click; the whole address in the tooltip; other text as it is |
 | Source: filled from the file's attributes | Yes, by every scan (measured cheap: 0.9 µs a file), folder sync and Catalogger's file operations; not on network/FUSE disks |
 | Source: origin or the page (referrer) | The origin, the page when there is none; then Windows' `HostUrl` / `ReferrerUrl` |
@@ -149,6 +167,47 @@ Each was built with the default shown; the owner may still decide otherwise.
 | File properties: files with nothing to import | Still counted as not found |
 | File properties: disk away | Tags, notes and sources only when the export has no subtitles; otherwise stops and names the disk |
 | File properties: an ADR in Roost | ADR-0081, marked temporary, not parity |
+| Words in folders above: always on, or a switch / `name:` field? | Always on with two words or more; no switch |
+| Words in folders above: the disk's name counts? | No (a `disk:` field would be a plan of its own) |
+| Words in folders above: `-word` leaves out what is inside such a folder? | Yes |
+| Words in folders above: "kos in Pajak" before the Other Matches band? | Yes (rank 3) |
+| Words in folders above: the matching folder bold in Location? | Yes (with the results look) |
+| Search results: grid line | Where it is (folders; the disk at the top) instead of the size |
+| Search results: bold matches in folder views when filtered? | No, search only |
+| Search results: Location second, even if columns were moved? | Second when the window opens; moving it by hand holds |
+| Search results: disks away | Drive emblem only, not dimmed |
+| Search results: count every match past the limit | Yes, after the list shows ("Best 2,000 of 48,213") |
+| Search results: type chips | Not built; the filter button covers it |
+| Copy Path: where in the item menu; inspector button | With Cut and Copy; yes, beside Location |
+| Ctrl+Shift+C with nothing selected | The open folder's path |
+| Copy Path of a disk away | Its last path; the toast says "(disk not attached)" |
+| Path bar crumbs: right-click menu | Open in New Tab, Copy Path, Show in Files |
+| Right-click menus: where | Beside the click, top at the click |
+| Gone items: Clean Up forgets those still in the Trash too? | Yes |
+| Gone items: Delete Permanently parks? | No |
+| Gone items: a file moved outside found elsewhere on the disk | Yes, by name, size and mtime when exactly one parked file matches |
+| Gone items: Clean Up offered past how many? | 20,000 |
+| Gone items: found by search? | No; nothing lists them |
+| Move to Trash: Undo | In the toast (8 s), puts the items back from the Trash |
+| Gone items: renamed outside within one scan | `carry_marks` kept (it matches by kind, size and mtime, any name); parking catches the rest |
+| Catalog settings: a file or `meta` rows? | A file, `settings.json` (the owner's wish) |
+| Catalog settings: which | Views, zoom, columns and widths, inspector, hidden files, covers, Search In, the Tags rule, tabs; Search While Typing, window size, backup folders and apps stay on the machine |
+| Catalog settings: Show Hidden Files, Folder Covers, Search In in Preferences | Moved to This Catalog → View |
+| Catalog settings: a restore brings back the backup's? | No; the backup holds a copy |
+| Catalog settings: "use these for all catalogs" | No |
+| Search view: Show Subfolder Contents counts as folders? | Yes |
+| Search view: its own zoom? | No, one zoom per view type |
+| Search view: items of tags chosen on the Tags page | The search view (it is a search) |
+| Zoom: sizes above Extra Large; below Small | Huge 380 px and Giant 520 px; Compact (small text, tight rows) |
+| Zoom: Large Thumbnails | A catalog switch, off (512 px, about four times the space); Make All Thumbnails makes the 256 px ones again (not those of pictures no bigger) |
+| Zoom: a slider? | No, steps |
+| Location column: fitted up to; Name too | 1,500 px; Name up to 600 px |
+| Location column: cut where | At the start ("… › Pajak › Kos") |
+| Location column: dragged widths | Kept per catalog; Reset Column Widths in the Columns menu |
+| Location column: folder views | Name fills the width, as before |
+| Identical Files: a page, a window of its own too? | A page like Tags, a history place; no window |
+| Identical Files: a set kept | Leaves at once; the view stays, the next set takes its place |
+| Identical Files: the sidebar row while it shows | Selected, as the Tags row |
 
 ## Ideas mentioned, not planned
 

@@ -1,5 +1,6 @@
 mod apps;
 mod catalog;
+mod catalog_settings;
 mod config;
 mod db;
 mod dupes;
@@ -8,6 +9,7 @@ mod filetype;
 mod mounts;
 mod ops;
 mod query;
+mod rank;
 mod roostprops; // roost-props (temporary)
 mod scanner;
 mod sources;

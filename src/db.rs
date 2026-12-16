@@ -1,6 +1,7 @@
 //! The index: disks ("volumes"), their excluded-folder patterns, and one row
 //! per file or folder, searchable by name through an FTS5 trigram index.
 
+use rusqlite::functions::FunctionFlags;
 use rusqlite::{Connection, OptionalExtension, Row, params};
 use std::path::Path;
 
@@ -18,7 +19,7 @@ pub fn is_dir_kind(kind: i64) -> bool {
     kind == KIND_DIR || kind == KIND_EXCLUDED
 }
 
-pub const SCHEMA_VERSION: i64 = 11;
+pub const SCHEMA_VERSION: i64 = 12;
 
 /// Folders listed but never indexed in a new catalog. The owner can remove them.
 pub const DEFAULT_EXCLUDES: &[&str] = &[
@@ -378,6 +379,44 @@ fn migrate(conn: &Connection) -> Result<()> {
              COMMIT;",
         )?;
     }
+    if version < 12 {
+        // Items gone from their disk (trashed, deleted or moved outside, or
+        // excluded) wait here with what the catalog knew about them until
+        // Clean Up Catalog, and get it back if they return (`park`,
+        // `unpark`). Their thumbnail files stay under `old_id`.
+        conn.execute_batch(
+            "BEGIN;
+             CREATE TABLE gone (
+               id INTEGER PRIMARY KEY,
+               old_id INTEGER NOT NULL,
+               volume_id INTEGER NOT NULL REFERENCES volumes(id) ON DELETE CASCADE,
+               path TEXT NOT NULL,
+               name TEXT NOT NULL,
+               kind INTEGER NOT NULL,
+               size INTEGER NOT NULL,
+               mtime INTEGER,
+               quick_hash BLOB,
+               content_hash BLOB,
+               inode INTEGER,
+               has_thumb INTEGER NOT NULL,
+               thumb_custom INTEGER NOT NULL,
+               note TEXT,
+               rating INTEGER,
+               source_url TEXT,
+               source_from_file INTEGER,
+               gone_at INTEGER NOT NULL
+             );
+             CREATE INDEX gone_path ON gone (volume_id, path);
+             CREATE INDEX gone_name ON gone (volume_id, name, size);
+             CREATE TABLE gone_tags (
+               gone_id INTEGER NOT NULL REFERENCES gone(id) ON DELETE CASCADE,
+               tag_id INTEGER NOT NULL REFERENCES tags(id) ON DELETE CASCADE,
+               PRIMARY KEY (gone_id, tag_id)
+             );
+             PRAGMA user_version = 12;
+             COMMIT;",
+        )?;
+    }
     Ok(())
 }
 
@@ -594,6 +633,11 @@ pub fn absorb_volume(conn: &Connection, new: i64, old: i64, prefix: &str) -> Res
         params![new, prefix, parent, parts[parts.len() - 1]],
     )?;
     adjust_ancestors(&tx, new, prefix, old_size)?;
+    // Its parked items move along (their thumbnails go with the others).
+    tx.execute(
+        "UPDATE gone SET volume_id = ?1, path = CASE WHEN path = '' THEN ?2 ELSE ?2 || '/' || path END WHERE volume_id = ?3",
+        params![new, prefix, old],
+    )?;
     for (id, p) in excludes(&tx, Some(old))? {
         let np = absorbed_pattern(prefix, &p);
         tx.execute("DELETE FROM excludes WHERE id = ?1", [id])?;
@@ -617,6 +661,7 @@ pub fn set_volume_path(conn: &Connection, id: i64, path: &str) -> Result<()> {
 pub fn remove_volume(conn: &Connection, id: i64) -> Result<()> {
     let tx = write_tx(conn)?;
     tx.execute("DELETE FROM entries WHERE volume_id = ?1", [id])?;
+    tx.execute("DELETE FROM gone WHERE volume_id = ?1", [id])?;
     tx.execute("DELETE FROM excludes WHERE volume_id = ?1", [id])?;
     tx.execute("DELETE FROM volumes WHERE id = ?1", [id])?;
     tx.commit()
@@ -945,6 +990,188 @@ pub fn delete_subtree(conn: &Connection, volume_id: i64, path: &str) -> Result<V
     Ok(thumbs)
 }
 
+/// Parks the rows matching `cond` (on `entries e`, parameters from ?2 on,
+/// ?1 the disk) before they are deleted: each that carries something the
+/// catalog cannot read again from the disk (tags, a note, a rating, a
+/// source, hashes or a thumbnail) goes to `gone`, with its tags, until Clean
+/// Up Catalog. Rows with none of these come back the same from a scan.
+/// Returns how many were parked.
+fn park_where(conn: &Connection, volume_id: i64, cond: &str, extra: &[&dyn rusqlite::ToSql]) -> Result<usize> {
+    let before: i64 = conn.query_row("SELECT coalesce(max(id), 0) FROM gone", [], |r| r.get(0))?;
+    let mut params: Vec<&dyn rusqlite::ToSql> = vec![&volume_id];
+    params.extend_from_slice(extra);
+    let now = now();
+    let n_now = params.len() + 1;
+    params.push(&now);
+    let n = conn.execute(
+        &format!(
+            "INSERT INTO gone (old_id, volume_id, path, name, kind, size, mtime, quick_hash, content_hash, inode,
+                               has_thumb, thumb_custom, note, rating, source_url, source_from_file, gone_at)
+             SELECT e.id, e.volume_id, e.path, e.name, e.kind, e.size, e.mtime, e.quick_hash, e.content_hash, e.inode,
+                    CASE WHEN e.has_thumb IN (1, 3) THEN e.has_thumb ELSE 0 END, e.thumb_custom,
+                    (SELECT text FROM notes WHERE entry_id = e.id), (SELECT stars FROM ratings WHERE entry_id = e.id),
+                    (SELECT url FROM sources WHERE entry_id = e.id), (SELECT from_file FROM sources WHERE entry_id = e.id), ?{n_now}
+             FROM entries e
+             WHERE e.volume_id = ?1 AND ({cond})
+               AND (e.has_thumb IN (1, 3) OR e.quick_hash IS NOT NULL OR e.content_hash IS NOT NULL
+                    OR EXISTS (SELECT 1 FROM entry_tags t WHERE t.entry_id = e.id)
+                    OR EXISTS (SELECT 1 FROM notes n WHERE n.entry_id = e.id)
+                    OR EXISTS (SELECT 1 FROM ratings r WHERE r.entry_id = e.id)
+                    OR EXISTS (SELECT 1 FROM sources o WHERE o.entry_id = e.id))"
+        ),
+        params.as_slice(),
+    )?;
+    if n > 0 {
+        conn.execute(
+            "INSERT OR IGNORE INTO gone_tags (gone_id, tag_id)
+             SELECT g.id, t.tag_id FROM gone g JOIN entry_tags t ON t.entry_id = g.old_id WHERE g.id > ?1",
+            [before],
+        )?;
+    }
+    Ok(n)
+}
+
+/// Parks `path` and everything below it (`park_where`).
+pub fn park_subtree(conn: &Connection, volume_id: i64, path: &str) -> Result<usize> {
+    park_where(conn, volume_id, &subtree_cond(2).replace("path", "e.path"), &[&path])
+}
+
+/// Parks what is below the folder `path`, not the folder itself.
+pub fn park_below(conn: &Connection, volume_id: i64, path: &str) -> Result<usize> {
+    let (lo, hi) = below_range(path);
+    park_where(conn, volume_id, "e.path > ?2 AND e.path < ?3", &[&lo, &hi])
+}
+
+/// Parks the entries of `path` not seen by the scan of `generation`.
+pub fn park_stale(conn: &Connection, volume_id: i64, path: &str, generation: i64) -> Result<usize> {
+    let cond = format!("e.generation < ?3 AND {}", subtree_cond(2).replace("path", "e.path"));
+    park_where(conn, volume_id, &cond, &[&path, &generation])
+}
+
+/// How many items wait in `gone`.
+pub fn gone_count(conn: &Connection) -> Result<i64> {
+    conn.query_row("SELECT count(*) FROM gone", [], |r| r.get(0))
+}
+
+/// Forgets every parked item (Clean Up Catalog).
+pub fn clear_gone(conn: &Connection) -> Result<usize> {
+    conn.execute("DELETE FROM gone_tags", [])?;
+    conn.execute("DELETE FROM gone", [])
+}
+
+/// What `unpark` gave back.
+#[derive(Debug, Default)]
+pub struct Unparked {
+    /// Items that got their tags, notes, hashes or thumbnail back.
+    pub items: usize,
+    /// Of those, items with tags, a note, a rating or a source.
+    pub marked: usize,
+    /// Thumbnail files to rename from a parked id to the new one:
+    /// (volume, old id, new id, `has_thumb`).
+    pub thumbs: Vec<(i64, i64, i64, i64)>,
+}
+
+/// Entries added to `volume_id` since `max_before` (below `path`) that are
+/// items come back: each takes what was parked for it. A parked item
+/// matches at the same path and kind (and for a file or link the same size
+/// and mtime): restored from the Trash, put back, included again.
+/// Otherwise a file matches by name, size and mtime elsewhere on the disk,
+/// when exactly one parked file does: moved outside Catalogger. Tags, note,
+/// rating and source go to the entry where it has none (a typed source
+/// wins over one read from the file), hashes where it has none, and the
+/// thumbnail when no entry uses its old id now (the caller renames the file).
+pub fn unpark(conn: &Connection, volume_id: i64, path: &str, max_before: i64) -> Result<Unparked> {
+    let mut out = Unparked::default();
+    let any: bool = conn.query_row("SELECT EXISTS (SELECT 1 FROM gone WHERE volume_id = ?1)", [volume_id], |r| r.get(0))?;
+    if !any {
+        return Ok(out);
+    }
+    let added: Vec<(i64, String, String, i64, i64, Option<i64>)> = {
+        let mut st = conn.prepare(&format!(
+            "SELECT id, path, name, kind, size, mtime FROM entries WHERE volume_id = ?1 AND id > ?3 AND {}",
+            subtree_cond(2)
+        ))?;
+        st.query_map(params![volume_id, path, max_before], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?, r.get(5)?)))?
+            .collect::<Result<_>>()?
+    };
+    let sized = |kind: i64| kind == KIND_FILE || kind == KIND_LINK;
+    for (id, epath, name, kind, size, mtime) in added {
+        let same_path: Option<i64> = conn
+            .prepare_cached(
+                "SELECT id FROM gone WHERE volume_id = ?1 AND path = ?2 AND kind = ?3
+                   AND (?4 = 0 OR (size = ?5 AND mtime IS ?6)) ORDER BY id DESC LIMIT 1",
+            )?
+            .query_row(params![volume_id, epath, kind, sized(kind) as i64, size, mtime], |r| r.get(0))
+            .optional()?;
+        let g = match same_path {
+            Some(g) => Some(g),
+            None if kind == KIND_FILE => {
+                let ids: Vec<i64> = conn
+                    .prepare_cached("SELECT id FROM gone WHERE volume_id = ?1 AND name = ?2 AND size = ?3 AND kind = 0 AND mtime IS ?4 LIMIT 2")?
+                    .query_map(params![volume_id, name, size, mtime], |r| r.get(0))?
+                    .collect::<Result<_>>()?;
+                if let [g] = ids.as_slice() { Some(*g) } else { None }
+            }
+            None => None,
+        };
+        let Some(g) = g else { continue };
+        give_back(conn, g, id, &mut out)?;
+    }
+    Ok(out)
+}
+
+/// Puts what was parked as `gone` row `g` on entry `id`, then forgets it.
+fn give_back(conn: &Connection, g: i64, id: i64, out: &mut Unparked) -> Result<()> {
+    type Row = (i64, i64, Option<Vec<u8>>, Option<Vec<u8>>, Option<i64>, i64, i64, Option<String>, Option<i64>, Option<String>, Option<i64>);
+    let (old_id, volume_id, quick, content, inode, has_thumb, custom, note, rating, url, from_file): Row = conn.query_row(
+        "SELECT old_id, volume_id, quick_hash, content_hash, inode, has_thumb, thumb_custom, note, rating, source_url, source_from_file FROM gone WHERE id = ?1",
+        [g],
+        |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?, r.get(5)?, r.get(6)?, r.get(7)?, r.get(8)?, r.get(9)?, r.get(10)?)),
+    )?;
+    let now = now();
+    let tags = conn.execute("INSERT OR IGNORE INTO entry_tags (entry_id, tag_id) SELECT ?1, tag_id FROM gone_tags WHERE gone_id = ?2", params![id, g])?;
+    let mut marked = tags > 0;
+    if let Some(text) = &note {
+        marked |= conn.execute("INSERT OR IGNORE INTO notes (entry_id, text, updated_at) VALUES (?1, ?2, ?3)", params![id, text, now])? > 0;
+    }
+    if let Some(stars) = rating {
+        marked |= conn.execute("INSERT OR IGNORE INTO ratings (entry_id, stars, updated_at) VALUES (?1, ?2, ?3)", params![id, stars, now])? > 0;
+    }
+    if let Some(url) = &url {
+        let typed = from_file == Some(0);
+        let verb = if typed { "INSERT OR REPLACE" } else { "INSERT OR IGNORE" };
+        marked |= conn.execute(&format!("{verb} INTO sources (entry_id, url, from_file, updated_at) VALUES (?1, ?2, ?3, ?4)"), params![id, url, from_file.unwrap_or(0), now])? > 0
+            && !url.is_empty();
+    }
+    if quick.is_some() || content.is_some() {
+        conn.execute(
+            "UPDATE entries SET quick_hash = ?2, content_hash = ?3, inode = ?4 WHERE id = ?1 AND quick_hash IS NULL AND content_hash IS NULL",
+            params![id, quick, content, inode],
+        )?;
+    }
+    if has_thumb != 0 {
+        // The file under the old id is another's when an entry has that id
+        // now, or had it after this one left (ids are reused): then a new
+        // thumbnail is made.
+        let taken: bool = old_id != id
+            && conn.query_row(
+                "SELECT EXISTS (SELECT 1 FROM entries WHERE id = ?1) OR EXISTS (SELECT 1 FROM gone WHERE old_id = ?1 AND id > ?2)",
+                params![old_id, g],
+                |r| r.get(0),
+            )?;
+        if !taken {
+            conn.execute("UPDATE entries SET has_thumb = ?2, thumb_custom = ?3 WHERE id = ?1", params![id, has_thumb, custom])?;
+            if old_id != id {
+                out.thumbs.push((volume_id, old_id, id, has_thumb));
+            }
+        }
+    }
+    conn.execute("DELETE FROM gone WHERE id = ?1", [g])?;
+    out.items += 1;
+    out.marked += marked as usize;
+    Ok(())
+}
+
 /// Deletes everything below the folder `path`, not the folder itself.
 /// Returns the ids that had thumbnails.
 pub fn delete_below(conn: &Connection, volume_id: i64, path: &str) -> Result<Vec<i64>> {
@@ -973,17 +1200,17 @@ pub fn count_below_marked(conn: &Connection, volume_id: i64, path: &str) -> Resu
 /// Deletes what is below the excluded folders at or under `path` (rows a
 /// scan wrote there before it heard of the exclude). Returns ids with
 /// thumbnails.
-pub fn clear_below_excluded(conn: &Connection, volume_id: i64, path: &str) -> Result<Vec<i64>> {
+pub fn clear_below_excluded(conn: &Connection, volume_id: i64, path: &str) -> Result<()> {
     let (lo, hi) = below_range(path);
     let excluded: Vec<String> = conn
         .prepare("SELECT path FROM entries WHERE volume_id = ?1 AND kind = 2 AND path > ?2 AND path < ?3")?
         .query_map(params![volume_id, lo, hi], |r| r.get(0))?
         .collect::<Result<_>>()?;
-    let mut thumbs = Vec::new();
     for p in excluded {
-        thumbs.extend(delete_below(conn, volume_id, &p)?);
+        park_below(conn, volume_id, &p)?;
+        delete_below(conn, volume_id, &p)?;
     }
-    Ok(thumbs)
+    Ok(())
 }
 
 /// Sets the size of every folder at or below `path`, and of the folders
@@ -1014,20 +1241,14 @@ pub fn recompute_sizes(conn: &Connection, volume_id: i64, path: &str) -> Result<
     Ok(())
 }
 
-/// Deletes what a scan of `path` did not see again. Returns ids with thumbnails.
-pub fn delete_stale(conn: &Connection, volume_id: i64, path: &str, generation: i64) -> Result<Vec<i64>> {
-    let mut st = conn.prepare(&format!(
-        "SELECT id FROM entries WHERE volume_id = ?1 AND generation < ?3 AND has_thumb IN (1, 3) AND {}",
-        subtree_cond(2)
-    ))?;
-    let thumbs: Vec<i64> = st
-        .query_map(params![volume_id, path, generation], |r| r.get(0))?
-        .collect::<Result<_>>()?;
+/// Deletes what a scan of `path` did not see again, parked first
+/// (`park_stale`). Returns how many rows went.
+pub fn delete_stale(conn: &Connection, volume_id: i64, path: &str, generation: i64) -> Result<usize> {
+    park_stale(conn, volume_id, path, generation)?;
     conn.execute(
         &format!("DELETE FROM entries WHERE volume_id = ?1 AND generation < ?3 AND {}", subtree_cond(2)),
         params![volume_id, path, generation],
-    )?;
-    Ok(thumbs)
+    )
 }
 
 /// Moves `old` (and everything below it) to `new` within one volume.
@@ -1506,6 +1727,18 @@ pub fn set_content_hash(conn: &Connection, id: i64, hash: &[u8], inode: i64) -> 
     Ok(())
 }
 
+/// The inodes stored with the content hashes of `ids` (those that have one).
+pub fn hashed_inodes(conn: &Connection, ids: &[i64]) -> Result<std::collections::HashMap<i64, i64>> {
+    let mut st = conn.prepare_cached("SELECT inode FROM entries WHERE id = ?1 AND inode IS NOT NULL")?;
+    let mut out = std::collections::HashMap::new();
+    for &id in ids {
+        if let Some(i) = st.query_row([id], |r| r.get::<_, i64>(0)).optional()? {
+            out.insert(id, i);
+        }
+    }
+    Ok(out)
+}
+
 /// Whether another file has the same size and quick hash, so a full hash is
 /// worth reading for.
 pub fn quick_hash_shared(conn: &Connection, id: i64, size: i64, quick: &[u8]) -> Result<bool> {
@@ -1729,11 +1962,14 @@ pub fn adjust_ancestors(conn: &Connection, volume_id: i64, path: &str, delta: i6
 }
 
 /// Files of a volume that still need a thumbnail: (id, path, name).
-pub fn thumb_todo(conn: &Connection, volume_id: i64) -> Result<Vec<(i64, String, String)>> {
-    let mut st = conn.prepare(
-        "SELECT id, path, name FROM entries WHERE volume_id = ?1 AND kind = 0 AND has_thumb = 0",
-    )?;
-    let rows = st.query_map([volume_id], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))?;
+/// Files of a disk without a thumbnail (`has_thumb` 0); with `made`, also
+/// those with one made, not chosen (to make bigger). With their `has_thumb`.
+pub fn thumb_todo(conn: &Connection, volume_id: i64, made: bool) -> Result<Vec<(i64, String, String, i64)>> {
+    let mut st = conn.prepare(&format!(
+        "SELECT id, path, name, has_thumb FROM entries WHERE volume_id = ?1 AND kind = 0 AND (has_thumb = 0{})",
+        if made { " OR (has_thumb IN (1, 3) AND thumb_custom = 0)" } else { "" }
+    ))?;
+    let rows = st.query_map([volume_id], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)))?;
     rows.collect()
 }
 
@@ -1844,13 +2080,16 @@ pub fn count_below(conn: &Connection, volume_id: i64, path: &str) -> Result<i64>
 }
 
 /// The SQL condition (on `entries e`) of a query tree; values go in `args`.
-fn query_sql(node: &crate::query::Node, args: &mut Vec<rusqlite::types::Value>) -> String {
+/// `folders`: plain words may also match a folder above the item (see
+/// `own_sql`); always under `-`, so `-arsip` leaves out what is inside a
+/// folder of that name.
+fn query_sql(node: &crate::query::Node, args: &mut Vec<rusqlite::types::Value>, folders: bool) -> String {
     use crate::query::{Flag, Node, Term};
     match node {
-        Node::And(v) => v.iter().map(|n| query_sql(n, args)).collect::<Vec<_>>().join(" AND "),
-        Node::Or(v) => format!("({})", v.iter().map(|n| query_sql(n, args)).collect::<Vec<_>>().join(" OR ")),
+        Node::And(v) => v.iter().map(|n| query_sql(n, args, folders)).collect::<Vec<_>>().join(" AND "),
+        Node::Or(v) => format!("({})", v.iter().map(|n| query_sql(n, args, folders)).collect::<Vec<_>>().join(" OR ")),
         // Total: items with no tags or notes at all are "without" too.
-        Node::Not(n) => format!("NOT ({})", query_sql(n, args)),
+        Node::Not(n) => format!("NOT ({})", query_sql(n, args, true)),
         Node::Term(Term::Tag(t)) => {
             args.push(t.clone().into());
             "e.id IN (SELECT et.entry_id FROM entry_tags et JOIN tags t ON t.id = et.tag_id WHERE t.name = ?)".into()
@@ -1893,21 +2132,72 @@ fn query_sql(node: &crate::query::Node, args: &mut Vec<rusqlite::types::Value>) 
             "e.name LIKE ? ESCAPE '\\'".into()
         }
         Node::Term(Term::Word { text, pattern: false }) => {
-            // A name or note holding it (trigram index from three
-            // characters, names by LIKE below that), or a tag name.
-            let tag = "e.id IN (SELECT et.entry_id FROM entry_tags et JOIN tags t ON t.id = et.tag_id WHERE t.name LIKE ? ESCAPE '\\')";
-            let like = format!("%{}%", like_escape(text));
-            if text.chars().count() < 3 {
-                args.push(like.clone().into());
-                args.push(like.into());
-                format!("(e.name LIKE ? ESCAPE '\\' OR {tag})")
-            } else {
-                args.push(fts_phrase(text).into());
-                args.push(fts_phrase(text).into());
-                args.push(like.into());
-                format!("(e.id IN (SELECT rowid FROM entries_fts WHERE entries_fts MATCH ?) OR e.id IN (SELECT rowid FROM notes_fts WHERE notes_fts MATCH ?) OR {tag})")
+            // The item's own name, note or tags, or a folder above it.
+            let own = word_sql(text, args);
+            if !folders {
+                return own;
             }
+            args.push(text.to_lowercase().into());
+            format!("({own} OR in_folders(e.path, ?))")
         }
+    }
+}
+
+/// A plain word in the item itself: a name or note holding it (trigram
+/// index from three characters, names by LIKE below that), or a tag name.
+fn word_sql(text: &str, args: &mut Vec<rusqlite::types::Value>) -> String {
+    let tag = "e.id IN (SELECT et.entry_id FROM entry_tags et JOIN tags t ON t.id = et.tag_id WHERE t.name LIKE ? ESCAPE '\\')";
+    let like = format!("%{}%", like_escape(text));
+    if text.chars().count() < 3 {
+        args.push(like.clone().into());
+        args.push(like.into());
+        format!("(e.name LIKE ? ESCAPE '\\' OR {tag})")
+    } else {
+        args.push(fts_phrase(text).into());
+        args.push(fts_phrase(text).into());
+        args.push(like.into());
+        format!("(e.id IN (SELECT rowid FROM entries_fts WHERE entries_fts MATCH ?) OR e.id IN (SELECT rowid FROM notes_fts WHERE notes_fts MATCH ?) OR {tag})")
+    }
+}
+
+/// At least one term not under `-` matches the item itself (a word in its
+/// name, note or tags, a pattern, a field), so that words matching only
+/// folders above do not list everything inside them. `None` when every
+/// term is under `-`. SQLite starts from these (indexed) sets.
+fn own_sql(node: &crate::query::Node, args: &mut Vec<rusqlite::types::Value>) -> Option<String> {
+    use crate::query::{Node, Term};
+    match node {
+        Node::And(v) | Node::Or(v) => {
+            let parts: Vec<String> = v.iter().filter_map(|n| own_sql(n, args)).collect();
+            (!parts.is_empty()).then(|| format!("({})", parts.join(" OR ")))
+        }
+        Node::Not(_) => None,
+        Node::Term(Term::Word { text, pattern: false }) => Some(word_sql(text, args)),
+        n => Some(query_sql(n, args, false)),
+    }
+}
+
+/// How many terms are not under `-`: with more than one, plain words may
+/// match folders above the item.
+pub fn positive_terms(node: &crate::query::Node) -> usize {
+    use crate::query::Node;
+    match node {
+        Node::And(v) | Node::Or(v) => v.iter().map(positive_terms).sum(),
+        Node::Not(_) => 0,
+        Node::Term(_) => 1,
+    }
+}
+
+/// `in_folders(path, word)`: a folder above the item (the part of its path
+/// before the last `/`) holds `word` (lower case already), case ignored.
+fn in_folders(path: &str, word: &str) -> bool {
+    let Some(i) = path.rfind('/') else { return false };
+    let dirs = &path[..i];
+    if dirs.is_ascii() && word.is_ascii() {
+        let w = word.as_bytes();
+        w.is_empty() || dirs.as_bytes().windows(w.len()).any(|x| x.eq_ignore_ascii_case(w))
+    } else {
+        dirs.to_lowercase().contains(word)
     }
 }
 
@@ -1916,11 +2206,48 @@ fn query_sql(node: &crate::query::Node, args: &mut Vec<rusqlite::types::Value>) 
 /// query that does not parse finds nothing (the search bar says why before
 /// it gets here). `filter` (an SQL condition on `e.ext`) keeps only files of
 /// those types.
+#[cfg(test)]
 pub fn search(conn: &Connection, query: &str, within: Option<(i64, &str)>, filter: Option<&str>, hide_hidden: bool, limit: usize) -> Result<Vec<Entry>> {
-    let Ok(Some(node)) = crate::query::parse(query) else { return Ok(Vec::new()) };
+    search_ranked(conn, query, within, filter, hide_hidden, limit).map(|r| r.rows)
+}
+
+/// Search results in order, and how many of the first are the best
+/// matches (exact names, `rank::BEST`).
+pub struct Ranked {
+    pub rows: Vec<Entry>,
+    pub best: usize,
+}
+
+/// How many items a search finds in all (it lists at most its limit).
+pub fn search_count(conn: &Connection, query: &str, within: Option<(i64, &str)>, filter: Option<&str>, hide_hidden: bool) -> Result<i64> {
+    let Some((_, from, args)) = search_from(conn, query, within, filter, hide_hidden)? else { return Ok(0) };
+    conn.query_row(&format!("SELECT count(*) {from}"), rusqlite::params_from_iter(args), |r| r.get(0))
+}
+
+/// The `FROM … WHERE …` of a search and its parameters; `None` when the
+/// query does not parse.
+fn search_from(
+    conn: &Connection,
+    query: &str,
+    within: Option<(i64, &str)>,
+    filter: Option<&str>,
+    hide_hidden: bool,
+) -> Result<Option<(crate::query::Node, String, Vec<rusqlite::types::Value>)>> {
+    let Ok(Some(node)) = crate::query::parse(query) else { return Ok(None) };
     let mut args: Vec<rusqlite::types::Value> = Vec::new();
-    let cond = query_sql(&node, &mut args);
-    let mut sql = format!("SELECT {ENTRY_COLS} FROM entries e WHERE ({cond})");
+    // With one term, it must match the item itself: no folders above
+    // (as before, and without testing every match twice).
+    let several = positive_terms(&node) > 1;
+    let cond = query_sql(&node, &mut args, several);
+    let mut sql = format!("FROM entries e WHERE ({cond})");
+    if several && let Some(own) = own_sql(&node, &mut args) {
+        sql.push_str(&format!(" AND {own}"));
+    }
+    conn.create_scalar_function("in_folders", 2, FunctionFlags::SQLITE_UTF8 | FunctionFlags::SQLITE_DETERMINISTIC, |ctx| {
+        let path = ctx.get_raw(0).as_str().unwrap_or("");
+        let word = ctx.get_raw(1).as_str().unwrap_or("");
+        Ok(in_folders(path, word))
+    })?;
     sql.push_str(" AND e.path <> ''");
     if let Some(f) = filter {
         sql.push_str(&format!(" AND e.kind IN (0, 3) AND {f}"));
@@ -1939,16 +2266,65 @@ pub fn search(conn: &Connection, query: &str, within: Option<(i64, &str)>, filte
             args.push(hi.into());
         }
     }
-    // The first `limit` found, then sorted: sorting every match first costs
-    // seconds when a short word matches millions of names.
-    // (SQLite would sort a subquery's matches before its LIMIT.)
-    sql.push_str(" LIMIT ?");
+    Ok(Some((node, sql, args)))
+}
+
+/// `search`, best matches first when the query has plain words to rank by
+/// (`rank.rs`): the best `limit`, not the first found.
+pub fn search_ranked(conn: &Connection, query: &str, within: Option<(i64, &str)>, filter: Option<&str>, hide_hidden: bool, limit: usize) -> Result<Ranked> {
+    let Some((node, from, mut args)) = search_from(conn, query, within, filter, hide_hidden)? else { return Ok(Ranked { rows: Vec::new(), best: 0 }) };
+    let mut sql = format!("SELECT {ENTRY_COLS} {from}");
+    let ranker = crate::rank::Ranker::new(&node).map(std::sync::Arc::new);
+    let Some(ranker) = ranker else {
+        // Nothing to rank by: the first `limit` found, then sorted (sorting
+        // every match first costs seconds when millions match).
+        sql.push_str(" LIMIT ?");
+        args.push((limit as i64).into());
+        let mut st = conn.prepare(&sql)?;
+        let mut rows: Vec<Entry> = st.query_map(rusqlite::params_from_iter(args), entry_from_row)?.collect::<Result<_>>()?;
+        // As `COLLATE NOCASE`: ASCII letters folded.
+        rows.sort_by_cached_key(|e| e.name.to_ascii_lowercase());
+        return Ok(Ranked { rows, best: 0 });
+    };
+    if ranker.single_letters() {
+        let order = |e: &Entry| (ranker.rank(&e.name, is_folder_kind(e.kind), &e.path), !is_folder_kind(e.kind), e.name.to_ascii_lowercase());
+        // One letter matches most names: rank the first ten times `limit`
+        // found instead of every match.
+        sql.push_str(" LIMIT ?");
+        args.push((limit as i64 * 10).into());
+        let mut st = conn.prepare(&sql)?;
+        let mut rows: Vec<Entry> = st.query_map(rusqlite::params_from_iter(args), entry_from_row)?.collect::<Result<_>>()?;
+        rows.sort_by_cached_key(order);
+        rows.truncate(limit);
+        let best = rows.iter().take_while(|e| ranker.rank(&e.name, is_folder_kind(e.kind), &e.path) <= crate::rank::BEST).count();
+        return Ok(Ranked { rows, best });
+    }
+    // The best `limit` by rank (`rank.rs`), folders first, then by name:
+    // SQLite keeps only those while it reads every match (0.4 s at most
+    // for two letters on 1.8 million names).
+    let r = ranker.clone();
+    conn.create_scalar_function("name_rank", 3, FunctionFlags::SQLITE_UTF8 | FunctionFlags::SQLITE_DETERMINISTIC, move |ctx| {
+        let name = ctx.get_raw(0).as_str().unwrap_or("");
+        let kind: i64 = ctx.get(1)?;
+        let path = ctx.get_raw(2).as_str().unwrap_or("");
+        Ok(r.rank(name, is_folder_kind(kind), path))
+    })?;
+    sql.push_str(&format!(
+        " ORDER BY name_rank(e.name, e.kind, e.path), e.kind IN ({KIND_DIR}, {KIND_EXCLUDED}, {KIND_CATALOG}) DESC, e.name COLLATE NOCASE LIMIT ?"
+    ));
     args.push((limit as i64).into());
-    let mut st = conn.prepare(&sql)?;
-    let mut rows: Vec<Entry> = st.query_map(rusqlite::params_from_iter(args), entry_from_row)?.collect::<Result<_>>()?;
-    // As `COLLATE NOCASE`: ASCII letters folded.
-    rows.sort_by_cached_key(|e| e.name.to_ascii_lowercase());
-    Ok(rows)
+    let rows: Vec<Entry> = {
+        let mut st = conn.prepare(&sql)?;
+        st.query_map(rusqlite::params_from_iter(args), entry_from_row)?.collect::<Result<_>>()?
+    };
+    conn.remove_function("name_rank", 3)?;
+    let best = rows.iter().take_while(|e| ranker.rank(&e.name, is_folder_kind(e.kind), &e.path) <= crate::rank::BEST).count();
+    Ok(Ranked { rows, best })
+}
+
+/// Folders (also excluded ones and catalog folders) for search order.
+fn is_folder_kind(kind: i64) -> bool {
+    matches!(kind, KIND_DIR | KIND_EXCLUDED | KIND_CATALOG)
 }
 
 #[cfg(test)]
@@ -1972,6 +2348,159 @@ mod tests {
         )
         .unwrap();
         (dir, conn, v)
+    }
+
+    #[test]
+    fn search_order() {
+        let (_d, c, v) = setup();
+        let root = upsert_entry(&c, v, None, "", "", KIND_DIR, 0, None, 1).unwrap();
+        // Many weaker matches first in the table, the exact ones last.
+        for i in 0..50 {
+            let n = format!("mywallpaper{i:02}.jpg");
+            upsert_entry(&c, v, Some(root), &n, &n, KIND_FILE, 1, None, 1).unwrap();
+        }
+        for n in ["hd-wallpaper.png", "Wallpapers", "wallpaper.jpg", "Wallpaper"] {
+            let kind = if n.contains('.') { KIND_FILE } else { KIND_DIR };
+            upsert_entry(&c, v, Some(root), n, n, kind, 1, None, 1).unwrap();
+        }
+        let r = search_ranked(&c, "wallpaper", None, None, false, 5).unwrap();
+        let names: Vec<&str> = r.rows.iter().map(|e| e.name.as_str()).collect();
+        assert_eq!(names, ["Wallpaper", "wallpaper.jpg", "Wallpapers", "hd-wallpaper.png", "mywallpaper00.jpg"]);
+        assert_eq!(r.best, 2);
+        // Short words rank too.
+        assert_eq!(search_ranked(&c, "hd", None, None, false, 1).unwrap().rows[0].name, "hd-wallpaper.png");
+        // One letter: the first found, ranked.
+        upsert_entry(&c, v, Some(root), "W", "W", KIND_DIR, 1, None, 1).unwrap();
+        let r = search_ranked(&c, "w", None, None, false, 6).unwrap();
+        assert_eq!((r.rows[0].name.as_str(), r.rows.len(), r.best), ("W", 6, 1));
+        // Nothing to rank by: name order, no best.
+        let r = search_ranked(&c, "*.png", None, None, false, 10).unwrap();
+        assert_eq!((r.rows.len(), r.best), (1, 0));
+    }
+
+    /// Timings on a big catalog: `CATALOGGER_BIG=<catalog folder> cargo test
+    /// --release bench_search -- --ignored --nocapture` (on a copy: it is
+    /// opened, so migrated).
+    #[test]
+    #[ignore]
+    fn bench_search() {
+        let Ok(dir) = std::env::var("CATALOGGER_BIG") else { return };
+        let c = open(&std::path::Path::new(&dir).join("catalogger.db")).unwrap();
+        for q in ["lib", "python", "doc python", "python doc", "share icons png", "lib python3 test", "icons *.svg", "zz", "in py", "a"] {
+            let t = std::time::Instant::now();
+            let r = search_ranked(&c, q, None, None, false, 2000).unwrap();
+            println!("{q:>20}: {:>5} rows, best {:>4}, {:>6.0} ms", r.rows.len(), r.best, t.elapsed().as_secs_f64() * 1000.0);
+        }
+    }
+
+    /// Parking on a big catalog (`CATALOGGER_BIG`, a copy: it is migrated):
+    /// a folder of about 100,000 items deleted with and without parking,
+    /// and the lookups of a scan adding 100,000 items with them parked.
+    #[test]
+    #[ignore]
+    fn bench_park() {
+        let Ok(dir) = std::env::var("CATALOGGER_BIG") else { return };
+        let c = open(&std::path::Path::new(&dir).join("catalogger.db")).unwrap();
+        let (v, path, n): (i64, String, i64) = c
+            .query_row(
+                "SELECT d.volume_id, d.path, (SELECT count(*) FROM entries e WHERE e.volume_id = d.volume_id AND e.path > d.path || '/' AND e.path < d.path || '0') AS n
+                 FROM entries d WHERE d.kind = 1 AND d.path != '' AND d.path NOT LIKE '%/%/%' ORDER BY abs(n - 100000) LIMIT 1",
+                [],
+                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+            )
+            .unwrap();
+        println!("{path}: {n} items");
+        let time = |label: &str, f: &dyn Fn()| {
+            c.execute_batch("BEGIN").unwrap();
+            let t = std::time::Instant::now();
+            f();
+            println!("{label:>40}: {:>6.0} ms", t.elapsed().as_secs_f64() * 1000.0);
+            c.execute_batch("ROLLBACK").unwrap();
+        };
+        time("delete", &|| drop(delete_subtree(&c, v, &path).unwrap()));
+        time("park (as it is) + delete", &|| {
+            let p = park_subtree(&c, v, &path).unwrap();
+            delete_subtree(&c, v, &path).unwrap();
+            print!("{p} parked; ");
+        });
+        let all_thumbs = |c: &Connection| {
+            c.execute(&format!("UPDATE entries SET has_thumb = 1 WHERE volume_id = ?1 AND {}", subtree_cond(2)), params![v, path]).unwrap();
+        };
+        time("park (all with thumbnails) + delete", &|| {
+            all_thumbs(&c);
+            let t = std::time::Instant::now();
+            let p = park_subtree(&c, v, &path).unwrap();
+            delete_subtree(&c, v, &path).unwrap();
+            print!("{p} parked in {:.0} ms; ", t.elapsed().as_secs_f64() * 1000.0);
+        });
+        // The newest 100,000 entries of the disk outside that folder, as if a
+        // scan had just added them.
+        let since = |c: &Connection| -> i64 {
+            c.query_row(
+                &format!("SELECT id FROM entries WHERE volume_id = ?1 AND NOT {} ORDER BY id DESC LIMIT 1 OFFSET 100000", subtree_cond(2)),
+                params![v, path],
+                |r| r.get(0),
+            )
+            .unwrap()
+        };
+        time("unpark 100,000 new, empty gone", &|| drop(unpark(&c, v, "", since(&c)).unwrap()));
+        time("unpark 100,000 new, 100,000 parked", &|| {
+            all_thumbs(&c);
+            park_subtree(&c, v, &path).unwrap();
+            delete_subtree(&c, v, &path).unwrap();
+            let max = since(&c);
+            let t = std::time::Instant::now();
+            let u = unpark(&c, v, "", max).unwrap();
+            print!("{} matched in {:.0} ms; ", u.items, t.elapsed().as_secs_f64() * 1000.0);
+        });
+    }
+
+    #[test]
+    fn search_folder_words() {
+        let (_d, c, v) = setup();
+        let root = upsert_entry(&c, v, None, "", "", KIND_DIR, 0, None, 1).unwrap();
+        let mut ids = std::collections::HashMap::new();
+        ids.insert(String::new(), root);
+        for (p, kind) in [
+            ("Dokumen", KIND_DIR),
+            ("Dokumen/Pajak", KIND_DIR),
+            ("Dokumen/Pajak/Kos", KIND_DIR),
+            ("Dokumen/Pajak/Kos/kwitansi.jpg", KIND_FILE),
+            ("Dokumen/Pajak/Kos/bukti bayar kos.jpg", KIND_FILE),
+            ("Dokumen/Pajak/2024", KIND_DIR),
+            ("Dokumen/Pajak/2024/spt.pdf", KIND_FILE),
+            ("Arsip", KIND_DIR),
+            ("Arsip/Pajak Kos 2023", KIND_DIR),
+            ("Arsip/kos lama.txt", KIND_FILE),
+            ("Foto", KIND_DIR),
+            ("Foto/kosan.jpg", KIND_FILE),
+            ("pajak kos.pdf", KIND_FILE),
+        ] {
+            let (parent, name) = p.rsplit_once('/').unwrap_or(("", p));
+            let id = upsert_entry(&c, v, Some(ids[parent]), name, p, kind, 1, None, 1).unwrap();
+            ids.insert(p.to_string(), id);
+        }
+        let names = |q: &str| -> Vec<String> { search_ranked(&c, q, None, None, false, 100).unwrap().rows.into_iter().map(|e| e.path).collect() };
+        // The folder Kos inside Pajak, first after the exact name; a file
+        // inside it only when its own name holds a word.
+        let r = search_ranked(&c, "pajak kos", None, None, false, 100).unwrap();
+        let got: Vec<&str> = r.rows.iter().map(|e| e.path.as_str()).collect();
+        assert_eq!(got, ["pajak kos.pdf", "Dokumen/Pajak/Kos", "Arsip/Pajak Kos 2023", "Dokumen/Pajak/Kos/bukti bayar kos.jpg"]);
+        assert_eq!(r.best, 2);
+        // One word: as before (names only).
+        assert_eq!(names("pajak").len(), 3);
+        assert!(!names("kos").contains(&"Dokumen/Pajak/Kos/kwitansi.jpg".to_string()));
+        // A pattern for the item, a word for a folder above.
+        assert_eq!(names("pajak *.pdf"), ["pajak kos.pdf", "Dokumen/Pajak/2024/spt.pdf"]);
+        // `-` leaves out what is inside a folder of that name too.
+        let r = names("kos -arsip");
+        assert!(r.iter().all(|p| !p.starts_with("Arsip")), "{r:?}");
+        assert!(r.contains(&"Foto/kosan.jpg".to_string()));
+        // Within a folder: the folders above it count.
+        let r = search_ranked(&c, "pajak kos", Some((v, "Dokumen")), None, false, 100).unwrap();
+        assert_eq!(r.rows.iter().map(|e| e.path.as_str()).collect::<Vec<_>>(), ["Dokumen/Pajak/Kos", "Dokumen/Pajak/Kos/bukti bayar kos.jpg"]);
+        // Only negative words: no own-term needed.
+        assert!(names("-kos").contains(&"Dokumen/Pajak/2024/spt.pdf".to_string()));
     }
 
     #[test]
@@ -2006,8 +2535,7 @@ mod tests {
         assert_eq!(entry(&c, root).unwrap().unwrap().size, 7);
 
         // Stale: only generation-2 rows of the subtree survive.
-        let gone = delete_stale(&c, v, "", 2).unwrap();
-        assert!(gone.is_empty());
+        assert!(delete_stale(&c, v, "", 2).unwrap() > 0);
         assert!(entry(&c, a).unwrap().is_some());
         assert!(entry(&c, root).unwrap().is_none());
         assert_eq!(search(&c, "movie", None, None, false, 10).unwrap().len(), 0);
@@ -2153,7 +2681,7 @@ mod tests {
         assert_eq!(search(&c, "P", None, None, false, 10).unwrap().len(), 7);
         let docs = crate::filetype::TypeFilter::from_id("documents").sql("e.ext");
         let r = search(&c, "P", None, docs.as_deref(), false, 10).unwrap();
-        assert_eq!(r.iter().map(|e| e.name.as_str()).collect::<Vec<_>>(), vec!["c.pdf", "P.txt"]);
+        assert_eq!(r.iter().map(|e| e.name.as_str()).collect::<Vec<_>>(), vec!["P.txt", "c.pdf"], "the exact name first");
     }
 
     #[test]
@@ -2239,7 +2767,7 @@ mod tests {
         set_note(&c, &[b], "the cat on the roof").unwrap();
         let names = |q: &str| search(&c, q, None, None, false, 10).unwrap().into_iter().map(|e| e.name).collect::<Vec<_>>();
         // A word matches a name or a note; every word must match one.
-        assert_eq!(names("invoice"), vec!["2024.pdf", "invoice.txt"]);
+        assert_eq!(names("invoice"), vec!["invoice.txt", "2024.pdf"], "the name before the note");
         assert_eq!(names("invoice 2024"), vec!["2024.pdf"]);
         assert_eq!(names("invoice bali"), vec!["2024.pdf"]);
         assert_eq!(names("note:invoice"), vec!["2024.pdf"]);

@@ -32,6 +32,8 @@ pub struct CleanUp {
     pub bytes_before: u64,
     pub bytes_after: u64,
     pub thumbs_removed: usize,
+    /// Parked items of gone files and folders forgotten (`db::clear_gone`).
+    pub forgotten: usize,
     /// What SQLite's check found wrong; nothing was changed then.
     pub damage: Option<String>,
 }
@@ -181,6 +183,14 @@ impl CatalogDir {
             let _ = fs::remove_dir_all(&folder);
             return Err(e.to_string());
         }
+        // How it is shown goes along (a restore leaves the one in use).
+        let settings = self.root.join(crate::catalog_settings::FILE);
+        if settings.exists()
+            && let Err(e) = fs::copy(&settings, folder.join(crate::catalog_settings::FILE))
+        {
+            let _ = fs::remove_dir_all(&folder);
+            return Err(format!("{}: {e}", settings.display()));
+        }
         let backup = CatalogDir::new(&folder);
         if let Err(e) = backup.copy_custom_thumbs_from(self) {
             let _ = fs::remove_dir_all(&folder);
@@ -309,6 +319,9 @@ impl CatalogDir {
         .map_err(e)?;
 
         step("Removing unused thumbnails…");
+        // Items gone from their disks are forgotten now, and their
+        // thumbnails with the other unused ones.
+        out.forgotten = crate::db::clear_gone(&conn).map_err(e)?;
         out.thumbs_removed = self.remove_unused_thumbs(&conn).map_err(e)?;
         crate::db::meta_set(&conn, "last_cleanup_at", &crate::db::now().to_string()).map_err(e)?;
 
@@ -448,10 +461,12 @@ mod tests {
         let conn = crate::db::open(&dir.db_path()).unwrap();
         let tag = crate::db::create_tag(&conn, "keep", "blue").unwrap();
         fs::write(dir.thumbs_root().join("x.jpg"), "thumb").unwrap();
+        fs::write(dir.root.join(crate::catalog_settings::FILE), r#"{"view": "list"}"#).unwrap();
         let shelf = tmp.path().join("backups");
         fs::create_dir_all(&shelf).unwrap();
         let b = dir.backup_to(&shelf, "c backup").unwrap();
         assert!(CatalogDir::is_catalog(&b), "a backup opens as a catalog");
+        assert_eq!(crate::catalog_settings::CatalogSettings::load(&b).unwrap().view, "list", "with its settings");
         assert!(!b.join(THUMBS_DIR).exists(), "without thumbnails");
         assert_eq!(dir.backup_to(&shelf, "c backup").unwrap(), shelf.join("c backup (2)"));
         // Changed after the backup, then restored.

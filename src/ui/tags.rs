@@ -234,7 +234,7 @@ impl App {
         } else if mode == Mode::Search {
             // A `tag:` search for a renamed or deleted tag finds nothing now.
             self.run_search();
-        } else {
+        } else if mode == Mode::Browse {
             self.load_location(false);
         }
     }

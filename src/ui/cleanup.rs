@@ -15,6 +15,8 @@ use std::rc::Rc;
 const OFFER_BYTES: i64 = 50 * 1024 * 1024;
 /// …and more than this part of the database.
 const OFFER_SHARE: f64 = 0.25;
+/// Or more than this many items of gone files and folders kept.
+const OFFER_GONE: i64 = 20_000;
 
 impl App {
     pub(super) fn setup_clean_up(self: &Rc<Self>) {
@@ -42,6 +44,13 @@ impl App {
         Some((db::db_bytes(&c.conn), db::free_bytes(&c.conn)))
     }
 
+    /// How many items of gone files and folders the catalog keeps until
+    /// Clean Up (`db::park_subtree`).
+    fn gone_count(&self) -> i64 {
+        let st = self.state.borrow();
+        st.catalog.as_ref().and_then(|c| db::gone_count(&c.conn).ok()).unwrap_or(0)
+    }
+
     /// Preferences' Maintenance group.
     pub(super) fn clean_up_group(&self) -> adw::PreferencesGroup {
         let group = adw::PreferencesGroup::builder().title("Maintenance").build();
@@ -64,6 +73,20 @@ impl App {
         }
         row.add_suffix(&button);
         group.add(&row);
+        let gone = self.gone_count();
+        let kept = adw::ActionRow::builder()
+            .title("Kept for Items That Are Gone")
+            .subtitle(if gone == 0 {
+                "Nothing".to_string()
+            } else {
+                format!(
+                    "{} · tags, notes and thumbnails of items moved to the Trash or gone from their disks, given back if they return. Clean Up forgets them.",
+                    super::sidebar::group_digits(gone)
+                )
+            })
+            .subtitle_lines(3)
+            .build();
+        group.add(&kept);
         group
     }
 
@@ -75,10 +98,19 @@ impl App {
         let Some(dir) = self.catalog_dir() else { return };
         let (size, free) = self.catalog_bytes().unwrap_or((0, 0));
         let name = dir.root.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+        let gone = self.gone_count();
+        let kept = if gone == 0 {
+            "Tags, notes, ratings and thumbnails stay.".to_string()
+        } else {
+            format!(
+                "Tags, notes, ratings and thumbnails stay, except those of the {} items moved to the Trash or gone from their disks: they are forgotten, and do not come back if the items do.",
+                super::sidebar::group_digits(gone)
+            )
+        };
         let d = adw::AlertDialog::new(
             Some(&format!("Clean Up “{name}”?")),
             Some(&format!(
-                "The catalog closes for a moment and opens again. It needs about {} free beside the catalog; {} can be freed. Tags, notes, ratings and thumbnails stay.",
+                "The catalog closes for a moment and opens again. It needs about {} free beside the catalog; {} can be freed. {kept}",
                 glib::format_size((size - free).max(0) as u64),
                 glib::format_size(free.max(0) as u64)
             )),
@@ -147,6 +179,9 @@ impl App {
                         } else {
                             "Catalog cleaned up and checked".to_string()
                         };
+                        if out.forgotten > 0 {
+                            text.push_str(&format!(" · {} gone items forgotten", super::sidebar::group_digits(out.forgotten as i64)));
+                        }
                         if out.thumbs_removed > 0 {
                             text.push_str(&format!(" · {} unused thumbnails removed", super::sidebar::group_digits(out.thumbs_removed as i64)));
                         }
@@ -163,11 +198,16 @@ impl App {
     /// is unused now, a toast offers Clean Up.
     pub(super) fn offer_clean_up(&self) {
         let Some((size, free)) = self.catalog_bytes() else { return };
-        if free < OFFER_BYTES || (free as f64) < size as f64 * OFFER_SHARE {
+        let gone = self.gone_count();
+        let title = if free >= OFFER_BYTES && (free as f64) >= size as f64 * OFFER_SHARE {
+            format!("{} can be freed", glib::format_size(free as u64))
+        } else if gone > OFFER_GONE {
+            format!("{} gone items are kept", super::sidebar::group_digits(gone))
+        } else {
             return;
-        }
+        };
         let t = adw::Toast::builder()
-            .title(format!("{} can be freed", glib::format_size(free as u64)))
+            .title(title)
             .button_label("Clean Up")
             .action_name("win.clean-up")
             .timeout(10)

@@ -184,7 +184,7 @@ impl App {
         if !self.paging_more() {
             return;
         }
-        let sc = if self.state.borrow().config.view == "list" { &self.br.list_scroller } else { &self.br.grid_scroller };
+        let sc = if self.state.borrow().shows_list() { &self.br.list_scroller } else { &self.br.grid_scroller };
         let adj = sc.vadjustment();
         // Within about two screens of the last row (or nothing to scroll yet).
         if adj.value() + adj.page_size() * 3.0 >= adj.upper() {

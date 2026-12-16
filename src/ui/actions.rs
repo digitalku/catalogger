@@ -110,6 +110,7 @@ impl App {
         self.action("go-forward", |app| app.go_history(1));
         self.int_action("go-history", |app, i| app.go_history_to(i.max(0) as usize));
         self.action("toggle-view", |app| app.toggle_view());
+        self.action("reset-column-widths", |app| app.reset_column_widths());
         self.action("new-tab", |app| app.new_tab());
         self.action("close-tab", |app| app.close_current_tab());
         self.action("reopen-tab", |app| app.reopen_tab());
@@ -187,21 +188,17 @@ impl App {
                 app.show_in_files(volume_id, &rel, false);
             }
         });
+        // The selection's paths; with nothing selected, the open folder's
+        // (Ctrl+Shift+C in a folder).
         self.action("copy-path", |app| {
-            let paths: Vec<String> = app
-                .selected_rows()
-                .iter()
-                .filter_map(|r| {
-                    let v = app.volume(r.volume_id)?;
-                    let root = v.root.clone().unwrap_or_else(|| v.vol.last_path.clone().into());
-                    Some(ops::abs_path(&root, &r.rel).to_string_lossy().into_owned())
-                })
-                .collect();
-            if !paths.is_empty() {
-                app.window.clipboard().set_text(&paths.join("\n"));
-                app.toast(if paths.len() == 1 { "Path copied" } else { "Paths copied" });
+            let rows = app.selected_rows();
+            if rows.is_empty() {
+                app.copy_folder_path();
+            } else {
+                app.copy_paths(rows.iter().map(|r| (r.volume_id, r.rel.clone())).collect());
             }
         });
+        self.action("copy-folder-path", |app| app.copy_folder_path());
         self.action("copy", |app| app.to_clipboard(false));
         self.action("cut", |app| app.to_clipboard(true));
         self.action("paste", |app| {
@@ -334,12 +331,17 @@ impl App {
         self.update_actions();
     }
 
-    /// Move to Trash and Delete Permanently ask first, saying what the
-    /// catalog loses with the files (their tags and notes). Move to Trash's
-    /// question offers Delete Permanently too.
+    /// Move to Trash trashes at once, as Files does: the items can come back
+    /// from the Trash, and their tags and notes with them (until Clean Up
+    /// Catalog); its toast offers Undo. Delete Permanently asks first,
+    /// saying what the catalog loses with the files.
     fn confirm_remove(self: &Rc<Self>, permanently: bool) {
         let rows = self.selected_rows();
         if rows.is_empty() || !self.rows_allowed(&rows, super::protect::Op::Remove) {
+            return;
+        }
+        if !permanently {
+            self.remove_rows(rows, false);
             return;
         }
         // Items inside folders, and those with tags, a note, a rating or a source.
@@ -355,41 +357,28 @@ impl App {
         let digits = super::sidebar::group_digits;
         let n = rows.len();
         let what = if n == 1 { format!("“{}”", rows[0].name) } else { format!("{} Items", digits(n as i64)) };
-        let mut body = if permanently {
-            "They are deleted from the disk and cannot be brought back.".to_string()
-        } else {
-            "They can be restored from the Trash in Files.".to_string()
-        };
+        let mut body = "They are deleted from the disk and cannot be brought back.".to_string();
         if inside > 0 {
             body += &format!(" The folders hold {} {}.", digits(inside), if inside == 1 { "item" } else { "items" });
         }
         if marked > 0 {
             body += &format!(
-                " {} {} tags, notes, ratings or sources. These are removed from the catalog with them{}.",
+                " {} {} tags, notes, ratings or sources. These are removed from the catalog with them.",
                 if marked == 1 { "One of them".to_string() } else { format!("{} of them", digits(marked)) },
                 if marked == 1 { "has" } else { "have" },
-                if permanently { "" } else { ", and do not come back when the files are restored from the Trash" }
             );
         }
-        let heading = if permanently { format!("Delete {what} Permanently?") } else { format!("Move {what} to the Trash?") };
-        let d = adw::AlertDialog::new(Some(&heading), Some(&body));
-        if permanently {
-            d.add_responses(&[("cancel", "Cancel"), ("delete", "Delete Permanently")]);
-            d.set_default_response(Some("cancel"));
-        } else {
-            d.add_responses(&[("cancel", "Cancel"), ("delete", "Delete Permanently"), ("trash", "Move to Trash")]);
-            d.set_response_appearance("trash", adw::ResponseAppearance::Suggested);
-            d.set_default_response(Some("trash"));
-        }
+        let d = adw::AlertDialog::new(Some(&format!("Delete {what} Permanently?")), Some(&body));
+        d.add_responses(&[("cancel", "Cancel"), ("delete", "Delete Permanently")]);
+        d.set_default_response(Some("cancel"));
         d.set_response_appearance("delete", adw::ResponseAppearance::Destructive);
         d.set_close_response("cancel");
         let weak = Rc::downgrade(self);
         d.connect_response(None, move |_, resp| {
-            let Some(app) = weak.upgrade() else { return };
-            match resp {
-                "trash" => app.remove_rows(rows.clone(), false),
-                "delete" => app.remove_rows(rows.clone(), true),
-                _ => {}
+            if resp == "delete"
+                && let Some(app) = weak.upgrade()
+            {
+                app.remove_rows(rows.clone(), true);
             }
         });
         d.present(Some(&self.window));
@@ -418,6 +407,7 @@ impl App {
         if self.queue_if_busy(Box::new(move |app| app.remove_rows(again.0, again.1))) {
             return;
         }
+        let since = ops::trash_stamp();
         self.run_op_boxed(
             title,
             false,
@@ -427,11 +417,19 @@ impl App {
                 let stopped = out.stopped;
                 let done = all.iter().filter(|r| !ops::abs_path(&app.volume(volume_id).and_then(|v| v.root).unwrap_or_default(), r).exists()).count();
                 app.apply_outcome(out, false);
-                let verb = if permanently { "deleted" } else { "moved to the trash" };
-                if stopped {
-                    app.toast(&format!("Stopped: {done} of {} items {verb}", all.len()));
-                } else if done > 0 {
-                    app.toast(&if all.len() == 1 { format!("“{first_name}” {verb}") } else { format!("{done} items {verb}") });
+                let verb = if permanently { "deleted" } else { "moved to the Trash" };
+                let text = if stopped {
+                    format!("Stopped: {done} of {} items {verb}", all.len())
+                } else if all.len() == 1 {
+                    format!("“{first_name}” {verb}")
+                } else {
+                    format!("{} items {verb}", super::sidebar::group_digits(done as i64))
+                };
+                if done > 0 && !permanently {
+                    let gone: Vec<String> = all.iter().filter(|r| !ops::abs_path(&app.volume(volume_id).and_then(|v| v.root).unwrap_or_default(), r).exists()).cloned().collect();
+                    app.toast_undo_trash(&text, volume_id, gone, since.clone());
+                } else if done > 0 || stopped {
+                    app.toast(&text);
                 }
                 if errors.is_empty() {
                     return;
@@ -457,7 +455,73 @@ impl App {
         );
     }
 
-    fn show_in_files(self: &Rc<Self>, volume_id: i64, rel: &str, select: bool) {
+    /// The toast after Move to Trash, with Undo: the items come back from
+    /// the Trash (`ops::untrash`), and the catalog gives them back what it
+    /// kept for them.
+    fn toast_undo_trash(self: &Rc<Self>, text: &str, volume_id: i64, rels: Vec<String>, since: String) {
+        let t = adw::Toast::builder().title(text).button_label("Undo").priority(adw::ToastPriority::High).timeout(8).build();
+        let weak = Rc::downgrade(self);
+        t.connect_button_clicked(move |_| {
+            let Some(app) = weak.upgrade() else { return };
+            let (Some(cat), Some(root)) = (app.catalog_dir(), app.volume(volume_id).and_then(|v| v.root)) else {
+                app.toast("The disk is not attached: restore the items from the Trash in Files");
+                return;
+            };
+            let (rels, since) = (rels.clone(), since.clone());
+            let n = rels.len();
+            app.run_op_then(
+                move || Ok(ops::untrash(&cat, volume_id, &root, &rels, &since)),
+                move |app, mut out| {
+                    let errors = std::mem::take(&mut out.errors);
+                    let restored = std::mem::take(&mut out.restored);
+                    app.apply_outcome(out, false);
+                    if errors.is_empty() {
+                        let mut text = if n == 1 { "Put back from the Trash".to_string() } else { format!("{n} items put back from the Trash") };
+                        if restored > 0 {
+                            text = format!("{text} · {}", super::jobs::came_back(restored));
+                        }
+                        app.toast(&text);
+                    } else {
+                        app.error("Some Items Stayed in the Trash", &ops::summarize(&errors));
+                    }
+                },
+            );
+        });
+        self.toasts.add_toast(t);
+    }
+
+    /// Copies the open folder's path (a folder, not search).
+    fn copy_folder_path(self: &Rc<Self>) {
+        let loc = {
+            let st = self.state.borrow();
+            (st.mode == Mode::Browse).then(|| st.location.clone())
+        };
+        if let Some(Location::Folder { volume_id, rel }) = loc {
+            self.copy_paths(vec![(volume_id, rel)]);
+        }
+    }
+
+    /// The full path of an item: under where its disk is attached, else
+    /// where it was last.
+    pub fn full_path(&self, volume_id: i64, rel: &str) -> Option<String> {
+        let v = self.volume(volume_id)?;
+        let root = v.root.clone().unwrap_or_else(|| v.vol.last_path.clone().into());
+        Some(ops::abs_path(&root, rel).to_string_lossy().into_owned())
+    }
+
+    /// Puts the full paths of items on the clipboard, one per line.
+    pub(super) fn copy_paths(self: &Rc<Self>, items: Vec<(i64, String)>) {
+        let paths: Vec<String> = items.iter().filter_map(|(v, rel)| self.full_path(*v, rel)).collect();
+        if paths.is_empty() {
+            return;
+        }
+        let away = items.iter().any(|(v, _)| self.volume(*v).is_some_and(|v| v.root.is_none()));
+        self.window.clipboard().set_text(&paths.join("\n"));
+        let what = if paths.len() == 1 { "Path copied" } else { "Paths copied" };
+        self.toast(&if away { format!("{what} (disk not attached)") } else { what.to_string() });
+    }
+
+    pub(super) fn show_in_files(self: &Rc<Self>, volume_id: i64, rel: &str, select: bool) {
         let Some(vs) = self.volume(volume_id) else { return };
         let Some(root) = vs.root else {
             self.toast(&format!("Attach “{}” first", vs.vol.name));
@@ -525,8 +589,9 @@ impl App {
         } else {
             "Show Subfolder Contents (Ctrl+B)"
         }));
-        // The Tags page has no files to filter or inspect.
-        let files = mode != Mode::Tags;
+        // The Tags and Identical Files pages have no files to filter or
+        // inspect.
+        let files = !matches!(mode, Mode::Tags | Mode::Dupes);
         self.set_enabled("filter", has_catalog && files);
         self.set_enabled("inspector", has_catalog && files);
         self.set_enabled("filter-all", has_catalog && files);
@@ -537,7 +602,9 @@ impl App {
         self.set_enabled("reopen-tab", has_catalog && !self.state.borrow().closed_tabs.is_empty());
         self.set_enabled("open-in-new-tab", !rows.is_empty() && rows.iter().all(|r| r.is_dir()));
         self.set_enabled("show-in-files", rows.len() == 1 && online_rows);
-        self.set_enabled("copy-path", !rows.is_empty());
+        let in_folder = browse && matches!(self.state.borrow().location, Location::Folder { .. });
+        self.set_enabled("copy-path", !rows.is_empty() || in_folder);
+        self.set_enabled("copy-folder-path", in_folder);
         self.set_enabled("tags", !rows.is_empty() && rows.iter().all(|r| r.id.is_some()));
         self.set_enabled("exclude", has_catalog && super::indexing::can_exclude(&rows));
         self.set_enabled("include", has_catalog && super::indexing::can_include(&rows));

@@ -13,6 +13,10 @@ even when the disk sits in a drawer. Files open once their disk is attached.
 - **A catalog is a folder.** Each start begins by choosing one (New, Open, or a
   recent one). Keep it on any disk and copy it anywhere: nothing inside refers
   to where it lives.
+- **Each catalog keeps how it is shown** in its folder (`settings.json`):
+  the views for folders and for search, the zoom of each view, the list
+  columns and their widths, the inspector, hidden files, folder covers,
+  Search In and the open tabs. It looks the same on another computer.
 - **Any disk or folder** can be added. Disks are recognised by their filesystem
   UUID, so a USB disk is found wherever it is mounted, on any machine. Network
   mounts are recognised by their type and source (`cifs://nas/share`), and a
@@ -28,7 +32,7 @@ even when the disk sits in a drawer. Files open once their disk is attached.
   whose name starts with a dot (`.git`, `.cache`) out the same way; switching
   it applies at once (asking first when hidden folders are indexed).
   Apart from that, **Show Hidden Files** (Ctrl+H, the folder menu, or
-  Preferences → Application; off by default, kept on this computer) decides
+  Preferences → This Catalog → View; off by default) decides
   whether names starting with a dot are listed at all, in folders, subfolder
   contents (with what is inside hidden folders) and search results. A folder one goes
   into on purpose shows what is in it.
@@ -55,7 +59,7 @@ even when the disk sits in a drawer. Files open once their disk is attached.
   thumbnails included, under a banner. Opening a file asks for the disk.
 - **Search** every disk at once, only the current one, or only the folder on
   screen and what is below it (**This Folder**); where a new search looks is
-  set in Preferences → Application (**Search In**). A search starts a second
+  set in Preferences → This Catalog → View (**Search In**). A search starts a second
   after the last key (from two characters on), or at once with Enter; with
   **Search While Typing** off, only Enter searches. A word finds names, notes
   and tag names holding it (substring, case-insensitive); `*` and `?` match
@@ -63,7 +67,27 @@ even when the disk sits in a drawer. Files open once their disk is attached.
   `OR`, parentheses and a leading `-` combine them, as in Roost:
   `(tag:bali OR tag:lombok) -tag:wip`. `tag:NAME` (`tag:"two words"`),
   `note:TEXT`, `source:TEXT`, `is:tagged`, `is:untagged`, `is:noted`,
-  `is:sourced` and `is:unsourced` narrow it. While
+  `is:sourced` and `is:unsourced` narrow it. Results come best first:
+  folders named exactly the words, then files named so (extension or
+  not), then the rest under an **Other Matches** band: names starting
+  with the words, names holding them as whole words (`hd-wallpaper-4k`,
+  `MyWallpaper`; `Wallpapers` counts), names holding them inside other
+  words, and last what matched only by a tag or a note. Folders come
+  before files at each step. With two words or more, a word may also be
+  the name of a folder the item is in: `pajak kos` finds the folder `Kos`
+  inside `Pajak` (and `kos` files in it), right after the exact matches;
+  `-arsip` leaves out what is inside a folder `Arsip`. Results show the
+  matching words in bold; in the grid the line under a name says where it
+  is, in the list **Location** is the second column; an item on a disk
+  that is not attached has a drive emblem; one found by a tag says which.
+  Search results keep a view of their own: a list for search while folders
+  stay a grid (or the other way), switched with the view button while
+  searching. In the list, Name and Location are as wide as their longest
+  text, and the list scrolls sideways when they do not fit; a location still
+  too long is cut at its start, so the folder an item is in stays seen. A
+  column dragged wider keeps its width; **Reset Column Widths** (the list
+  header's right-click menu) fits them again.
+  The header counts results, folders, files and disks. While
   typing, a list under the field offers the tags (after `tag:` or `-tag:`)
   and the fields; Up/Down, then Enter or Tab, takes one. The **Tags** button
   beside the scope ticks several tags at once: **All** finds only items
@@ -74,7 +98,8 @@ even when the disk sits in a drawer. Files open once their disk is attached.
   remembered. A query with a
   mistake (`tga:bali`, an open quote) is not searched: a line under the field
   says what is wrong. At most 2,000 results are listed: with more matches,
-  the first 2,000 found, sorted by name.
+  the best 2,000, and the header says how many match in all ("Best 2,000
+  of 48,213").
 - **Smooth on big catalogs.** Folders, search results and
   excluded folders read from a disk are loaded in the background. Long
   folders (with their subfolder contents) load by pages as you scroll: the first 1,000 rows at
@@ -112,6 +137,10 @@ even when the disk sits in a drawer. Files open once their disk is attached.
   background, filling in as they are made. **Make All Thumbnails** (disk menu
   or Properties) makes every missing one of a disk, for browsing it with
   pictures while it is away; the folder on screen still goes first.
+  **Large Thumbnails** (Preferences → This Catalog → Thumbnails, off) makes
+  them 512 px instead of 256, sharp at the grid's biggest sizes, for about
+  four times the space; Make All Thumbnails then makes the smaller ones
+  again.
 - **Custom thumbnails** (as Roost): **Set Thumbnail from Clipboard** (a
   picture copied in a browser or editor, or a picture file copied in Files),
   **Set Thumbnail from File…** and **Remove Custom Thumbnail** in the item
@@ -153,7 +182,11 @@ even when the disk sits in a drawer. Files open once their disk is attached.
 - **Several windows** (Ctrl+N, the main menu, or the desktop icon's menu):
   each with a catalog of its own, so two catalogs are open at once. A
   catalog open in one window is brought to the front instead of opening
-  twice; **Open in New Window** on a recent catalog (right click). Copy in
+  twice. **Open Catalog…** and **New Catalog…** in a window showing a
+  catalog open a new window, so that one stays as it is (to change a
+  window's catalog: Close Catalog, then the start page); on the start page
+  they open there. **Open in New Window** on a recent catalog (right
+  click). Copy in
   one window, paste in another; a change made in one shows in the other.
   Closing a window while it copies or moves asks first.
 - **Waiting is shown**: a thin line over the files the moment a folder is
@@ -181,10 +214,19 @@ even when the disk sits in a drawer. Files open once their disk is attached.
   lost with it.
 - **Clean Up Catalog** (Preferences → This Catalog → Maintenance): the
   database does not shrink by itself when items are removed; this gives the
-  space back, tidies the search, removes thumbnails nothing uses and checks
-  the catalog for damage. It shows how much can be freed, asks first, and
-  takes a few seconds while the catalog closes and opens again. After
-  removing a big disk, a toast offers it.
+  space back, tidies the search, forgets what is kept for items that are
+  gone (below), removes thumbnails nothing uses and checks the catalog for
+  damage. It shows how much can be freed and how many gone items are kept,
+  asks first, and takes a few seconds while the catalog closes and opens
+  again. After removing a big disk, or once more than 20,000 gone items are
+  kept, a toast offers it.
+- **Nothing is forgotten until Clean Up.** An item moved to the Trash, or
+  deleted, trashed or moved outside Catalogger, or excluded from the index,
+  leaves the catalog's lists and search at once, but its tags, note,
+  rating, source, hashes and thumbnail are kept. If it comes back (restored
+  from the Trash, put back, included again, or moved elsewhere on the disk
+  and found there) it gets them back: "Tags and notes of 3 items came
+  back". Delete Permanently and Remove Disk forget at once.
 - **A disk not found any more** (formatted again and filled back, a folder
   added as a disk that was renamed, a share mounted elsewhere): **Locate…**
   in its menu or on its banner points Catalogger at where it is now. The
@@ -198,11 +240,18 @@ even when the disk sits in a drawer. Files open once their disk is attached.
   at the top handles every set shown (100 at a time) in one go, each set has
   its own **Keep Selected** beside Ignore (the other copies go to the
   Trash), and each shows where it stands while it is handled.
-- **Move to Trash asks first:** Move to Trash, Delete Permanently or Cancel,
-  saying how many items the folders hold and how many have tags, notes,
-  ratings or sources:
-  those are removed from the catalog with the files and do not come back
-  when the files are restored from the Trash in Files.
+- **Move to Trash at once,** as in Files: a toast says what went, with
+  **Undo**, which puts the items back from the Trash with their tags and
+  notes. Delete Permanently (Shift+Delete) asks first, saying how many
+  items the folders hold and how many have tags, notes, ratings or
+  sources, which are lost with them.
+- **Copy Path** sits beside Cut and Copy in an item's menu, as a button
+  beside the inspector's Location, in the folder menu and the menu of the
+  empty space (the open folder's path), and in a right-click menu on the
+  path bar's folders (with Open in New Tab and Show in Files). Ctrl+Shift+C
+  copies the selected items' paths, or the open folder's with nothing
+  selected. A disk that is not attached gives its last path, and the toast
+  says so.
 - **Excluding while scanning.** Exclude from Index… on a folder during a
   scan skips it at once while the scan goes on. Adding a disk lists its top
   folders with switches (system folders such as `Windows`, `Program Files`
@@ -229,13 +278,16 @@ even when the disk sits in a drawer. Files open once their disk is attached.
   in the catalog, so unchanged files are never read again and copies on
   detached disks count too; copies made in Catalogger take their originals'
   fingerprints. The scan's notice and the sidebar's **Identical Files** row
-  open a Review window: keep one copy (the one modified longest ago is chosen
-  until you pick another) and trash the others (each checked byte for byte first), or ignore a set (until a further copy appears). Files with
+  open the Identical Files page in the window, as the Tags page (Back
+  leaves it, and Back from a folder opened with Show in Folder comes back
+  to it where it was): keep one copy (the one modified longest ago is chosen
+  until you pick another) and trash the others (each checked first: one changed since the last scan, by size, date or inode, is compared byte for byte with the kept copy and left alone if it differs; unchanged ones are not read again), or ignore a set (until a further copy appears). Files with
   copies carry a small mark; **Show Identical Copies** in the item menu.
-  Preferences: smallest file checked (1 MB). Only copies on attached disks
+  Preferences: smallest file checked (1 MB), and Compare Every Copy Before Trashing (off; slower, reads every copy). Copies on network disks are always compared. Only copies on attached disks
   can be trashed: when the others are all away, the button says which disk to
-  attach. The window follows changes while it is open, and shows its own
-  messages.
+  attach. The page opens at once and fills in as the sets are read. It
+  follows changes in place: after Keep Selected on a set far down, the
+  sets below move up and the view stays where it was.
 - **Inspector** (Ctrl+I, or the button at the right of the header): a pane
   beside the files showing the selection, or the folder on screen when nothing
   is selected. It shows a preview, size, items inside, date, location, the disk
@@ -300,9 +352,9 @@ even when the disk sits in a drawer. Files open once their disk is attached.
 | Ctrl+Shift+N | New folder |
 | Ctrl+Alt+N | New file |
 | F5 | Update this folder |
-| Ctrl+Shift+C | Copy path |
+| Ctrl+Shift+C | Copy path (the open folder's when nothing is selected) |
 | Ctrl+1 | Grid or list |
-| Ctrl++, Ctrl+−, Ctrl+0; Ctrl + scroll wheel; pinch | Zoom in, out, back to Medium (grid: four sizes, list: three; also in the view button's menu) |
+| Ctrl++, Ctrl+−, Ctrl+0; Ctrl + scroll wheel; pinch | Zoom in, out, back to Medium (grid: six sizes, Small to Giant; list: four, Compact to Large; also in the view button's menu) |
 | Ctrl+B | Show Subfolder Contents |
 | Ctrl+H | Show or hide hidden files (also in the folder menu and Preferences) |
 | Ctrl+I | Inspector (shows it with the tag field focused; Escape in it, in the tag field or the note, goes back to the files) |

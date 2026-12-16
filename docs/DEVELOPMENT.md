@@ -10,7 +10,7 @@ System packages: give the owner `sudo apt install …` to run; never run sudo.
 
 ```bash
 cargo build
-cargo test            # 18 unit tests: db, exclude, filetype, mounts, thumbs, thumbjob, scanner, ops, dupes
+cargo test            # 89 unit tests (db, rank, ops, scanner, …) and 2 ignored benches
 cargo clippy          # kept warning-free
 cargo run             # the owner's way of trying the app
 ```
@@ -49,12 +49,20 @@ ids listed twice, the header)
 (Exclude Hidden Folders) `scanexclude` (exclude the top folder being scanned)
 `backup:PARENT` `restore:FOLDER` `restorenew:BACKUP>PARENT` (no folder
 chooser) `locate:N|FOLDER` `keepall` (Identical Files' all-sets button)
+`dupescroll:N` / `dupekeep:N` / `dupetop` (the Identical Files page:
+scroll set N to the top, click set N's Keep Selected, print the set at the
+top and the scroll position)
 `snapfast:NAME` (40 ms after the step before, for an operation's box)
 `rate:N` (the selection; 0 removes) `source:TEXT` (typed into the inspector's Source and saved; after `action:source-replace-all;respond:ok` for several differing items) `columns:Size,Source` (the list columns shown besides Name) `ratingrow:N` (the sidebar's Ratings
 row) `minstars:N` (the filter's rating part) `customthumb:FILE` (on the
 selection, no file chooser) `window:new|N` (open a window, or act on the
 Nth; the steps after act there) `closewindow` `windows` (prints them)
+`opencatalog:PATH` / `newcatalog:PATH` (as Open Catalog… / New Catalog…
+after their chooser)
 `cleanup` (Clean Up Catalog without its question)
+`clipboard` (prints the clipboard's text) `menu:Y` / `menu:Y,item` (opens
+the empty space's or the item's menu at x 300, y Y; prints whether it
+scrolls) `toastbutton:LABEL` (clicks a toast's button, e.g. `Undo`)
 `select:N|all` `unselect` `inspector:1|0` `itag:NAME` (typed in the
 inspector's tag field) `untag:NAME` `note:TEXT` (`\n` for a new line) `action:NAME`
 `vaction:NAME:N` `notetype:TEXT` (typed, not yet saved) `pathbar` (prints
@@ -94,6 +102,29 @@ Stalls on that catalog, release build, headless (before → after 2026-12-12):
 | Opening a 10,295-item folder | 165 + 135 ms | 100 + 115 ms |
 | Opening a v5 catalog (migration) | — | none (2.2 s on a worker, dialog) |
 
+Ranked search (2026-12-14, release build, same catalog), the query on its
+worker: one letter 25–30 ms (first 20,000 ranked), two letters 220–460 ms
+(`in`, `py`: every match ranked), three or more 15–150 ms (`lib`, `ion`,
+`python`). The window's stalls stay 55–95 ms.
+With words in the folders above (2026-12-16, release, `cargo test
+--release bench_search -- --ignored --nocapture` with `CATALOGGER_BIG`):
+one word as before (`lib` 58–89 ms, `python` 120–180 ms, `a` 17 ms, `zz`
+160–240 ms); several words cost more, as they now find more: `doc python`
+135–205 ms (2,000 rows; 564 before), `lib python3 test` 105–150 ms,
+`share icons png` 280–390 ms, `icons *.svg` 390–630 ms (5 ms before, 6
+rows), `in py` 760–920 ms (400 ms before).
+Parking gone items (`bench_park`, same catalog, release): deleting a
+105,727-item folder 830 ms; with parking 900–940 ms (2,253 rows carry
+something), 1,440 ms when every row has a thumbnail. The lookups after a
+scan that adds 100,000 items: none with nothing parked on that disk, 1.3 s
+with 100,000 parked.
+Fitting the list's Name and Location to their text (`fit_columns`, debug
+build): 6 ms for 2,000 search results on the 1.86-million catalog.
+Opening Identical Files with 3,300 sets (300 with thumbnails), headless:
+the page built at once held the window 155 + 248 ms (release); read on a
+worker and built a few groups per idle, no stall over 55 ms (release and
+debug).
+
 What is left is GTK building and drawing a new page of grid cells (each
 swap binds a few hundred cells); the list view is lighter than the grid.
 With lists loaded by pages (614,742 entries, `cargo run` debug build),
@@ -118,6 +149,9 @@ Limits: no keyboard or pointer input (no real drag and drop: `drop:` calls
 the drop handling directly; no clipboard), no portal dialogs (file choosers,
 Open With); `add:` bypasses the folder chooser. Trash on
 tmpfs fails ("not supported"), which exercises the Delete Permanently offer.
+To try Move to Trash and Undo, put the disk and `TMPDIR` on the same ext4
+folder (e.g. `target/hl`, deleted afterwards): the trash then goes to the
+headless data folder's `Trash`, never the real one.
 ptrace is blocked (`gdb -p` fails); run under `gdb -batch -ex run` instead.
 
 Screenshots: `scripts/screenshots.sh <scratch>` draws demo disks
@@ -154,6 +188,9 @@ Python `gi` (`GdkPixbuf.Pixbuf.new_from_file_at_size(svg, s, s).savev(png,
 Permissions: `--filesystem=host` (file explorer for any disk; the catalog's
 SQLite needs `-wal`/`-shm` beside it, which the document portal cannot give),
 `--system-talk-name=org.freedesktop.UDisks2` (UUIDs; `/dev/disk` is hidden),
+Open With's `host-os:ro`, `host-etc:ro`, `org.freedesktop.Flatpak` and
+`/var/lib/flatpak:ro` + `xdg-data/flatpak:ro` (`--filesystem=host` leaves the
+Flatpak folders out, so 0.3.0 missed every Flatpak app),
 wayland/x11 fallback/ipc/dri. GLib trash goes through the portal. The runtime
 ships `ffmpeg` (h264/hevc/vp9/av1 decoders). Verified in the sandbox: UUID via
 UDisks2, video thumbnails, excludes.

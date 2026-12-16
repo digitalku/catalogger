@@ -12,6 +12,10 @@ use gtk::{gdk, gio, glib};
 use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
 use std::rc::Rc;
+
+/// The note box's height: at first, and at most before it scrolls.
+const NOTE_MIN: i32 = 72;
+const NOTE_MAX: i32 = 3 * NOTE_MIN;
 use std::time::Duration;
 
 /// Copies listed by name; the rest are counted.
@@ -128,6 +132,16 @@ pub fn build() -> Widgets {
         .css_classes(["flat"])
         .build();
     location_row.add_suffix(&reveal_button);
+    // The full path of what is shown (the open folder when nothing is selected).
+    location_row.add_suffix(
+        &gtk::Button::builder()
+            .icon_name("edit-copy-symbolic")
+            .tooltip_text("Copy Path (Ctrl+Shift+C)")
+            .action_name("win.copy-path")
+            .valign(gtk::Align::Center)
+            .css_classes(["flat"])
+            .build(),
+    );
     let disk_row = row("Disk");
     let opens_row = row("Open");
     let excluded_row = row("Not Indexed");
@@ -165,9 +179,10 @@ pub fn build() -> Widgets {
         .build();
     let note_card = gtk::ScrolledWindow::builder()
         .hscrollbar_policy(gtk::PolicyType::Never)
-        .propagate_natural_height(true)
-        .min_content_height(72)
-        .max_content_height(220)
+        // Small, growing with the note up to three times that before it
+        // scrolls (the owner, 2026-12-16): `fit_note`.
+        .min_content_height(NOTE_MIN)
+        .max_content_height(NOTE_MAX)
         .child(&note_view)
         .css_classes(["card", "note-card"])
         .build();
@@ -352,7 +367,7 @@ impl App {
                 return glib::Propagation::Proceed;
             }
             app.insp.tag_entry.set_text("");
-            if app.state.borrow().config.view == "list" {
+            if app.state.borrow().shows_list() {
                 app.br.list.grab_focus();
             } else {
                 app.br.grid.grab_focus();
@@ -366,10 +381,16 @@ impl App {
         // items selected a half-typed note would go on all of them.
         let weak = Rc::downgrade(self);
         self.insp.note_view.buffer().connect_changed(move |_| {
-            if let Some(app) = weak.upgrade()
-                && !app.insp.note_loading.get()
-            {
+            let Some(app) = weak.upgrade() else { return };
+            if !app.insp.note_loading.get() {
                 app.show_note_pending();
+            }
+            app.fit_note_soon();
+        });
+        let weak = Rc::downgrade(self);
+        self.insp.note_view.connect_map(move |_| {
+            if let Some(app) = weak.upgrade() {
+                app.fit_note_soon();
             }
         });
         let focus = gtk::EventControllerFocus::new();
@@ -389,7 +410,7 @@ impl App {
                 return glib::Propagation::Proceed;
             }
             app.save_note();
-            if app.state.borrow().config.view == "list" {
+            if app.state.borrow().shows_list() {
                 app.br.list.grab_focus();
             } else {
                 app.br.grid.grab_focus();
@@ -406,6 +427,22 @@ impl App {
         });
         self.window.add_action(&replace);
         self.setup_sources();
+    }
+
+    /// Sizes the note box to its text, between `NOTE_MIN` and `NOTE_MAX`,
+    /// once the text view has laid out the change.
+    fn fit_note_soon(self: &Rc<Self>) {
+        let weak = Rc::downgrade(self);
+        glib::idle_add_local_once(move || {
+            let Some(app) = weak.upgrade() else { return };
+            let view = &app.insp.note_view;
+            if view.width() <= 0 {
+                return;
+            }
+            let (y, h) = view.line_yrange(&view.buffer().end_iter());
+            let need = y + h + view.top_margin() + view.bottom_margin();
+            app.insp.note_card.set_min_content_height(need.clamp(NOTE_MIN, NOTE_MAX));
+        });
     }
 
     /// Shows a note for editing, as the note of `ids`.

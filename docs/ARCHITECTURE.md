@@ -10,21 +10,23 @@ binary, no build script, no GObject subclasses, no `.ui` files.
 | --- | --- | --- |
 | `catalog.rs` | `CatalogDir`: paths inside a catalog folder; thumbnail files (write, remove); `backup_to` / `restore_from` (`VACUUM INTO`, thumbnails left out but for custom ones); `clean_up` (check, FTS optimize, unused thumbnails, compact) | gio (free space) |
 | `apps.rs` | The computer's apps for Open With: `gio::AppInfo` outside the Flatpak; inside it the host's `.desktop` files (`/run/host`, Flatpak and Snap exports) and `mimeapps.list`, launched with `flatpak-spawn --host gio launch` | gio |
+| `rank.rs` | Search order: how well a name matches the plain words of a query (1 exact folder … 6 not in the name), name splitting into words | no |
 | `query.rs` | The search language (Roost's grammar): parser to a `Node` tree, errors with their place, `last_word` for suggestions, `tag_view` / `with_tags` for the Tags button, `tag_term` quoting | no |
 | `db.rs` | Schema + migrations, all SQL: volumes (overlaps, absorb), excludes, entries, search (`query_sql` from a `query::Node`), subtree ops, tags (rename, `merge_tags`), hashes and duplicate sets | no |
 | `sources.rs` | Where a file came from, read from its extended attributes (`libc` `llistxattr`/`lgetxattr`: `user.xdg.origin.url`, `user.xdg.referrer.url`, `user.Zone.Identifier`), `copy_attrs` for Catalogger's copies, `is_link`, `site_of`, `short` | no |
 | `roostprops.rs` | **Temporary** (roost-props): Import File Properties from Roost Electron's `roost-properties.json` (format below): `read`, `import` (match every file, all or nothing; subtitles then marks in one transaction), `note_text` / `combined_note` | glib (sizes) |
 | `exclude.rs` | `Excluder` (glob patterns), `validate`, `escape` | no |
 | `filetype.rs` | `TypeFilter` (all, a `Category` of extensions, typed extensions): `matches(name)`, `sql(col)`, `id`/`from_id` (the `win.filter` state) | no |
-| `thumbs.rs` | `kind_for(name)`, `make(path, kind)`: `image` for pictures, `ffmpeg` CLI for video/HEIC/AVIF; `from_picture_file` / `from_bytes` for custom thumbnails | no |
+| `thumbs.rs` | `kind_for(name)`, `make(path, kind, size)`: `image` for pictures, `ffmpeg` CLI for video/HEIC/AVIF, at most `SIZE` (256) or `LARGE` (512, the catalog's Large Thumbnails); `from_picture_file` / `from_bytes` for custom thumbnails; `needs_bigger` | no |
 | `mounts.rs` | mountinfo parsing, `Probe` (UUID/label via `/dev/disk/by-*` or UDisks2 D-Bus), `identify`, `locate` | gio only |
 | `scanner.rs` | `ScanJob` on its own thread: walk + upsert (no thumbnails), then the duplicate phase (`dupes::hash_files`). Reloads exclude patterns when `exclude::changes()` moves, leaves a folder excluded meanwhile, and at the end clears below excluded folders and recounts sizes | no |
 | `thumbjob.rs` | `ThumbJob` on its own thread: make thumbnails for a list of `ThumbItem`s, up to 4 readers, cancel + pause flags, batches to the UI every 250 ms; then what the covers of `covers` (folders on screen) lack (`cover_items`, found on that thread) | no |
 | `dupes.rs` | `hash_files` (run by the scanner): quick hash then BLAKE3 of the files `db::hash_todo` picks, `update_dupe_sets`; `same_bytes`, `full_hash` | no |
-| `ops.rs` | File ops that update disk and catalog together (copies scanned at once and given the originals' tags), `paste`/`paste_external` (drops from other apps) with `OnClash` (keep both, or merge with a `FileRule`; `clashes` for the question, `Paster` for the work), `sync_folder` (follows outside renames), `exclude_preview`/`exclude_folders`/`include_folders` | gio (trash) |
-| `config.rs` | Per-machine settings JSON (recent catalogs, view, window size, open tabs per catalog folder); `on_save` hook and `adopt` (what windows share) | glib dir |
+| `ops.rs` | File ops that update disk and catalog together (copies scanned at once and given the originals' tags), `paste`/`paste_external` (drops from other apps) with `OnClash` (keep both, or merge with a `FileRule`; `clashes` for the question, `Paster` for the work), `sync_folder` (follows outside renames, gives back what was parked), `exclude_preview`/`exclude_folders`/`include_folders`, `untrash` (Undo after Move to Trash) | gio (trash) |
+| `config.rs` | Per-machine settings JSON (recent catalogs, window size, apps, backup folders, and the last view values used); the window works on its `Config`, `Config::catalog` the folder whose settings every `save` writes too; `on_save` hook and `adopt` (what windows share) | glib dir |
+| `catalog_settings.rs` | `settings.json` in the catalog folder: views (folders, search), zoom by level name, columns and widths, inspector, hidden files, covers, Search In, the Tags rule, tabs. `apply_to` fills a window's `Config` on open, `save_for` writes it back (keys of other builds kept) | no |
 | `ui/mod.rs` | `App`, `State`, `run()`, open/create/close catalog | yes |
-| `ui/welcome.rs` | Catalog chooser page; Open in New Window on a recent row (right click) | yes |
+| `ui/welcome.rs` | Catalog chooser page; Open in New Window on a recent row (right click); `open_catalog_from_menu` / `create_catalog_from_menu` (a new window when this one shows a catalog) | yes |
 | `ui/windows.rs` | Several windows: `new_window` (Ctrl+N, `--new-window`), `window_with_catalog` (one catalog, one window), the app-wide file clipboard (paths), `share_config`, `tell_other_windows` after a file operation, asking before closing during one | yes |
 | `ui/sidebar.rs` | Disk list, Identical Files row, Tags row (`tags_row_list`, the count), progress boxes (scan, thumbnails), `refresh_volumes` | yes |
 | `ui/browser.rs` | `Row`, grid/list factories, `navigate`/history (Back/Forward), `load_location`, exclude reasons, path bar, search, open/Open With | yes |
@@ -43,18 +45,18 @@ binary, no build script, no GObject subclasses, no `.ui` files.
 | `ui/suggest.rs` | The search field's error line and offers popover (tags, fields, `is:` values) | yes |
 | `ui/protect.rs` | Catalog folders (`KIND_CATALOG`): `rows_allowed`/`paths_allowed` (refuse copy, move or delete of a catalog, delete of a folder holding one, any change to the folder holding the open catalog), `refuse_open` (toast with Open Catalog). Detection is `CatalogDir::is_catalog` in the scanner, `ops::folder_kind` and `live_rows`; `load_location` sends places inside a catalog to its parent | yes |
 | `ui/sources.rs` | The inspector's Source group (`EntryRow`, saved when left as the note, several items with Replace for All and Undo), `win.open-source`, `win.copy-source` | yes |
-| `ui/columns.rs` | The list's Columns menu (header menu of every column and the folder menu; `win.column-<name>`, per window in `Config::columns`), the Source column's cells (site name as a link, `open_link` through `gtk::UriLauncher`) | yes |
+| `ui/columns.rs` | The list's Columns menu (header menu of every column and the folder menu; `win.column-<name>`, kept with the catalog in `Config::columns`; Reset Column Widths), widths (`fit_columns`: with Location shown, Name and Location fit the longest of the first rows' texts, 40 measured, up to 600 / 1,500 px; a width dragged by hand, `watch_width`, kept in `column_widths`), the Source column's cells (site name as a link, `open_link` through `gtk::UriLauncher`) | yes |
 | `ui/inspector.rs` | The right pane (`AdwOverlaySplitView` around the tabs, `br.inspector_split`, collapsed below 900sp): the selection or the folder on screen, its details, tags set in place (`apply_tag`, `target` ids), the note (`note_ids`, saved when left: focus out, Escape, Ctrl+Enter, and before the selection or catalog changes: `save_note`, `drop_note`; several items get a toast with Undo), identical copies; filled 80 ms after selection changes, only while shown | yes |
 | `ui/opbox.rs` | The operations box: `run_op_boxed` (worker, progress `Report`, Stop flag, notification when long), `queue_if_busy`/`pump_ops` (one operation at a time, the rest wait), `State::op_listener` for Identical Files' groups |
 | `ui/locate.rs` | Locate…: refusals (catalog folder, another disk's folder), `ops::likeness` on a worker, then `db::set_volume_identity` |
 | `ui/loader.rs` | `Reader` (second connection), `load_rows`/`after_load`/`cancel_load`, the waiting signs (line, spinners, "Loading…" / "Reading from …") |
 | `ui/paging.rs` | Long lists by pages: `Source` (a folder, on into the files below it with Show Subfolder Contents, in the same page; keyset cursors), `start_paging`, `check_more` (near the end), `more_rows`, `select_entry` (Show in Folder pages towards an item), `select_all_rows` (Ctrl+A loads the rest first) |
-| `ui/zoom.rs` | Grid levels (`GRID`) and list levels (`LIST`), `zoom`, Ctrl++/−/0, Ctrl + scroll, pinch; cells read the level in `bind`, a change re-sets the factory |
+| `ui/zoom.rs` | Grid levels (`GRID`: Small … Giant) and list levels (`LIST`: Compact, the `compact` class, … Large), saved by name; `zoom`, Ctrl++/−/0, Ctrl + scroll, pinch; cells read the level in `bind`, a change re-sets the factory |
 | `ui/indexing.rs` | Exclude from Index… (confirmation with scope and counts) and Include in Index (only a folder's own path pattern goes; otherwise points to the exclude settings) | yes |
 | `ui/backup.rs` | Back Up Now… / Restore… from Preferences → Backup (folder choosers, worker, `last_backup_at`) |
 | `ui/cleanup.rs` | Clean Up Catalog: the Maintenance group (size, what can be freed), `win.clean-up` (asks first; off while a scan, file operation or Make All Thumbnails runs), closes the catalog, `clean_up` on a worker with a dialog naming the step, opens it again; `offer_clean_up` after Remove Disk and Exclude from Index (≥ 50 MB and a quarter unused) |
 | `ui/openwith.rs` | Open and Open With: `Config::default_apps` per content type, the app chooser (Always use), the portal as fallback when no app list |
-| `ui/review.rs` | Identical Files review window: keep one (byte check, trash or delete), ignore | yes |
+| `ui/review.rs` | The Identical Files page (`pages` stack page `dupes`, `Mode::Dupes`, history `PlaceKind::Dupes`): shown at once with a spinner; `fill_review` reads the sets on a worker (the reader connection, `ReviewWindow::seq` drops a late reading), then changes the groups in place (gone ones leave, new ones come in at their place, built six then eight per idle, thumbnails decoded on a worker) so the view stays, a focused button that goes hands the focus on; Back restores the scroll once the last group is built (`restore`); keep one (`trash_sets`: a copy unchanged since the scan by `dupes::unchanged`, the kept one too, keeps its stored hash; others get a byte check; then trash or delete), ignore | yes |
 | `ui/actions.rs` | All `win.*` actions, shortcuts, `update_actions` (enabled states) | yes |
 | `ui/jobs.rs` | Scan queue (with the duplicate phase's progress and notice), thumbnail jobs, mount watch, folder sync, `run_op`/`run_paste` (asks about taken names, then `run_paste_with`), `apply_outcome` | yes |
 | `ui/merge.rs` | `ask_clash`: the question when a paste's names are taken (Cancel / Keep Both / Merge with a “Files with the same name” combo row; files alone: Skip / Replace / Rename) | yes |
@@ -77,12 +79,18 @@ with user attributes: `/tmp`'s tmpfs and `target/` on ext4 have them).
   "destroy" alone would not come). Dropping it kills every handler silently
   (this was a real bug once: the window showed but nothing responded).
 - **Settings between windows:** `Config::save` runs `share_config`, which
-  gives every other window what is shared (`Config::adopt`); how a window
-  shows its files (view, zoom, inspector, hidden files, size) stays its own.
+  gives every other window what is shared (`Config::adopt`); what belongs
+  to a window's catalog (`catalog_settings`) and its size stay its own.
+- **Views:** folders and search each have one (`State::shows_list`);
+  `follow_view` swaps the view when the mode changes, `toggle_view`
+  switches the one in use.
 - **RefCell discipline:** never hold a `state` borrow while calling GTK code
   that can call back (list store splice, selection, dialogs): grid/list `bind`
   calls `thumb_for`, which borrows `state` mutably. Collect data, drop the
-  borrow, then touch widgets.
+  borrow, then touch widgets. Never call an `App` method inside a `match` or `if
+  let` on a `state` borrow: its `Ref` lives to the end (a panic after every
+  file operation on 2026-12-16); read the value into a variable first.
+  Clippy's `significant_drop_in_scrutinee` does not catch a `Ref`.
 - `State` key fields: `catalog: Option<Catalog>` (dir, main-thread
   `Connection`, and `reader`: a second, query-only connection for lists), `volumes: Vec<VolumeState>` (volume + `root: Option<PathBuf>`
   = where attached now), `location: Location::{Nothing, Folder{volume_id, rel}}`,
@@ -135,10 +143,10 @@ with user attributes: `/tmp`'s tmpfs and `target/` on ext4 have them).
   folder's own items, then one item whose band label (an overlay placed by
   `get_child_position`) reaches across the grid; a subfolder file's second
   line still says where it is.
-- **Toasts** go to the dialog on top when it is Preferences (its own toasts)
-  or Identical Files (`State::review`, its `ToastOverlay`), else to the main
-  window. While Identical Files is open, `refresh_dupe_count` refills it
-  (at the next idle, scroll kept).
+- **Toasts** go to Preferences when they are open (their own toasts), else
+  to the main window. While the Identical Files page shows,
+  `refresh_dupe_count` refills it in place at the next idle; the scroll
+  position is saved per history place, as a folder's.
 - **Thumbnails in the views** are decoded on a worker (`thumb_in_view`,
   `thumb_by_id`); the cell shows its icon until `redraw_row` binds it again,
   and a picture decoded just now fades in once (`thumbs_fresh`). A redraw
@@ -150,7 +158,22 @@ with user attributes: `/tmp`'s tmpfs and `target/` on ext4 have them).
   `Row.id == None` means a live row (read from disk, not in the catalog).
 - Item context menu: per-cell `GestureClick` (button 3) selects the item and
   pops a `PopoverMenu` parented to the cell; background right-click on the
-  scrolled window gives the folder menu.
+  scrolled window gives the folder menu; a path bar crumb has its own
+  (`crumb_menu`: Open in New Tab, Copy Path, Show in Files). Every such
+  popover opens through `ui::popup_at`: beside the click (`Right`, top at
+  the click) and **on the next idle**. A popover shown in the same tick it
+  was built measures its content 26 px short and gets a scroll bar, however
+  much room there is; one shown at `Bottom` cannot slide up, so a long menu
+  low in the window scrolled too.
+- **Search results** (`ui/browser.rs`): matched words in bold
+  (`rank::mark_ranges` on the query's plain words, `State::search_words`)
+  in names and, when folders count (`State::search_folders`: two or more
+  terms), in the Location; the grid's second line is where the item is
+  (folders, or the disk's name at the top); Location is the second list
+  column; a disk away shows a drive emblem; when no word is in the name,
+  folders or note, the Location cell says which tag matched. The subtitle
+  counts folders, files and disks; at the limit `count_search` counts
+  every match on the reader afterwards ("Best 2,000 of 48,213").
 - Shortcuts: global ones via `set_accels_for_action`; file keys (Ctrl+C/X/V,
   Delete, F2, Backspace, Ctrl+Shift+C) in a `ShortcutController` on the
   browser stack, so they only act when the file view has focus.
@@ -169,8 +192,8 @@ with user attributes: `/tmp`'s tmpfs and `target/` on ext4 have them).
   filter, scroll, selection). Titles follow each tab's current place
   (`refresh_tab_titles`, after every listing). The last tab cannot be closed;
   tear-off is refused. Removing a disk closes its other tabs; absorbing a disk
-  remaps every place (`remap_volume_in_tabs`). Open tabs are saved per catalog
-  in `settings.json` on close and restored by `open_catalog`.
+  remaps every place (`remap_volume_in_tabs`). Open tabs are saved in the
+  catalog folder's `settings.json` on close and restored by `open_catalog`.
 - **Scans**: `queue_scan(volume, rel)` (`""` = whole disk). One at a time (`pump_scans`); progress over `async_channel` to
   the sidebar box; on finish: refresh volumes, reload current folder, next.
   A whole-disk scan supersedes queued folder scans of that disk.
@@ -214,6 +237,16 @@ with user attributes: `/tmp`'s tmpfs and `target/` on ext4 have them).
   `ScanMsg::Hashing` in the scan box; new sets join the scan's toast with
   Review (and a desktop notification when unfocused). Changed operations only
   rerun `update_dupe_sets` (no reading).
+- **Gone items** (`CATALOG.md`): Move to Trash, folder sync, scans and
+  excludes park what they delete; folder sync and scans give it back
+  (`Outcome::restored`, `Summary::restored`: a toast "Tags and notes of N
+  items came back"). Move to Trash does not ask; its toast's Undo runs
+  `ops::untrash`: for each item the `.trashinfo` with its original path and
+  a `DeletionDate` from this operation (`trash_stamp`, 2 s early), in the
+  home Trash (the user data folder's, and `~/.local/share`'s, the host's
+  when sandboxed) or a `.Trash-<uid>` / `.Trash/<uid>` above it; renamed
+  back, then the parents synced. A name taken meanwhile leaves the item in
+  the Trash.
 - **Disk presence**: a 2 s timer compares `/proc/self/mountinfo`; on change,
   `refresh_volumes` (new `Probe`, `locate` every volume, update `last_path`)
   and toasts attach/remove. Path-identified volumes are rechecked on navigate.
@@ -236,7 +269,11 @@ with user attributes: `/tmp`'s tmpfs and `target/` on ext4 have them).
   by path; `move_subtree` rewrites paths in place). Thumbnails (and planned
   tags) hang on ids.
 - Exclude patterns apply to folders only. A folder changes kind (dir ⇄
-  excluded) through sync, rename or move, which forget or queue its contents.
+  excluded) through sync, rename or move, which park or queue its contents.
+- Nothing about an item is forgotten when it leaves a disk, except by
+  Delete Permanently and Remove Disk: deletes of `entries` rows go through
+  a `db::park_*` first, and thumbnail files are removed only by Clean Up
+  Catalog (and Delete Permanently).
 - Nothing in the catalog may depend on the catalog's own location.
 
 ## Temporary: file properties from Roost

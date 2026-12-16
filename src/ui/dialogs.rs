@@ -644,6 +644,7 @@ impl App {
         row.add_suffix(&open);
         cat_group.add(&row);
         page.add(&cat_group);
+        page.add(&self.view_group());
         page.add(&self.backup_group());
         page.add(&self.clean_up_group());
 
@@ -693,6 +694,20 @@ impl App {
         }
         thumbs.add(&pic_row);
         thumbs.add(&vid_row);
+        let large = adw::SwitchRow::builder()
+            .title("Large Thumbnails")
+            .subtitle("Made 512 px, sharp at the grid's Huge and Giant sizes; about four times the space. Make All Thumbnails makes the smaller ones again.")
+            .active(self.thumb_size() > crate::thumbs::SIZE)
+            .build();
+        let weak = Rc::downgrade(self);
+        large.connect_active_notify(move |r| {
+            if let Some(app) = weak.upgrade()
+                && let Some(cat) = &app.state.borrow().catalog
+            {
+                let _ = db::meta_set(&cat.conn, "thumbs_large", if r.is_active() { "1" } else { "0" });
+            }
+        });
+        thumbs.add(&large);
         page.add(&thumbs);
 
         let dupes = adw::PreferencesGroup::builder()
@@ -717,6 +732,23 @@ impl App {
             }
         });
         dupes.add(&min);
+        let verify = {
+            let st = self.state.borrow();
+            super::review::verify_bytes(&st.catalog.as_ref().unwrap().conn)
+        };
+        let verify_row = adw::SwitchRow::builder()
+            .title("Compare Every Copy Before Trashing")
+            .subtitle("Keep Selected reads each copy byte for byte, even when it is unchanged since the scan. Slower; copies on network disks are always compared")
+            .active(verify)
+            .build();
+        let weak = Rc::downgrade(self);
+        verify_row.connect_active_notify(move |r| {
+            let Some(app) = weak.upgrade() else { return };
+            if let Some(c) = &app.state.borrow().catalog {
+                let _ = db::meta_set(&c.conn, "dupes_verify_bytes", if r.is_active() { "1" } else { "0" });
+            }
+        });
+        dupes.add(&verify_row);
         page.add(&dupes);
 
         dialog.add(&page);
@@ -747,17 +779,10 @@ impl App {
         group
     }
 
-    /// Settings of the application on this machine, for every catalog.
-    fn application_page(self: &Rc<Self>) -> adw::PreferencesPage {
-        let page = adw::PreferencesPage::builder().title("Application").icon_name("preferences-system-symbolic").build();
-        let group = adw::PreferencesGroup::builder()
-            .title("Search")
-            .description("Kept on this computer, for every catalog.")
-            .build();
-        let (search_in, typing) = {
-            let st = self.state.borrow();
-            (st.config.search_in.min(2), st.config.search_while_typing)
-        };
+    /// This Catalog → View: settings kept with the catalog
+    /// (`catalog_settings`).
+    fn view_group(self: &Rc<Self>) -> adw::PreferencesGroup {
+        let search_in = self.state.borrow().config.search_in.min(2);
         let where_row = adw::ComboRow::builder()
             .title("Search In")
             .subtitle("Where a new search looks; the search bar can change it each time")
@@ -772,24 +797,11 @@ impl App {
                 st.config.save();
             }
         });
-        let typing_row = adw::SwitchRow::builder()
-            .title("Search While Typing")
-            .subtitle("Search a second after the last key; off, only Enter searches")
-            .active(typing)
+        let files = adw::PreferencesGroup::builder()
+            .title("View")
+            .description("How this catalog is shown, kept in its folder (settings.json) with its views, zoom, columns and tabs.")
             .build();
-        let weak = Rc::downgrade(self);
-        typing_row.connect_active_notify(move |r| {
-            if let Some(app) = weak.upgrade() {
-                let mut st = app.state.borrow_mut();
-                st.config.search_while_typing = r.is_active();
-                st.config.save();
-            }
-        });
-        group.add(&where_row);
-        group.add(&typing_row);
-        page.add(&group);
-
-        let files = adw::PreferencesGroup::builder().title("Files").build();
+        files.add(&where_row);
         let hidden = adw::SwitchRow::builder()
             .title("Show Hidden Files")
             .subtitle("Files and folders whose name starts with a dot (Ctrl+H)")
@@ -822,7 +834,33 @@ impl App {
             app.reload_view();
         });
         files.add(&covers);
-        page.add(&files);
+        files
+    }
+
+    /// Settings of the application on this machine, for every catalog.
+    fn application_page(self: &Rc<Self>) -> adw::PreferencesPage {
+        let page = adw::PreferencesPage::builder().title("Application").icon_name("preferences-system-symbolic").build();
+        let group = adw::PreferencesGroup::builder()
+            .title("Search")
+            .description("Kept on this computer, for every catalog.")
+            .build();
+        let typing = self.state.borrow().config.search_while_typing;
+        let typing_row = adw::SwitchRow::builder()
+            .title("Search While Typing")
+            .subtitle("Search a second after the last key; off, only Enter searches")
+            .active(typing)
+            .build();
+        let weak = Rc::downgrade(self);
+        typing_row.connect_active_notify(move |r| {
+            if let Some(app) = weak.upgrade() {
+                let mut st = app.state.borrow_mut();
+                st.config.search_while_typing = r.is_active();
+                st.config.save();
+            }
+        });
+        group.add(&typing_row);
+        page.add(&group);
+
 
         // The apps chosen with "Always use", each with a remove button.
         let apps = adw::PreferencesGroup::builder()
@@ -1097,16 +1135,19 @@ impl App {
 }
 
 /// The confirmation's text when folders leave the index: `what` (how many
-/// match), then what is lost and what is not.
+/// match), then what is kept and what is not.
 fn exclude_body(what: &str, folders: i64, items: i64, marked: i64) -> String {
     let digits = super::sidebar::group_digits;
     let mut body = format!(
-        "{what}. {} inside {} removed from the catalog, with their thumbnails",
+        "{what}. {} inside {} removed from the catalog",
         if items == 1 { "1 item".to_string() } else { format!("{} items", digits(items)) },
         if items == 1 { "is" } else { "are" },
     );
     if marked > 0 {
-        body += &format!("; {} of them {} tags, notes, ratings or sources, which are lost", digits(marked), if marked == 1 { "has" } else { "have" });
+        body += &format!(
+            "; the tags, notes, ratings and sources of {} of them come back if they are included again before Clean Up Catalog",
+            digits(marked)
+        );
     }
     body += if folders == 1 {
         ". The files on the disk are not touched; the folder stays listed, marked not indexed."

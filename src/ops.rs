@@ -28,6 +28,9 @@ pub struct Outcome {
     pub stopped: bool,
     /// Files a merge left out (`FileRule::Skip`).
     pub skipped: usize,
+    /// Items come back (from the Trash, or put back) that got their tags,
+    /// notes, ratings or sources back (`db::unpark`).
+    pub restored: usize,
 }
 
 impl Outcome {
@@ -37,6 +40,7 @@ impl Outcome {
         self.errors.extend(o.errors);
         self.stopped |= o.stopped;
         self.skipped += o.skipped;
+        self.restored += o.restored;
     }
 }
 
@@ -204,6 +208,30 @@ fn forget(conn: &Connection, cat: &CatalogDir, volume_id: i64, rel: &str) -> rus
     Ok(true)
 }
 
+/// As `forget`, for an item that may come back (moved to the Trash, or
+/// excluded): what the catalog knew about it is parked first
+/// (`db::park_subtree`), and its thumbnail files stay, until Clean Up
+/// Catalog.
+fn forget_parked(conn: &Connection, volume_id: i64, rel: &str) -> rusqlite::Result<bool> {
+    let Some(e) = db::entry_by_path(conn, volume_id, rel)? else { return Ok(false) };
+    db::park_subtree(conn, volume_id, rel)?;
+    db::delete_subtree(conn, volume_id, rel)?;
+    db::adjust_ancestors(conn, volume_id, rel, -e.size)?;
+    Ok(true)
+}
+
+/// Renames parked thumbnail files to their entries' new ids; one that
+/// cannot be moved is made again.
+pub fn move_thumbs(conn: &Connection, cat: &CatalogDir, thumbs: &[(i64, i64, i64, i64)]) {
+    for &(volume_id, old, new, kind) in thumbs {
+        let (Some(from), Some(to)) = (cat.thumb_path(volume_id, old, kind), cat.thumb_path(volume_id, new, kind)) else { continue };
+        let moved = to.parent().is_some_and(|d| fs::create_dir_all(d).is_ok()) && fs::rename(&from, &to).is_ok();
+        if !moved {
+            let _ = conn.execute("UPDATE entries SET has_thumb = 0, thumb_custom = 0 WHERE id = ?1", [new]);
+        }
+    }
+}
+
 fn excluder(conn: &Connection, volume_id: i64) -> rusqlite::Result<Excluder> {
     Ok(Excluder::new(&db::patterns_for(conn, volume_id)?))
 }
@@ -320,7 +348,7 @@ pub fn rename(cat: &CatalogDir, volume_id: i64, root: &Path, rel: &str, new_name
             let ex = excluder(&conn, volume_id)?;
             let now_excluded = ex.is_excluded(new_name, &new_rel);
             if now_excluded && e.kind == KIND_DIR {
-                forget(&conn, cat, volume_id, &new_rel)?;
+                forget_parked(&conn, volume_id, &new_rel)?;
                 let generation = current_gen(&conn, volume_id)?;
                 db::upsert_entry(&conn, volume_id, e.parent_id, new_name, &new_rel, KIND_EXCLUDED, 0, e.mtime, generation)?;
             } else if !now_excluded && e.kind == KIND_EXCLUDED {
@@ -397,8 +425,9 @@ pub fn trash_with(
             done += 1;
             gio::File::for_path(&abs).trash(None::<&gio::Cancellable>).map_err(|e| e.message().to_string())
         };
+        let forgotten = |rel: &str| if permanently { forget(&conn, cat, volume_id, rel) } else { forget_parked(&conn, volume_id, rel) };
         match res {
-            Ok(()) => match forget(&conn, cat, volume_id, rel) {
+            Ok(()) => match forgotten(rel) {
                 Ok(c) => out.changed |= c,
                 Err(e) => out.errors.push(format!("{name}: {e}")),
             },
@@ -407,6 +436,132 @@ pub fn trash_with(
     }
     progress(done.min(total), total, "");
     finish(&conn, [volume_id]);
+    out
+}
+
+/// Now as the Trash writes a `DeletionDate` (local time), a little early:
+/// trashing that starts now is found by `untrash` with it.
+pub fn trash_stamp() -> String {
+    gtk::glib::DateTime::now_local()
+        .and_then(|t| t.add_seconds(-2.0))
+        .and_then(|t| t.format("%Y-%m-%dT%H:%M:%S"))
+        .map(|s| s.to_string())
+        .unwrap_or_default()
+}
+
+/// Puts `rels` of a disk back from the Trash (Undo after Move to Trash): for
+/// each, the Trash entry with its original path deleted at `since`
+/// (`trash_stamp`) or later, the newest. It is renamed back and its
+/// `.trashinfo` removed; then the folders they are in are synced, so the
+/// catalog gets them back with what was parked for them. An item whose
+/// place is taken, or not found in the Trash, stays there (an error).
+pub fn untrash(cat: &CatalogDir, volume_id: i64, root: &Path, rels: &[String], since: &str) -> Outcome {
+    let mut out = Outcome::default();
+    let mut parents: Vec<String> = Vec::new();
+    for rel in rels {
+        let abs = abs_path(root, rel);
+        let name = rel.rsplit('/').next().unwrap_or(rel);
+        if fs::symlink_metadata(&abs).is_ok() {
+            out.errors.push(format!("{name}: something else has its name now; it stays in the Trash"));
+            continue;
+        }
+        let Some((file, info)) = find_in_trash(&abs, since) else {
+            out.errors.push(format!("{name}: not found in the Trash"));
+            continue;
+        };
+        match fs::rename(&file, &abs) {
+            Ok(()) => {
+                let _ = fs::remove_file(&info);
+                let parent = parent_rel(rel).to_string();
+                if !parents.contains(&parent) {
+                    parents.push(parent);
+                }
+            }
+            Err(e) => out.errors.push(format!("{name}: {e}")),
+        }
+    }
+    for p in parents {
+        match sync_folder(cat, volume_id, root, &p) {
+            Ok(o) => out.merge(o),
+            Err(e) => out.errors.push(e),
+        }
+        out.changed = true;
+    }
+    out
+}
+
+/// The Trash entry (its file, its `.trashinfo`) of `abs`, deleted at
+/// `since` or later; the newest. Looked for in the Trash of the disk (a
+/// `.Trash-<uid>` or `.Trash/<uid>` in a folder above it) and in the home
+/// Trash (the user's data folder; the host's when sandboxed).
+fn find_in_trash(abs: &Path, since: &str) -> Option<(PathBuf, PathBuf)> {
+    let uid = unsafe { libc::getuid() };
+    let mut trashes: Vec<(PathBuf, Option<PathBuf>)> = Vec::new();
+    let home_trash = |base: PathBuf| (base.join("Trash"), None::<PathBuf>);
+    trashes.push(home_trash(gtk::glib::user_data_dir()));
+    if let Some(home) = std::env::var_os("HOME") {
+        let t = home_trash(PathBuf::from(home).join(".local/share"));
+        if !trashes.iter().any(|x| x.0 == t.0) {
+            trashes.push(t);
+        }
+    }
+    for top in abs.ancestors().skip(1) {
+        for t in [top.join(format!(".Trash-{uid}")), top.join(".Trash").join(uid.to_string())] {
+            if t.is_dir() {
+                trashes.push((t, Some(top.to_path_buf())));
+            }
+        }
+    }
+    let mut best: Option<(String, PathBuf, PathBuf)> = None;
+    for (trash, top) in trashes {
+        let Ok(rd) = fs::read_dir(trash.join("info")) else { continue };
+        for ent in rd.flatten() {
+            let info = ent.path();
+            let Some(stem) = info.file_name().and_then(|n| n.to_str()).and_then(|n| n.strip_suffix(".trashinfo")) else { continue };
+            let Ok(text) = fs::read_to_string(&info) else { continue };
+            let field = |key: &str| text.lines().find_map(|l| l.strip_prefix(key)).map(str::trim);
+            let (Some(path), Some(date)) = (field("Path="), field("DeletionDate=")) else { continue };
+            if date < since {
+                continue;
+            }
+            use std::os::unix::ffi::OsStringExt;
+            let orig = PathBuf::from(std::ffi::OsString::from_vec(percent_decode(path)));
+            let orig = match &top {
+                Some(top) if orig.is_relative() => top.join(orig),
+                _ => orig,
+            };
+            if orig != abs {
+                continue;
+            }
+            let file = trash.join("files").join(stem);
+            if fs::symlink_metadata(&file).is_err() {
+                continue;
+            }
+            if best.as_ref().is_none_or(|b| date > b.0.as_str()) {
+                best = Some((date.to_string(), file, info));
+            }
+        }
+    }
+    best.map(|(_, f, i)| (f, i))
+}
+
+/// `%XX` escapes in a `.trashinfo` path, as bytes.
+fn percent_decode(s: &str) -> Vec<u8> {
+    let b = s.as_bytes();
+    let mut out = Vec::with_capacity(b.len());
+    let mut i = 0;
+    while i < b.len() {
+        if b[i] == b'%'
+            && i + 2 < b.len()
+            && let Ok(v) = u8::from_str_radix(std::str::from_utf8(&b[i + 1..i + 3]).unwrap_or("zz"), 16)
+        {
+            out.push(v);
+            i += 3;
+        } else {
+            out.push(b[i]);
+            i += 1;
+        }
+    }
     out
 }
 
@@ -701,7 +856,7 @@ impl Paster<'_> {
                         db::move_subtree(conn, item.volume_id, &item.rel, &new_rel, p.id).map_err(err)?;
                         db::adjust_ancestors(conn, dest.volume_id, &new_rel, e.size).map_err(err)?;
                         if e.kind == KIND_DIR && ex.is_excluded(new_name, &new_rel) {
-                            forget(conn, cat, dest.volume_id, &new_rel).map_err(err)?;
+                            forget_parked(conn, dest.volume_id, &new_rel).map_err(err)?;
                             record_new(conn, dest.volume_id, &dest.root, &new_rel, &ex, &mut o).map_err(err)?;
                         } else if e.kind == KIND_EXCLUDED && !ex.is_excluded(new_name, &new_rel) {
                             conn.execute("UPDATE entries SET kind = 1 WHERE volume_id = ?1 AND path = ?2", rusqlite::params![dest.volume_id, new_rel]).map_err(err)?;
@@ -1010,10 +1165,10 @@ fn sync_folder_with(conn: &Connection, cat: &CatalogDir, volume_id: i64, root: &
             },
             other => {
                 if let Some(e) = other {
-                    // Its kind changed: a file became a folder, or an exclude applies now.
-                    for id in db::delete_subtree(&tx, volume_id, &child_rel)? {
-                        cat.remove_thumb(volume_id, id);
-                    }
+                    // Its kind changed: a file became a folder, or an exclude
+                    // applies now. Parked, in case it comes back as it was.
+                    db::park_subtree(&tx, volume_id, &child_rel)?;
+                    db::delete_subtree(&tx, volume_id, &child_rel)?;
                     delta -= e.size;
                 }
                 let size = if kind == KIND_FILE { md.len() as i64 } else { 0 };
@@ -1047,9 +1202,10 @@ fn sync_folder_with(conn: &Connection, cat: &CatalogDir, volume_id: i64, root: &
             db::move_subtree(&tx, volume_id, &e.path, &n.path, dir.id)?;
             delta -= n.size;
         } else {
-            for id in db::delete_subtree(&tx, volume_id, &e.path)? {
-                cat.remove_thumb(volume_id, id);
-            }
+            // Gone from the disk (deleted, trashed or moved outside):
+            // parked, with its thumbnails, until Clean Up Catalog.
+            db::park_subtree(&tx, volume_id, &e.path)?;
+            db::delete_subtree(&tx, volume_id, &e.path)?;
             delta -= e.size;
         }
         out.changed = true;
@@ -1059,10 +1215,14 @@ fn sync_folder_with(conn: &Connection, cat: &CatalogDir, volume_id: i64, root: &
         db::adjust_ancestors(&tx, volume_id, rel, delta)?;
     }
     tx.execute("UPDATE entries SET mtime = ?2 WHERE id = ?1", rusqlite::params![dir.id, fs::metadata(abs_path(root, rel)).ok().and_then(|m| mtime_of(&m))])?;
+    // Items back (restored from the Trash, put back): what was parked.
+    let back = db::unpark(&tx, volume_id, rel, max_before)?;
+    out.restored += back.marked;
     if out.changed {
         db::refresh_volume_stats(&tx, volume_id)?;
     }
     tx.commit()?;
+    move_thumbs(conn, cat, &back.thumbs);
     Ok(out)
 }
 
@@ -1122,36 +1282,34 @@ pub fn exclude_folders(cat: &CatalogDir, volume_id: i64, patterns: &[String]) ->
 /// `exclude_folders` does: on attached and detached disks alike.
 pub fn add_excludes(cat: &CatalogDir, scope: Option<i64>, patterns: &[String], volumes: &[i64]) -> Result<Outcome, String> {
     let conn = db::open(&cat.db_path()).map_err(|e| e.to_string())?;
-    let mut thumbs = Vec::new();
     let r: rusqlite::Result<()> = (|| {
         let tx = db::write_tx(&conn)?;
         for p in patterns {
             db::add_exclude(&tx, scope, p)?;
         }
-        thumbs = take_out(&tx, volumes, patterns)?;
+        take_out(&tx, volumes, patterns)?;
         tx.commit()
     })();
     r.map_err(|e| e.to_string())?;
-    for (volume_id, id) in thumbs {
-        cat.remove_thumb(volume_id, id);
-    }
     finish(&conn, volumes.iter().copied());
     Ok(Outcome { changed: true, ..Default::default() })
 }
 
 /// The indexed folders of `volumes` that `patterns` match become excluded,
-/// their contents forgotten. Returns the thumbnails to delete.
-fn take_out(conn: &Connection, volumes: &[i64], patterns: &[String]) -> rusqlite::Result<Vec<(i64, i64)>> {
-    let mut thumbs = Vec::new();
+/// their contents parked (their thumbnails stay until Clean Up Catalog).
+fn take_out(conn: &Connection, volumes: &[i64], patterns: &[String]) -> rusqlite::Result<()> {
     for &volume_id in volumes {
         for rel in exclude_preview(conn, volume_id, patterns)?.folders {
             let Some(e) = db::entry_by_path(conn, volume_id, &rel)? else { continue };
-            thumbs.extend(db::delete_below(conn, volume_id, &rel)?.into_iter().map(|id| (volume_id, id)));
+            // Parked (with their thumbnails) until Clean Up Catalog: Include
+            // in Index gives back what they carried.
+            db::park_below(conn, volume_id, &rel)?;
+            db::delete_below(conn, volume_id, &rel)?;
             db::adjust_ancestors(conn, volume_id, &rel, -e.size)?;
             conn.execute("UPDATE entries SET kind = ?2, size = 0 WHERE id = ?1", rusqlite::params![e.id, KIND_EXCLUDED])?;
         }
     }
-    Ok(thumbs)
+    Ok(())
 }
 
 /// Exclude Hidden Folders, switched: on, the hidden folders of every disk
@@ -1169,16 +1327,12 @@ pub fn set_exclude_hidden(cat: &CatalogDir, on: bool, volumes: &[(i64, bool)]) -
         return Ok(out);
     }
     let ids: Vec<i64> = volumes.iter().map(|v| v.0).collect();
-    let thumbs = (|| {
+    (|| {
         let tx = db::write_tx(&conn)?;
-        let t = take_out(&tx, &ids, &[db::HIDDEN_PATTERN.to_string()])?;
-        tx.commit()?;
-        Ok::<_, rusqlite::Error>(t)
+        take_out(&tx, &ids, &[db::HIDDEN_PATTERN.to_string()])?;
+        tx.commit()
     })()
     .map_err(|e| e.to_string())?;
-    for (volume_id, id) in thumbs {
-        cat.remove_thumb(volume_id, id);
-    }
     finish(&conn, ids);
     Ok(Outcome { changed: true, ..Default::default() })
 }
@@ -1551,6 +1705,8 @@ mod tests {
         scanner::run(&job("A"), &tx).unwrap();
         assert_eq!(size_of(&cat, v, "A/sub/f.txt"), Some(5));
         assert_eq!(size_of(&cat, v, ""), Some(9));
+        let f2 = db::entry_by_path(&c, v, "A/sub/f.txt").unwrap().unwrap();
+        assert_eq!(tags(&c, f2.id), vec![tag], "what was inside gets its tags back");
 
         // A pattern removed elsewhere (the settings): unmatched folders come back.
         exclude_folders(&cat, v, &["sub".into()]).unwrap();
@@ -1634,6 +1790,174 @@ mod tests {
         crate::sources::set(&out, crate::sources::ORIGIN, b"https://example.net/o").unwrap();
         paste_external(&cat, &[out], &item("B"), false, OnClash::KeepBoth, &mut |_, _| {}, &AtomicBool::new(false));
         assert_eq!(src("B/outside.txt"), Some(("https://example.net/o".into(), true)));
+    }
+
+    /// Tags `rel` and gives it a note, a rating, a hash and a thumbnail file.
+    fn mark(c: &Connection, cat: &CatalogDir, v: i64, rel: &str, tag: i64) -> i64 {
+        let e = db::entry_by_path(c, v, rel).unwrap().unwrap();
+        db::set_tag(c, &[e.id], tag, true).unwrap();
+        db::set_note(c, &[e.id], &format!("note of {rel}")).unwrap();
+        db::set_rating(c, &[e.id], Some(4)).unwrap();
+        c.execute("UPDATE entries SET content_hash = x'abcd' WHERE id = ?1", [e.id]).unwrap();
+        let t = cat.thumb_path(v, e.id, crate::catalog::THUMB_JPEG).unwrap();
+        fs::create_dir_all(t.parent().unwrap()).unwrap();
+        fs::write(&t, rel).unwrap();
+        db::set_thumb(c, e.id, crate::catalog::THUMB_JPEG).unwrap();
+        e.id
+    }
+
+    /// What `mark` gave is on the entry at `rel` (under a new id or not).
+    fn marked_again(c: &Connection, cat: &CatalogDir, v: i64, rel: &str, tag: i64) {
+        let e = db::entry_by_path(c, v, rel).unwrap().unwrap_or_else(|| panic!("{rel} is back"));
+        assert_eq!(tags(c, e.id), vec![tag], "{rel}: tags");
+        assert_eq!(db::notes_of(c, &[e.id]).unwrap().get(&e.id).cloned(), Some(format!("note of {rel}")));
+        assert_eq!(db::ratings_of(c, &[e.id]).unwrap().get(&e.id), Some(&4));
+        let hash: Option<Vec<u8>> = c.query_row("SELECT content_hash FROM entries WHERE id = ?1", [e.id], |r| r.get(0)).unwrap();
+        assert_eq!(hash, Some(vec![0xab, 0xcd]), "{rel}: hashes");
+        assert_eq!(e.has_thumb, crate::catalog::THUMB_JPEG, "{rel}: thumbnail");
+        let t = cat.thumb_path(v, e.id, e.has_thumb).unwrap();
+        assert_eq!(fs::read_to_string(t).unwrap(), rel, "{rel}: its own thumbnail file");
+    }
+
+    /// Moves `rel` into a Trash of the disk as Files does, with its
+    /// `.trashinfo` (the real Trash is not touched by tests).
+    fn fake_trash(disk: &Path, rel: &str) {
+        let trash = disk.join(format!(".Trash-{}", unsafe { libc::getuid() }));
+        fs::create_dir_all(trash.join("files")).unwrap();
+        fs::create_dir_all(trash.join("info")).unwrap();
+        let name = rel.rsplit('/').next().unwrap();
+        fs::rename(disk.join(rel), trash.join("files").join(name)).unwrap();
+        let date = gtk::glib::DateTime::now_local().unwrap().format("%Y-%m-%dT%H:%M:%S").unwrap();
+        let path = gtk::glib::Uri::escape_string(rel, Some("/"), false);
+        fs::write(trash.join("info").join(format!("{name}.trashinfo")), format!("[Trash Info]\nPath={path}\nDeletionDate={date}\n")).unwrap();
+    }
+
+    #[test]
+    fn trashed_items_come_back_with_their_marks() {
+        let (_t, cat, disk, v) = setup();
+        fs::rename(disk.join("A/sub/f.txt"), disk.join("A/sub/f 1%.txt")).unwrap();
+        scan(&cat, v, &disk, "");
+        let c = db::open(&cat.db_path()).unwrap();
+        let tag = db::create_tag(&c, "keep", "blue").unwrap();
+        let a = mark(&c, &cat, v, "A", tag);
+        mark(&c, &cat, v, "A/sub/f 1%.txt", tag);
+        let since = trash_stamp();
+        // Move to Trash: out of the catalog, parked, the files stay.
+        fake_trash(&disk, "A");
+        assert!(forget_parked(&c, v, "A").unwrap());
+        assert_eq!(size_of(&cat, v, "A"), None);
+        assert_eq!(db::gone_count(&c).unwrap(), 2, "only what carries something");
+        assert!(cat.thumb_path(v, a, 1).unwrap().exists());
+        // Undo: back from the Trash, the folder synced and then scanned.
+        let o = untrash(&cat, v, &disk, &["A".into()], &since);
+        assert!(o.errors.is_empty(), "{:?}", o.errors);
+        assert!(disk.join("A/sub/f 1%.txt").exists());
+        assert_eq!(o.restored, 1);
+        for (v, rel) in &o.rescan {
+            scan(&cat, *v, &disk, rel);
+        }
+        marked_again(&c, &cat, v, "A", tag);
+        marked_again(&c, &cat, v, "A/sub/f 1%.txt", tag);
+        assert_eq!(db::gone_count(&c).unwrap(), 0);
+        sizes_match_a_scan(&cat, v, &disk, &["", "A"]);
+        // Undo once more: nothing in the Trash now.
+        let o = untrash(&cat, v, &disk, &["A".into()], &since);
+        assert_eq!(o.errors.len(), 1);
+        // A name taken meanwhile: the item stays in the Trash.
+        fake_trash(&disk, "A/g.txt");
+        forget_parked(&c, v, "A/g.txt").unwrap();
+        fs::write(disk.join("A/g.txt"), "other").unwrap();
+        let o = untrash(&cat, v, &disk, &["A/g.txt".into()], &since);
+        assert!(o.errors[0].contains("stays in the Trash"), "{:?}", o.errors);
+        assert_eq!(fs::read_to_string(disk.join("A/g.txt")).unwrap(), "other");
+    }
+
+    #[test]
+    fn items_gone_outside_come_back_with_their_marks() {
+        let (_t, cat, disk, v) = setup();
+        let c = db::open(&cat.db_path()).unwrap();
+        let tag = db::create_tag(&c, "keep", "blue").unwrap();
+        mark(&c, &cat, v, "A/g.txt", tag);
+        let away = disk.parent().unwrap().join("away.txt");
+        // Taken away outside Catalogger, then put back (the same file).
+        fs::rename(disk.join("A/g.txt"), &away).unwrap();
+        sync_folder(&cat, v, &disk, "A").unwrap();
+        assert_eq!(size_of(&cat, v, "A/g.txt"), None);
+        assert_eq!(db::gone_count(&c).unwrap(), 1);
+        fs::rename(&away, disk.join("A/g.txt")).unwrap();
+        let o = sync_folder(&cat, v, &disk, "A").unwrap();
+        assert_eq!(o.restored, 1);
+        marked_again(&c, &cat, v, "A/g.txt", tag);
+        // Moved outside to another folder, seen by a later sync: the one
+        // parked file of that name, size and mtime.
+        fs::rename(disk.join("A/g.txt"), disk.join("B/g.txt")).unwrap();
+        sync_folder(&cat, v, &disk, "A").unwrap();
+        sync_folder(&cat, v, &disk, "B").unwrap();
+        let e = db::entry_by_path(&c, v, "B/g.txt").unwrap().unwrap();
+        assert_eq!(tags(&c, e.id), vec![tag]);
+        // Through a scan too.
+        fs::rename(disk.join("B/g.txt"), &away).unwrap();
+        scan(&cat, v, &disk, "");
+        fs::rename(&away, disk.join("A/g.txt")).unwrap();
+        scan(&cat, v, &disk, "");
+        let e = db::entry_by_path(&c, v, "A/g.txt").unwrap().unwrap();
+        assert_eq!(tags(&c, e.id), vec![tag]);
+        assert_eq!(db::gone_count(&c).unwrap(), 0);
+        // Another file at that path (another size) gets nothing.
+        fs::remove_file(disk.join("A/g.txt")).unwrap();
+        sync_folder(&cat, v, &disk, "A").unwrap();
+        fs::write(disk.join("A/g.txt"), "a longer one").unwrap();
+        let o = sync_folder(&cat, v, &disk, "A").unwrap();
+        assert_eq!(o.restored, 0);
+        let e = db::entry_by_path(&c, v, "A/g.txt").unwrap().unwrap();
+        assert!(tags(&c, e.id).is_empty());
+        assert_eq!(db::gone_count(&c).unwrap(), 1, "still parked");
+        // Clean Up forgets it, and the thumbnail no entry uses.
+        let out = cat.clean_up(&|_| {}).unwrap();
+        assert_eq!(out.forgotten, 1);
+        assert_eq!(out.thumbs_removed, 1);
+        let c = db::open(&cat.db_path()).unwrap();
+        assert_eq!(db::gone_count(&c).unwrap(), 0);
+    }
+
+    #[test]
+    fn delete_permanently_and_remove_disk_park_nothing() {
+        let (_t, cat, disk, v) = setup();
+        let c = db::open(&cat.db_path()).unwrap();
+        let tag = db::create_tag(&c, "keep", "blue").unwrap();
+        mark(&c, &cat, v, "A/g.txt", tag);
+        let o = trash(&cat, v, &disk, &["A/g.txt".into()], true);
+        assert!(o.errors.is_empty() && !disk.join("A/g.txt").exists());
+        assert_eq!(db::gone_count(&c).unwrap(), 0);
+        mark(&c, &cat, v, "A/sub/f.txt", tag);
+        forget_parked(&c, v, "A/sub").unwrap();
+        assert_eq!(db::gone_count(&c).unwrap(), 1);
+        db::remove_volume(&c, v).unwrap();
+        assert_eq!(db::gone_count(&c).unwrap(), 0);
+    }
+
+    #[test]
+    fn a_reused_id_keeps_its_own_thumbnail() {
+        let (_t, cat, disk, v) = setup();
+        let c = db::open(&cat.db_path()).unwrap();
+        let tag = db::create_tag(&c, "keep", "blue").unwrap();
+        let old = mark(&c, &cat, v, "A/g.txt", tag);
+        let away = disk.parent().unwrap().join("away.txt");
+        fs::rename(disk.join("A/g.txt"), &away).unwrap();
+        sync_folder(&cat, v, &disk, "A").unwrap();
+        // Another entry takes the old id meanwhile, with its own thumbnail.
+        fs::write(disk.join("B/other.txt"), "x").unwrap();
+        sync_folder(&cat, v, &disk, "B").unwrap();
+        let other = db::entry_by_path(&c, v, "B/other.txt").unwrap().unwrap();
+        c.execute("UPDATE entries SET id = ?2 WHERE id = ?1", [other.id, old]).unwrap();
+        fs::write(cat.thumb_path(v, old, 1).unwrap(), "other's").unwrap();
+        db::set_thumb(&c, old, 1).unwrap();
+        fs::rename(&away, disk.join("A/g.txt")).unwrap();
+        sync_folder(&cat, v, &disk, "A").unwrap();
+        let e = db::entry_by_path(&c, v, "A/g.txt").unwrap().unwrap();
+        assert_eq!(tags(&c, e.id), vec![tag], "the marks come back");
+        assert_eq!(e.has_thumb, 0, "not the thumbnail: a new one is made");
+        assert_eq!(fs::read_to_string(cat.thumb_path(v, old, 1).unwrap()).unwrap(), "other's");
     }
 
     fn scan(cat: &CatalogDir, v: i64, root: &Path, sub: &str) {

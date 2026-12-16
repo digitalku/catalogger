@@ -183,8 +183,7 @@ impl App {
             }
         });
         let weak = Rc::downgrade(self);
-        self.side.dupe_list.connect_row_activated(move |l, _| {
-            l.unselect_all();
+        self.side.dupe_list.connect_row_activated(move |_, _| {
             if let Some(app) = weak.upgrade() {
                 app.show_review(None);
             }

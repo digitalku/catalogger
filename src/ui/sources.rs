@@ -148,7 +148,7 @@ impl App {
     }
 
     fn focus_files(&self) {
-        if self.state.borrow().config.view == "list" {
+        if self.state.borrow().shows_list() {
             self.br.list.grab_focus();
         } else {
             self.br.grid.grab_focus();

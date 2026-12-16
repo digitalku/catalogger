@@ -193,17 +193,8 @@ impl App {
             }
             // On the row (a child of the list itself would never leave it:
             // ListBox's remove_all only removes rows), gone once closed.
-            let popover = gtk::PopoverMenu::from_model(Some(&menu()));
-            popover.set_parent(&row);
-            popover.set_has_arrow(false);
-            popover.set_halign(gtk::Align::Start);
             let at = list.compute_point(&row, &gtk::graphene::Point::new(x as f32, y as f32)).map_or((x as f32, y as f32), |p| (p.x(), p.y()));
-            popover.set_pointing_to(Some(&gdk::Rectangle::new(at.0 as i32, at.1 as i32, 1, 1)));
-            popover.connect_closed(|p| {
-                let p = p.clone();
-                glib::idle_add_local_once(move || p.unparent());
-            });
-            popover.popup();
+            super::popup_at(&gtk::PopoverMenu::from_model(Some(&menu())), &row, at.0 as f64, at.1 as f64);
         });
         tp.list.add_controller(click);
     }
@@ -223,6 +214,7 @@ impl App {
             self.state.borrow_mut().mode = Mode::Tags;
             self.br.search_bar.set_search_mode(false);
         }
+        self.leave_page();
         self.state.borrow_mut().mode = Mode::Tags;
         // Files chosen before are not acted on from here.
         self.br.selection.unselect_all();
@@ -235,21 +227,10 @@ impl App {
         self.fill_tags_page();
         self.br.tags_page.list.grab_focus();
         self.side.list.unselect_all();
+        self.side.dupe_list.unselect_all();
         self.side.tags_row_list.select_row(self.side.tags_row_list.row_at_index(0).as_ref());
         self.refresh_tab_titles();
         self.update_actions();
-    }
-
-    /// Back to the files (a folder or search is being shown instead).
-    pub(super) fn leave_tags_page(&self) {
-        if self.br.pages.visible_child_name().as_deref() != Some("tags") {
-            return;
-        }
-        self.br.pages.set_visible_child_name("files");
-        self.side.tags_row_list.unselect_all();
-        let show = self.state.borrow().config.inspector;
-        self.br.inspector_split.set_show_sidebar(show);
-        self.state.borrow_mut().inspector_away = false;
     }
 
     /// Lists the tags, filtered and sorted as the page says.

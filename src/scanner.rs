@@ -33,6 +33,9 @@ pub struct Summary {
     pub cancelled: bool,
     /// Sets of identical files newly found.
     pub dupes_opened: usize,
+    /// Items come back that got their tags, notes, ratings or sources back
+    /// (`db::unpark`).
+    pub restored: usize,
 }
 
 #[derive(Clone)]
@@ -290,25 +293,25 @@ fn walk_phase(
     // Folders excluded while this scan ran: rows written below them before
     // it heard of it go, and the sizes it summed up are counted again.
     if walker_patterns != patterns_at_start {
-        for id in db::clear_below_excluded(conn, job.volume_id, sub)? {
-            job.catalog.remove_thumb(job.volume_id, id);
-        }
+        db::clear_below_excluded(conn, job.volume_id, sub)?;
         db::recompute_sizes(conn, job.volume_id, sub)?;
     }
     if !cancelled {
         // Renamed or moved outside Catalogger: the look-alike keeps the tags.
         db::carry_marks(conn, job.volume_id, sub, generation, max_before)?;
-        let gone = db::delete_stale(conn, job.volume_id, sub, generation)?;
-        for id in &gone {
-            job.catalog.remove_thumb(job.volume_id, *id);
-        }
-        summary.removed = conn.changes();
+        // What is gone waits, parked, until Clean Up Catalog…
+        summary.removed = db::delete_stale(conn, job.volume_id, sub, generation)? as u64;
         if sub.is_empty() {
             db::mark_scanned(conn, job.volume_id)?;
         }
     }
+    // …and what came back (restored, put back, included again) gets what
+    // was parked for it.
+    let back = db::unpark(conn, job.volume_id, sub, max_before)?;
+    summary.restored = back.marked;
     db::refresh_volume_stats(conn, job.volume_id)?;
     conn.execute_batch("COMMIT")?;
+    crate::ops::move_thumbs(conn, &job.catalog, &back.thumbs);
     Ok(())
 }
 

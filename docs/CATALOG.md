@@ -8,7 +8,18 @@ start; the last ones opened are listed (`config.rs`, per machine).
 ```
 <catalog>/catalogger.db                       SQLite, WAL (+ -wal, -shm beside it)
 <catalog>/thumbs/<volume_id>/<id/1000>/<id>.jpg   thumbnail, .png when it has alpha
+<catalog>/settings.json                       how the catalog is shown
 ```
+
+`settings.json` (`catalog_settings.rs`, written beside and renamed over;
+not written where the folder is read-only): `view` and `search_view`
+(`grid`/`list`; a missing `search_view` is `view`'s), `grid_zoom` and
+`list_zoom` by level name (`Small` … `Giant`, `Compact` … `Large`; an
+unknown name is Medium), `columns`, `column_widths` (by title, set by
+dragging), `inspector`, `show_hidden`, `folder_covers`, `search_in`,
+`tag_rule_any`, `tabs`. Missing keys are a new catalog's; keys it does not
+know are kept. A catalog without the file starts from the window's current
+values. Backups copy it; a restore leaves the one in use.
 
 `CatalogDir::is_catalog` = `catalogger.db` exists, or an old `catalog.db`
 that is Catalogger's (SQLite with `meta`, `volumes`, `entries`; checked
@@ -18,7 +29,7 @@ catalog renames `catalog.db` (and a crash's `-wal`/`-shm`, together) to
 which `db_path` still finds. The folder's own name is free. A new catalog
 folder must be empty or new. Thumbnails are written via a `.tmp` file and renamed.
 
-## Schema (`PRAGMA user_version = 11`)
+## Schema (`PRAGMA user_version = 12`)
 
 | Table | Columns that matter |
 | --- | --- |
@@ -41,6 +52,8 @@ first page). Written by nothing; the migration only builds the index (about 2 s 
 | `entries` (v9) | adds `thumb_custom` (0/1): the thumbnail is one somebody chose (from the clipboard or a file); scans and file changes keep it |
 | `sources` (v11) | `entry_id` (PK) → entries ON DELETE CASCADE, `url` (any text; a link when `http(s)://`), `from_file` (1: read from the file's attributes, 0: typed), `updated_at`; no source = no row, but a source cleared by hand stays as an empty `url` with `from_file = 0`, so the file's own is not read into it again |
 | `sources_fts` (v11) | FTS5 external content on `sources.url`, `trigram`, kept by triggers |
+| `gone` (v12) | items gone from their disk, kept until Clean Up Catalog (below): `id`, `old_id` (its entry id; its thumbnail file keeps that name), `volume_id` → volumes ON DELETE CASCADE, `path`, `name`, `kind`, `size`, `mtime`, `quick_hash`, `content_hash`, `inode`, `has_thumb` (1/3 or 0), `thumb_custom`, `note`, `rating`, `source_url`, `source_from_file`, `gone_at`; indexes `(volume_id, path)`, `(volume_id, name, size)` |
+| `gone_tags` (v12) | `gone_id` → gone ON DELETE CASCADE, `tag_id` → tags ON DELETE CASCADE; PK both |
 | indexes (v10) | `entries_cover (volume_id, path)` and `entries_cover_parent (parent_id, mtime)`, both `WHERE kind = 0 AND has_thumb IN (1, 3)`: folder covers read a folder's pictures as a short range (400 folders in under 2 ms; 4.7 s for 110 without) |
 
 - `kind`: 0 file, 1 folder, 2 excluded folder (listed, contents never
@@ -60,7 +73,9 @@ first page). Written by nothing; the migration only builds the index (about 2 s 
   gives the copies the same picture (`ops::copy_custom_thumbs`).
 - New catalogs get global excludes `.Trash-*`, `$RECYCLE.BIN`,
   `System Volume Information`, `lost+found`.
-- More `meta` keys: `last_backup_at` (unix s, set by a backup); `last_cleanup_at` (Clean Up Catalog); `dupes_min_mb` (default 1); `exclude_hidden` (`"1"`:
+- More `meta` keys: `thumbs_large` (`"1"`: Large Thumbnails, made 512 px;
+  Make All Thumbnails then makes again those made at 256 px from bigger
+  pictures, read from each thumbnail's header); `last_backup_at` (unix s, set by a backup); `last_cleanup_at` (Clean Up Catalog); `dupes_min_mb` (default 1); `dupes_verify_bytes` (`"1"`: Keep Selected compares every copy byte for byte, not only those changed since the scan; missing = off); `exclude_hidden` (`"1"`:
   folders whose name starts with a dot are excluded on every disk, as the
   pattern `db::HIDDEN_PATTERN` = `.*` that `patterns_for` adds; set in new
   catalogs, missing = off in older ones; `ops::set_exclude_hidden` applies a
@@ -84,6 +99,27 @@ first page). Written by nothing; the migration only builds the index (about 2 s 
   rating lost it); folder sync goes further and gives a vanished entry the
   new name in place (`move_subtree`), keeping ids, thumbnails and tags.
 
+**Gone items wait until Clean Up** (v12). When an item leaves its disk, its
+rows leave `entries` as before (so nothing lists, counts or finds it), but
+each row that carries what a scan cannot read again (tags, note, rating,
+source, hashes, a made thumbnail) is copied first into `gone`, with its
+tags (`db::park_subtree`, `park_below`, `park_stale`); its thumbnail file
+stays. Parked: Move to Trash, items deleted, trashed or moved outside
+Catalogger (folder sync, `delete_stale` in scans), a file turned into a
+folder, excluded folders (and a folder renamed into an excluded name).
+Not parked: Delete Permanently, Remove Disk (its `gone` rows go too), the
+old file a merge replaces. After folder sync and at the end of every scan
+(cancelled too), `db::unpark` looks up each entry added (`id > max_before`):
+a parked row at the same path and kind (files and links: same size and
+mtime), else the one parked file of that name, size and mtime elsewhere on
+the disk. The entry takes its tags, note, rating (where it has none), its
+source (a typed one wins over one read from the file), its hashes (where it
+has none) and its thumbnail: the file is renamed from `old_id` to the new
+id (`ops::move_thumbs`), unless an entry has the old id now or had it after
+(ids are reused when the newest row goes); then a new one is made. The row
+leaves `gone`. With nothing parked on that disk it costs one query.
+Merging disks moves their `gone` rows along.
+
 **Sources from the files** (`sources.rs`): a scan reads every file's
 attributes (one `llistxattr`, then only the names present:
 `user.xdg.origin.url`, else `user.xdg.referrer.url`, else `HostUrl=` /
@@ -106,7 +142,8 @@ closing a catalog (or the window) run `wal_checkpoint(TRUNCATE)`
 never gives them back, so a catalog that lost a big disk keeps its size
 until cleaned up. With the catalog closed (no other connection) it runs
 `quick_check` (damage stops it, nothing changed), FTS5 `optimize` on
-`entries_fts`, `notes_fts` and `sources_fts`, removes thumbnail files no entry uses (and
+`entries_fts`, `notes_fts` and `sources_fts`, forgets every parked item
+(`db::clear_gone`, items still in the Trash too), removes thumbnail files no entry uses (and
 `.tmp` files, folders of removed disks), sets `meta` `last_cleanup_at`, then
 `VACUUM INTO catalogger.db.compacting` beside the database and renames it
 over `catalogger.db`: nothing goes through `/tmp` or the `-wal`, and the old
@@ -123,8 +160,9 @@ than the code is refused.
 
 A scan of folder `sub` (`""` = whole disk) takes `generation = ++scan_gen`,
 upserts everything it sees with that generation, then
-`delete_stale(volume, sub, generation)` removes rows below `sub` not seen, and
-their thumbnail files. A cancelled scan deletes nothing. Folder sizes are set
+`delete_stale(volume, sub, generation)` removes rows below `sub` not seen,
+parked first (their thumbnail files stay); then `unpark` gives the entries
+added what was parked for them. A cancelled scan deletes nothing. Folder sizes are set
 bottom-up; a folder scan adjusts its ancestors by the size difference.
 
 ## Search
@@ -151,9 +189,30 @@ items get the other tag, the old one goes).
 `db::note_snippets` gives the matching part of each result's note (cut in
 Rust from the notes of the rows shown, `[match]`), shown under the location.
 `within` limits it to a disk, or to a folder and what is below it (the
-path range subfolder contents use). Roots are excluded; limit 2000 in the UI: the first 2000 found, then sorted by
-name (sorting every match before the limit took seconds for short words on
-big catalogs). The type filter adds `kind IN (0, 3)` and `ext IN (…)`
+path range subfolder contents use). Roots are excluded; limit 2000 in the UI.
+
+**Words in the folders above** (`db::search_from`): with two or more
+positive terms, a plain word may also match a whole folder name above the
+item (`in_folders(path, word)`, an SQL function registered per query:
+case-insensitive, `s`/`es` endings as in ranking), as long as at least one
+positive term matches the item itself (`own_sql`). So `pajak kos` finds
+`Dokumen/Pajak/Kos` and the files in it named with `kos`, but not every
+file under `Pajak`. Under `-` a word always looks in the folders above too:
+`-arsip` leaves out what is inside a folder `Arsip`. One-word queries never
+look at folders (same speed as before). The disk's name is not a folder.
+`db::search_count` counts every match with the same condition; the UI runs
+it after the list shows when the limit was reached.
+
+Order (`db::search_ranked`): a query with plain words is ranked by
+`rank::Ranker` (rules and examples in `src/rank.rs`), registered for the
+query as the SQL function `name_rank(name, kind, path)`: `ORDER BY name_rank,
+folders first, name NOCASE LIMIT 2000`, so the best 2000, not the first
+found (SQLite keeps only those while it reads every match). `best` counts
+the leading exact matches (ranks 1–2), which the UI sets apart with the
+"Other Matches" band. When every word is one letter, ranking every match
+reads most names (0.7 s for `a` on 1.8 million), so the first 20,000
+found are ranked in Rust instead. A query with nothing to rank by
+(`tag:x`, `*.jpg`) takes the first 2000 found, sorted by name. The type filter adds `kind IN (0, 3)` and `ext IN (…)`
 terms (`filetype::TypeFilter::sql`).
 
 Show Subfolder Contents lists a folder's pages, then (`db::subtree_page`)

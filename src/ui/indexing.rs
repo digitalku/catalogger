@@ -48,12 +48,15 @@ fn body(rows: &[Row], pre: &ExcludePreview) -> String {
         "Nothing inside is in the catalog.".to_string()
     } else {
         let mut s = format!(
-            "{} inside {} removed from the catalog, with their thumbnails",
+            "{} inside {} removed from the catalog",
             plural(pre.items, "item", "items"),
             if pre.items == 1 { "is" } else { "are" }
         );
         if pre.marked > 0 {
-            s += &format!("; {} {} tags, notes, ratings or sources, which are lost", plural(pre.marked, "of them", "of them"), if pre.marked == 1 { "has" } else { "have" });
+            s += &format!(
+                "; the tags, notes, ratings and sources of {} come back with Include in Index until Clean Up Catalog",
+                plural(pre.marked, "of them", "of them")
+            );
         }
         s.push('.');
         s
@@ -82,7 +85,7 @@ impl App {
         out
     }
 
-    /// Exclude from Index…: asks first, as what is inside is forgotten.
+    /// Exclude from Index…: asks first, as what is inside leaves the index.
     pub(super) fn exclude_selected(self: &Rc<Self>) {
         self.exclude_rows(self.selected_rows());
     }

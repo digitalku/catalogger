@@ -1,6 +1,9 @@
 //! What Catalogger remembers between runs on this machine: the catalogs opened
-//! recently and how the files are shown. Everything about a catalog itself is
-//! kept inside the catalog folder.
+//! recently, the window's size, apps and backup folders. How a catalog is
+//! shown (view, zoom, columns, hidden files, tabs…) is kept in the catalog's
+//! own folder (`catalog_settings`); a window works on those values here, and
+//! this file keeps the last ones used, for a catalog opened the first time
+//! and for the welcome page.
 
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
@@ -12,8 +15,10 @@ const MAX_RECENT: usize = 10;
 #[serde(default)]
 pub struct Config {
     pub recent: Vec<PathBuf>,
-    /// `grid` or `list`.
+    /// `grid` or `list`: for folders, and (`search_view`, empty: the same)
+    /// for search results.
     pub view: String,
+    pub search_view: String,
     pub width: i32,
     pub height: i32,
     /// The tabs left open in each catalog (by its folder), for next time.
@@ -27,9 +32,13 @@ pub struct Config {
     /// How tags ticked in the search bar's Tags menu are joined while fewer
     /// than two say it: Any (true) or All.
     pub tag_rule_any: bool,
-    /// Zoom levels (`ui::zoom`): grid 0–3, list 0–2.
+    /// Zoom levels (`ui::zoom`): grid 0–5, list 0–3.
     pub grid_zoom: u32,
     pub list_zoom: u32,
+    /// 1 once `list_zoom` counts Compact (2026-12-16); older files had
+    /// Small at 0.
+    #[serde(default)]
+    pub zoom_rev: u32,
     /// Whether names starting with a dot are listed (Ctrl+H).
     pub show_hidden: bool,
     /// Whether a folder in the grid shows some of its pictures.
@@ -40,6 +49,12 @@ pub struct Config {
     pub default_apps: HashMap<String, ChosenApp>,
     /// The list view's columns shown besides Name (`ui::columns::OPTIONAL`).
     pub columns: Vec<String>,
+    /// List column widths set by hand, by column title.
+    pub column_widths: std::collections::BTreeMap<String, i32>,
+    /// The catalog folder open in this window, whose own settings every
+    /// save writes too (`catalog_settings::save_for`).
+    #[serde(skip)]
+    pub catalog: Option<PathBuf>,
 }
 
 /// An app chosen with "Always use": its desktop id, and its name to show.
@@ -51,7 +66,7 @@ pub struct ChosenApp {
 }
 
 /// One tab as it is remembered: where it was, not its history.
-#[derive(Clone, Debug, Default, Serialize, Deserialize)]
+#[derive(Clone, Debug, Default, Serialize, Deserialize, PartialEq)]
 #[serde(default)]
 pub struct SavedTab {
     /// A folder of this disk, or (`None`) a search.
@@ -69,9 +84,11 @@ pub struct SavedTab {
     pub rating: u8,
     /// The Tags page (with `volume_id` and `rel` where it was opened).
     pub tags: bool,
+    /// The Identical Files page (the same).
+    pub dupes: bool,
 }
 
-#[derive(Clone, Debug, Default, Serialize, Deserialize)]
+#[derive(Clone, Debug, Default, Serialize, Deserialize, PartialEq)]
 #[serde(default)]
 pub struct SavedTabs {
     pub tabs: Vec<SavedTab>,
@@ -87,6 +104,7 @@ impl Default for Config {
         Self {
             recent: Vec::new(),
             view: "grid".into(),
+            search_view: String::new(),
             width: 1100,
             height: 720,
             tabs: HashMap::new(),
@@ -95,12 +113,15 @@ impl Default for Config {
             search_while_typing: true,
             tag_rule_any: false,
             grid_zoom: 1,
-            list_zoom: 1,
+            list_zoom: 2,
+            zoom_rev: 1,
             show_hidden: false,
             folder_covers: true,
             backup_dirs: HashMap::new(),
             default_apps: HashMap::new(),
             columns: DEFAULT_COLUMNS.iter().map(|c| c.to_string()).collect(),
+            column_widths: Default::default(),
+            catalog: None,
         }
     }
 }
@@ -121,10 +142,18 @@ fn path() -> PathBuf {
 
 impl Config {
     pub fn load() -> Self {
-        std::fs::read_to_string(path())
-            .ok()
-            .and_then(|s| serde_json::from_str(&s).ok())
-            .unwrap_or_default()
+        let mut cfg: Config = std::fs::read_to_string(path()).ok().and_then(|s| serde_json::from_str(&s).ok()).unwrap_or_default();
+        if cfg.zoom_rev < 1 {
+            // Compact came in before Small.
+            cfg.list_zoom += 1;
+            cfg.zoom_rev = 1;
+        }
+        cfg
+    }
+
+    /// The view of search results.
+    pub fn search_view(&self) -> &str {
+        if self.search_view.is_empty() { &self.view } else { &self.search_view }
     }
 
     pub fn save(&self) {
@@ -135,19 +164,34 @@ impl Config {
         if let Ok(s) = serde_json::to_string_pretty(self) {
             let _ = std::fs::write(p, s);
         }
+        crate::catalog_settings::save_for(self);
         if let Some(f) = ON_SAVE.with(|c| c.get()) {
             f(self);
         }
     }
 
     /// Takes what all windows share from `other` (saved by another window):
-    /// recent catalogs, saved tabs, backup folders, chosen apps and the
-    /// Preferences. How this window shows its files (view, zoom, inspector,
-    /// hidden files, size) stays its own.
+    /// recent catalogs, saved tabs, backup folders, chosen apps and Search
+    /// While Typing. What belongs to this window's catalog (views, zoom,
+    /// columns, inspector, hidden files, covers, Search In, the Tags rule)
+    /// and its size stay its own.
     pub fn adopt(&mut self, other: &Config) {
-        let keep = (self.view.clone(), self.width, self.height, self.inspector, self.grid_zoom, self.list_zoom, self.show_hidden, self.columns.clone());
+        let keep = (
+            (self.view.clone(), self.search_view.clone(), self.width, self.height, self.inspector, self.grid_zoom, self.list_zoom),
+            (self.show_hidden, self.columns.clone(), self.column_widths.clone(), self.folder_covers, self.search_in, self.tag_rule_any),
+            (self.catalog.clone(), self.tabs.clone()),
+        );
         *self = other.clone();
-        (self.view, self.width, self.height, self.inspector, self.grid_zoom, self.list_zoom, self.show_hidden, self.columns) = keep;
+        ((self.view, self.search_view, self.width, self.height, self.inspector, self.grid_zoom, self.list_zoom), (self.show_hidden, self.columns, self.column_widths, self.folder_covers, self.search_in, self.tag_rule_any), (self.catalog, _)) = keep.clone();
+        // This window's own catalog's tabs are its own; the others' come
+        // from the other window.
+        if let Some(c) = &keep.2.0 {
+            let k = crate::catalog_settings::key(c);
+            match keep.2.1.get(&k) {
+                Some(t) => self.tabs.insert(k, t.clone()),
+                None => self.tabs.remove(&k),
+            };
+        }
     }
 
     pub fn add_recent(&mut self, p: &Path) {

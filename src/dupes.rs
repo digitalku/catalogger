@@ -57,6 +57,27 @@ pub fn full_hash(path: &Path, cancel: &AtomicBool) -> std::io::Result<Option<(Ve
     Ok(Some((h.finalize().as_bytes().to_vec(), inode)))
 }
 
+/// What the catalog knows of a hashed file: its size and mtime (a change of
+/// either clears the hash at the next scan) and the inode it was hashed at
+/// (`None` for hashes given to Catalogger's own copies).
+#[derive(Clone, Copy, Debug)]
+pub struct Stored {
+    pub size: i64,
+    pub mtime: Option<i64>,
+    pub inode: Option<i64>,
+}
+
+/// True when the file still looks as the catalog has it, by `stat` alone: a
+/// regular file of the stored size, mtime and (when stored) inode. Its stored
+/// hash then still stands without reading it.
+pub fn unchanged(path: &Path, stored: &Stored) -> bool {
+    let Ok(md) = std::fs::symlink_metadata(path) else { return false };
+    md.is_file()
+        && md.len() as i64 == stored.size
+        && stored.mtime == Some(md.mtime())
+        && stored.inode.is_none_or(|i| i == md.ino() as i64)
+}
+
 /// `same_bytes`, reporting the bytes compared as it goes and giving up
 /// (`Ok(None)`) when `cancel` is set.
 pub fn same_bytes_with(a: &Path, b: &Path, progress: &mut dyn FnMut(u64), cancel: &AtomicBool) -> std::io::Result<Option<bool>> {

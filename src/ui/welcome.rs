@@ -133,9 +133,7 @@ impl App {
     }
 
     fn recent_menu(self: &Rc<Self>, row: &gtk::Widget, path: &std::path::Path, x: f64, y: f64) {
-        let pop = gtk::Popover::builder().has_arrow(false).halign(gtk::Align::Start).build();
-        pop.set_parent(row);
-        pop.set_pointing_to(Some(&gtk::gdk::Rectangle::new(x as i32, y as i32, 1, 1)));
+        let pop = gtk::Popover::new();
         let b = gtk::Button::builder().label("Open in New Window").css_classes(["flat"]).build();
         b.child().and_downcast::<gtk::Label>().inspect(|l| l.set_xalign(0.0));
         pop.set_child(Some(&b));
@@ -147,11 +145,7 @@ impl App {
                 app.open_in_new_window(p.clone());
             }
         });
-        pop.connect_closed(|p| {
-            let p = p.clone();
-            glib::idle_add_local_once(move || p.unparent());
-        });
-        pop.popup();
+        super::popup_at(&pop, row, x, y);
     }
 
     /// Opens the catalog in a window of its own (or presents its window).
@@ -163,6 +157,28 @@ impl App {
         let Some(app) = self.window.application().and_downcast::<adw::Application>() else { return };
         let w = super::windows::new_window(&app);
         w.open_catalog(path);
+    }
+
+    /// Open Catalog… and the like from a window: in a new window when this
+    /// one shows a catalog (it keeps it), here on the start page.
+    pub(super) fn open_catalog_from_menu(self: &Rc<Self>, path: PathBuf) {
+        let shown = self.state.borrow().catalog.is_some();
+        if shown {
+            self.open_in_new_window(path);
+        } else {
+            self.open_catalog(path);
+        }
+    }
+
+    /// New Catalog…, by the same rule.
+    pub(super) fn create_catalog_from_menu(self: &Rc<Self>, path: PathBuf) {
+        let shown = self.state.borrow().catalog.is_some();
+        if !shown {
+            self.create_catalog(path);
+            return;
+        }
+        let Some(app) = self.window.application().and_downcast::<adw::Application>() else { return };
+        super::windows::new_window(&app).create_catalog(path);
     }
 
     pub fn choose_new_catalog(self: &Rc<Self>) {
@@ -178,7 +194,7 @@ impl App {
             if let Ok(file) = dialog.save_future(Some(&app.window)).await
                 && let Some(path) = file.path()
             {
-                app.create_catalog(path);
+                app.create_catalog_from_menu(path);
             }
         });
     }
@@ -191,8 +207,7 @@ impl App {
             if let Ok(file) = dialog.select_folder_future(Some(&app.window)).await
                 && let Some(path) = file.path()
             {
-                let path: PathBuf = path;
-                app.open_catalog(path);
+                app.open_catalog_from_menu(path);
             }
         });
     }

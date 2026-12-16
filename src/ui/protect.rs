@@ -32,7 +32,7 @@ impl App {
         let weak = Rc::downgrade(self);
         a.connect_activate(move |_, p| {
             if let (Some(app), Some(path)) = (weak.upgrade(), p.and_then(|p| p.get::<String>())) {
-                app.open_catalog(PathBuf::from(path));
+                app.open_catalog_from_menu(PathBuf::from(path));
             }
         });
         self.window.add_action(&a);

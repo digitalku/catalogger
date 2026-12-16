@@ -1,6 +1,6 @@
 # Status
 
-Last updated 2026-12-14. Update this file at the end of every session that
+Last updated 2026-12-16. Update this file at the end of every session that
 changes something.
 
 ## Where it stands
@@ -19,7 +19,8 @@ Built and verified (unit tests + headless snapshots):
   progress and stop, rescan disk / folder. Adding a disk folds in its folders
   already in the catalog as disks; adding a folder of a known disk opens it.
 - Browse (grid with thumbnails, list), path bar, Back/Forward with history,
-  search across disks (list shows Location, `tag:` terms), offline browsing
+  search across disks (list shows Location, `tag:` terms, best matches
+  first), offline browsing
   and search, attach/detach detection.
 - Excluded folders: "not indexed" emblem, matching pattern in tooltip and
   banner (Exclude Settings button), live listing when attached, hide switch in
@@ -40,8 +41,9 @@ Built and verified (unit tests + headless snapshots):
 - Notes (schema v5): written in the inspector, pencil mark, searched with
   names (`note:` for notes only), snippets in results, kept like tags.
 - Exclude from Index… / Include in Index in the item menu: this folder or
-  every folder of its name, contents forgotten at once after a confirmation
-  with counts; include rescans (or waits for the disk).
+  every folder of its name, contents out of the index at once after a
+  confirmation with counts (their marks kept until Clean Up, since
+  2026-12-16); include rescans (or waits for the disk) and gives them back.
 - Big catalogs (2026-12-12, measured on 1.84 million entries): lists load on
   a worker with a second connection and spinners, search limits before
   sorting, the type filter uses the `ext` column (schema v6, migrated on a
@@ -74,7 +76,8 @@ Built and verified (unit tests + headless snapshots):
   Files' per-set progress and one button for the 100 sets shown; errors
   summed up by reason.
 - 2026-12-12: Move to Trash asks (Move to Trash / Delete Permanently /
-  Cancel) and says what loses tags or notes; Identical Files has a pill for
+  Cancel) and says what loses tags or notes (since 2026-12-16 it no longer
+  asks: a toast with Undo); Identical Files has a pill for
   all sets and a button per set in its header; Stop is a × with tooltips;
   the scan box's exclude button is gone (the owner found it confusing);
   Back Up / Restore moved from the main menu to Preferences → Backup.
@@ -88,6 +91,14 @@ Built and verified (unit tests + headless snapshots):
   ticks several tags joined by Any or All, with a search field for tags;
   a click on the disk already chosen opens its top folder; Identical
   Files' buttons read Keep Selected.
+- 2026-12-15 (not released): **Keep Selected is faster.** A copy whose
+  size, mtime and inode are still as cataloged (`dupes::unchanged`), with
+  the kept copy as cataloged too, keeps its stored BLAKE3 hash and goes
+  without being read; the rest are compared byte for byte as before. Network
+  disks are always compared; Preferences → Identical Files → Compare Every
+  Copy Before Trashing (off) brings back the full check. What it no longer
+  catches: an edit that keeps size, mtime (whole seconds) and inode. Checked
+  by a unit test and headless (two copies trashed without reading).
 - Tabs: own history per tab, open in new tab (middle click, Ctrl+Enter,
   menus), drops on tabs, reopen closed, remembered per catalog.
 - Show Subfolder Contents (Ctrl+B, 2026-12-13, as Roost; it replaced Flat
@@ -224,6 +235,68 @@ catalog; not tried on the 1.84-million-entry one (not built on this machine
 now), and not yet with a catalog SQLite finds damaged or a full disk.
 Open With in the Flatpak (host apps via flatpak-spawn and /run/host) is
 untested: only `cargo run` and headless were tried.
+On 2026-12-16 the owner found Open With in 0.3.0 (Flatpak) lists no Flatpak
+app (TuxPlayer, Shotter, HandBrake…): the sandbox hides /var/lib/flatpak even
+with `--filesystem=host`. The manifest now adds `/var/lib/flatpak:ro` and
+`xdg-data/flatpak:ro` (not released); checked only with `flatpak run
+--filesystem=…` reading the .desktop files, not in a rebuilt app.
+On 2026-12-14 search results by relevance were planned and built on the
+owner's word (`rank.rs`, `CATALOG.md` → Search): unit tests, headless
+snapshots of grid and list, timings on the 1.86-million-entry catalog
+(`DEVELOPMENT.md`); not yet tried by the owner with `cargo run`.
+On 2026-12-16 five plans were written and built on the owner's word
+("kerjakan semua"), not committed: words in the folders above in search
+(`pajak kos` → `Pajak/Kos`, `CATALOG.md` → Search), more telling search
+results (bold matches, where each result is, Location second, disks away
+marked, "Best 2,000 of 48,213"; type chips left for later), Copy Path
+easier to find (item menu beside Cut/Copy, inspector button, the open
+folder's path, path bar crumb menu), right-click menus at their full size
+(shown on the next idle, beside the click), and nothing forgotten until
+Clean Up Catalog (schema v12 `gone`: items gone from a disk keep their
+tags, notes, hashes and thumbnails and get them back if they return; Move
+to Trash without a question, its toast with Undo). Checked by unit tests
+(85), headless snapshots (search grid and list, a disk away, the tag line,
+trash without a question, Undo with the tag back, the Maintenance row),
+menu sizes printed by the `menu:` step, and timings on the 1.86-million
+catalog (`DEVELOPMENT.md`). Not tried: `cargo run` by the owner, a real
+restore from Files' Trash, Undo on a USB disk and in the Flatpak (it
+trashes through the portal there; Undo looks in the host's
+`~/.local/share/Trash`), the "disk not attached" Copy Path toast.
+Later the same day five more were planned and built on the owner's word
+("kerjakan semua yang tadi"), not committed: each catalog keeps how it is
+shown in its folder (`settings.json`, `CATALOG.md`; Show Hidden Files,
+Folder Covers and Search In moved to Preferences → This Catalog → View),
+search keeps its own view, the grid gets Huge and Giant and the list
+Compact (zoom saved by name; Large Thumbnails makes 512 px ones), the
+list's Name and Location fit their text with a sideways scroll and
+Location cut at its start (widths dragged by hand kept, Reset Column
+Widths), and Identical Files is a page in the window that keeps its place
+after Keep Selected (the jump to the top came from the focused button
+being hidden and the dialog being rebuilt). Checked by unit tests (89),
+headless snapshots (search list beside a browse grid, Giant with 512 px
+thumbnails, Compact, a kept width, two catalogs with their own settings,
+the page's tab restored, Keep Selected on set 21 with the view still,
+Show in Folder and Back to the same place, one set, the all-sets button),
+and the fitting's time on the 1.86-million catalog (6 ms). Not tried:
+dragging a column border (no headless drag), `cargo run` by the owner,
+a catalog folder on read-only media.
+After the owner asked the same day, the Identical Files page opens at once
+(a spinner) and reads its sets on a worker, building their groups a few at
+a time: with 3,300 sets no stall over 55 ms instead of 155 + 248 ms
+(`DEVELOPMENT.md`).
+Trying it with `cargo run`, the owner found a file moved to the Trash stays
+listed until the folder is loaded again: a regression of this work
+(`apply_outcome` panicked on a state borrow held across a `match`), fixed
+on the owner's word and checked headless (Move to Trash and Undo, Delete
+Permanently, New Folder, Rename, Paste in grid and list, Move to Trash
+from search results; no panic). The owner also asked for Open Catalog… to
+open a new window instead of replacing the catalog shown: built (New
+Catalog… and the toast's Open Catalog too; on the start page they open
+there), checked headless with four catalogs (`opencatalog:`,
+`newcatalog:`, `windows`); the file chooser itself not tried.
+The inspector's Notes box grows with its text, from 72 px up to three
+times that (216 px) before it scrolls (`fit_note_soon`), at the owner's
+word the same day.
 Defaults taken for open questions are listed in `plans/README.md`; the owner
 should try them with `cargo run` (drag and drop, Open With, Back/Forward
 keys and mouse buttons need a real desktop).

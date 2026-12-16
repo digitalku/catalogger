@@ -58,7 +58,8 @@ impl App {
                 && let Ok(Some(tex)) = clip.read_texture_future().await
             {
                 let png = tex.save_to_png_bytes();
-                app.set_custom_thumb(rows, move || thumbs::from_bytes(&png));
+                let size = app.thumb_size();
+                app.set_custom_thumb(rows, move || thumbs::from_bytes(&png, size));
                 return;
             }
             // A picture file copied in Files.
@@ -68,8 +69,9 @@ impl App {
                 .ok()
                 .and_then(|v| v.get::<gdk::FileList>().ok())
                 .and_then(|l| l.files().first().and_then(|f| f.path()));
+            let size = app.thumb_size();
             match path {
-                Some(p) => app.set_custom_thumb(rows, move || thumbs::from_picture_file(&p)),
+                Some(p) => app.set_custom_thumb(rows, move || thumbs::from_picture_file(&p, size)),
                 None => app.toast("Nothing on the clipboard can be a thumbnail: copy a picture"),
             }
         });
@@ -91,7 +93,8 @@ impl App {
         glib::spawn_future_local(async move {
             let Ok(file) = dialog.open_future(Some(&window)).await else { return };
             let (Some(app), Some(path)) = (weak.upgrade(), file.path()) else { return };
-            app.set_custom_thumb(rows, move || thumbs::from_picture_file(&path));
+            let size = app.thumb_size();
+            app.set_custom_thumb(rows, move || thumbs::from_picture_file(&path, size));
         });
     }
 

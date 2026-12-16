@@ -14,6 +14,8 @@ use std::os::unix::fs::MetadataExt;
 use std::rc::Rc;
 
 const SEARCH_LIMIT: usize = 2000;
+/// A search's query, scope, type filter and hidden rule (`db::search_count`).
+type SearchArgs = (String, Option<(i64, String)>, Option<String>, bool);
 
 #[derive(Clone, Debug)]
 pub struct Row {
@@ -213,6 +215,8 @@ pub struct Widgets {
     /// The files ("files": path bar, banner, views) or the Tags page ("tags").
     pub pages: gtk::Stack,
     pub tags_page: super::tagspage::Widgets,
+    /// The Identical Files page ("dupes").
+    pub dupes_page: super::review::Widgets,
     pub search_error: gtk::Label,
     /// The Tags button: several tags, Any or All (`tagpick.rs`).
     pub tag_pick: super::tagpick::Widgets,
@@ -280,6 +284,7 @@ pub fn build(config: &Config) -> Widgets {
     let f2 = gio::Menu::new();
     f2.append(Some("Update This Folder"), Some("win.scan-folder"));
     f2.append(Some("Show in Files"), Some("win.show-folder-in-files"));
+    f2.append(Some("Copy Path"), Some("win.copy-folder-path"));
     f2.append(Some("Import File Properties…"), Some("win.import-properties")); // roost-props (temporary)
     folder_menu.append_section(None, &f2);
     let f3 = gio::Menu::new();
@@ -418,6 +423,8 @@ pub fn build(config: &Config) -> Widgets {
     let pages = gtk::Stack::builder().vexpand(true).build();
     pages.add_named(&files, Some("files"));
     pages.add_named(&tags_page.root, Some("tags"));
+    let dupes_page = super::review::build();
+    pages.add_named(&dupes_page.root, Some("dupes"));
     body.append(&pages);
 
     let tab_view = adw::TabView::new();
@@ -456,6 +463,7 @@ pub fn build(config: &Config) -> Widgets {
         search_scope,
         pages,
         tags_page,
+        dupes_page,
         search_error,
         tag_pick,
         suggest,
@@ -574,10 +582,13 @@ pub fn first_line(note: &str) -> String {
 }
 
 /// The emblem on an item's icon: "not indexed", or the lock of a catalog.
-fn set_emblem(emblem: &gtk::Widget, row: &Row) {
+/// The corner mark of an item: not indexed, a catalog folder, or (search
+/// results) on a disk that is not attached.
+fn set_emblem(emblem: &gtk::Widget, row: &Row, away: bool) {
     let icon = match row.kind {
         KIND_EXCLUDED => "action-unavailable-symbolic",
         KIND_CATALOG => "changes-prevent-symbolic",
+        _ if away => "drive-harddisk-symbolic",
         _ => "",
     };
     emblem.set_visible(!icon.is_empty());
@@ -618,6 +629,19 @@ fn label(xalign: f32) -> gtk::Label {
     gtk::Label::builder().xalign(xalign).ellipsize(gtk::pango::EllipsizeMode::End).build()
 }
 
+/// `text` as markup, the parts holding `words` (search) in bold.
+fn marked(text: &str, words: &[String]) -> String {
+    let mut out = String::new();
+    let mut at = 0;
+    for (a, b) in crate::rank::mark_ranges(text, words) {
+        out.push_str(&glib::markup_escape_text(&text[at..a]));
+        out.push_str(&format!("<b>{}</b>", glib::markup_escape_text(&text[a..b])));
+        at = b;
+    }
+    out.push_str(&glib::markup_escape_text(&text[at..]));
+    out
+}
+
 impl App {
     pub(super) fn setup_browser(self: &Rc<Self>) {
         self.br.grid.set_factory(Some(&self.grid_factory()));
@@ -639,9 +663,13 @@ impl App {
             }
             let excluded = row.kind == KIND_EXCLUDED;
             if excluded { img.add_css_class("excluded") } else { img.remove_css_class("excluded") }
-            set_emblem(&emblem, row);
-            l.set_text(&row.name);
-            b.set_tooltip_text(Some(&row.tooltip()));
+            let away = app.away(row);
+            set_emblem(&emblem, row, away);
+            match app.marks() {
+                Some(w) => l.set_markup(&marked(&row.name, &w)),
+                None => l.set_text(&row.name),
+            }
+            b.set_tooltip_text(Some(&app.search_tooltip(row, row.tooltip(), away)));
         }, || {
             let b = gtk::Box::builder().spacing(8).build();
             let overlay = gtk::Overlay::builder().child(&gtk::Image::builder().pixel_size(24).build()).build();
@@ -679,6 +707,8 @@ impl App {
             f.connect_setup(move |_, obj| {
                 let li = obj.downcast_ref::<gtk::ListItem>().unwrap();
                 let l = label(0.0);
+                // Cut at the start: the folder the item is in stays seen.
+                l.set_ellipsize(gtk::pango::EllipsizeMode::Start);
                 l.add_css_class("dim-label");
                 let cell = banded(l.upcast_ref());
                 li.set_child(Some(&cell));
@@ -693,21 +723,30 @@ impl App {
                 let (Some(row), Some(cell)) = (li.item().as_ref().and_then(row_of), li.child()) else { return };
                 let Some(l) = bind_band(&app, &cell, &row, false).and_downcast::<gtk::Label>() else { return };
                 let text = app.row_place_text(&row);
-                // Found by its note: the matching part under the place.
-                match &row.note_snippet {
-                    Some(s) => {
-                        let s = glib::markup_escape_text(s).replace('[', "<b>").replace(']', "</b>");
-                        l.set_markup(&format!("{}\n<small>{s}</small>", glib::markup_escape_text(&text)));
-                        l.set_tooltip_text(Some(&format!("{text}\nNote: {}", row.note_snippet.as_deref().unwrap_or_default())));
-                    }
-                    None => {
-                        l.set_text(&text);
-                        l.set_tooltip_text(Some(&text));
-                    }
+                let Some(words) = app.marks() else {
+                    l.set_text(&text);
+                    l.set_tooltip_text(Some(&text));
+                    return;
+                };
+                // Words found in the folders above in bold; under the place,
+                // the matching part of a note, or the tag that matched.
+                let mut markup = app.place_markup(&row, &words, true);
+                let mut tip = text.clone();
+                if let Some(s) = &row.note_snippet {
+                    let m = glib::markup_escape_text(s).replace('[', "<b>").replace(']', "</b>");
+                    markup.push_str(&format!("\n<small>{m}</small>"));
+                    tip.push_str(&format!("\nNote: {}", s.replace(['[', ']'], "")));
+                } else if let Some(t) = app.tag_match(&row, &words) {
+                    markup.push_str(&format!("\n<small>{}</small>", marked(&t, &words)));
+                    tip.push_str(&format!("\n{t}"));
                 }
+                l.set_markup(&markup);
+                l.set_tooltip_text(Some(&tip));
             });
             self.br.location_col.set_factory(Some(&f));
-            self.br.list.append_column(&self.br.location_col);
+            // Second, after Name (only search and subfolder contents show it).
+            self.br.list.insert_column(1, &self.br.location_col);
+            self.watch_width(&self.br.location_col);
         }
 
         let weak = Rc::downgrade(self);
@@ -829,13 +868,7 @@ impl App {
                     if !button.is_sensitive() {
                         return;
                     }
-                    let pop = gtk::PopoverMenu::from_model(Some(&app.history_menu(dir)));
-                    pop.set_parent(&button);
-                    pop.connect_closed(|p| {
-                        let p = p.clone();
-                        glib::idle_add_local_once(move || p.unparent());
-                    });
-                    pop.popup();
+                    super::popup_below(&gtk::PopoverMenu::from_model(Some(&app.history_menu(dir))), &button);
                 }
             };
             let click = gtk::GestureClick::builder().button(gdk::BUTTON_SECONDARY).build();
@@ -899,13 +932,10 @@ impl App {
         });
         let col = gtk::ColumnViewColumn::builder().title(title).factory(&f).resizable(true).expand(expand).build();
         if !expand {
-            col.set_fixed_width(match title {
-                "Size" => 110,
-                "Source" => 180,
-                _ => 150,
-            });
+            col.set_fixed_width(super::columns::default_width(title));
         }
         self.br.list.append_column(&col);
+        self.watch_width(&col);
     }
 
     fn grid_factory(self: &Rc<Self>) -> gtk::SignalListItemFactory {
@@ -1051,15 +1081,23 @@ impl App {
             }
             let excluded = row.kind == KIND_EXCLUDED;
             if excluded { media.add_css_class("excluded") } else { media.remove_css_class("excluded") }
-            set_emblem(&emblem, &row);
-            name.set_text(&row.name);
+            let away = app.away(&row);
+            set_emblem(&emblem, &row, away);
             let place = if app.long_list() { app.row_place_text(&row) } else { String::new() };
-            b.set_tooltip_text(Some(&if place.is_empty() { row.tooltip() } else { format!("{}\n{place}", row.tooltip()) }));
-            // A file from a subfolder says which (Show Subfolder Contents).
-            if row.beneath && !place.is_empty() {
-                meta.set_text(&place);
+            let tip = if place.is_empty() { row.tooltip() } else { format!("{}\n{place}", row.tooltip()) };
+            b.set_tooltip_text(Some(&app.search_tooltip(&row, tip, away)));
+            if let Some(words) = app.marks() {
+                // Search: where it is, under the name, instead of its size.
+                name.set_markup(&marked(&row.name, &words));
+                meta.set_markup(&app.place_markup(&row, &words, false));
             } else {
-                meta.set_text(&row.size_text());
+                name.set_text(&row.name);
+                // A file from a subfolder says which (Show Subfolder Contents).
+                if row.beneath && !place.is_empty() {
+                    meta.set_text(&place);
+                } else {
+                    meta.set_text(&row.size_text());
+                }
             }
         });
         f
@@ -1116,6 +1154,7 @@ impl App {
             let s = gio::Menu::new();
             s.append(Some("Cut"), Some("win.cut"));
             s.append(Some("Copy"), Some("win.copy"));
+            s.append(Some("Copy Path"), Some("win.copy-path"));
             menu.append_section(None, &s);
             let s = gio::Menu::new();
             s.append(Some("Rename…"), Some("win.rename"));
@@ -1141,7 +1180,6 @@ impl App {
             }
             menu.append_section(None, &thumb);
             s.append(Some("Show Identical Copies"), Some("win.show-copies"));
-            s.append(Some("Copy Path"), Some("win.copy-path"));
             s.append(Some("Update Folder"), Some("win.scan-selected"));
             if super::indexing::can_include(&self.selected_rows()) {
                 s.append(Some("Include in Index"), Some("win.include"));
@@ -1162,22 +1200,14 @@ impl App {
             let s = gio::Menu::new();
             s.append(Some("Update This Folder"), Some("win.scan-folder"));
             s.append(Some("Show in Files"), Some("win.show-folder-in-files"));
+            s.append(Some("Copy Path"), Some("win.copy-folder-path"));
             s.append(Some("Import File Properties…"), Some("win.import-properties")); // roost-props (temporary)
             menu.append_section(None, &s);
             let s = gio::Menu::new();
             s.append(Some("Show Hidden Files"), Some("win.show-hidden"));
             menu.append_section(None, &s);
         }
-        let pop = gtk::PopoverMenu::from_model(Some(&menu));
-        pop.set_parent(widget);
-        pop.set_has_arrow(false);
-        pop.set_halign(gtk::Align::Start);
-        pop.set_pointing_to(Some(&gdk::Rectangle::new(x as i32, y as i32, 1, 1)));
-        pop.connect_closed(|p| {
-            let p = p.clone();
-            glib::idle_add_local_once(move || p.unparent());
-        });
-        pop.popup();
+        super::popup_at(&gtk::PopoverMenu::from_model(Some(&menu)), widget, x, y);
     }
 
     /// The thumbnail of a row, loaded from the catalog folder once (here,
@@ -1232,17 +1262,20 @@ impl App {
         None
     }
 
-    fn cached_thumb(&self, id: i64) -> Option<gdk::Texture> {
+    pub(super) fn cached_thumb(&self, id: i64) -> Option<gdk::Texture> {
         self.state.borrow().thumbs.get(&id).cloned()
     }
 
-    /// Keeps a decoded thumbnail; past 4,000 the oldest go.
-    fn cache_thumb(&self, id: i64, tex: gdk::Texture) {
+    /// Keeps a decoded thumbnail; past about 1 GB of them (4,000 of 256 px,
+    /// fewer when bigger) the oldest go.
+    pub(super) fn cache_thumb(&self, id: i64, tex: gdk::Texture) {
         let mut st = self.state.borrow_mut();
+        let px = (tex.width().max(1) as i64 * tex.height().max(1) as i64).max(256 * 192);
         if st.thumbs.insert(id, tex).is_none() {
             st.thumb_order.push_back(id);
         }
-        while st.thumbs.len() > 4000 {
+        let max = (4000 * 256 * 192 / px).clamp(1000, 4000) as usize;
+        while st.thumbs.len() > max {
             let Some(old) = st.thumb_order.pop_front() else { break };
             st.thumbs.remove(&old);
         }
@@ -1266,8 +1299,10 @@ impl App {
     }
 
     pub fn apply_view(self: &Rc<Self>) {
-        let view = self.state.borrow().config.view.clone();
-        self.br.set_view_button(&view);
+        let list = self.state.borrow().shows_list();
+        self.state.borrow_mut().list_shown = Some(list);
+        let view = if list { "list" } else { "grid" };
+        self.br.set_view_button(view);
         // Only the view in use follows the rows: the other would build and
         // drop its own rows on every change (most of the time of a list swap).
         if view == "list" {
@@ -1283,22 +1318,39 @@ impl App {
         }
     }
 
+    /// Sets up the view the mode wants (folders and search each have
+    /// their own), if it is not the one set up.
+    pub fn follow_view(self: &Rc<Self>) {
+        let want = self.state.borrow().shows_list();
+        if self.state.borrow().list_shown != Some(want) {
+            self.apply_view();
+            self.sync_zoom_actions();
+        }
+    }
+
     /// Scrolls the view in use to `pos`.
     pub fn scroll_view_to(&self, pos: u32, flags: gtk::ListScrollFlags) {
         if pos >= self.br.store.n_items() {
             return;
         }
-        if self.state.borrow().config.view == "list" {
+        if self.state.borrow().shows_list() {
             self.br.list.scroll_to(pos, None::<&gtk::ColumnViewColumn>, flags, None);
         } else {
             self.br.grid.scroll_to(self.store_to_grid(pos), flags, None);
         }
     }
 
+    /// Switches the view in use: the search results' in a search, the
+    /// folders' otherwise.
     pub fn toggle_view(self: &Rc<Self>) {
         {
             let mut st = self.state.borrow_mut();
-            st.config.view = if st.config.view == "list" { "grid".into() } else { "list".into() };
+            let other = if st.shows_list() { "grid" } else { "list" }.to_string();
+            if st.mode == Mode::Search {
+                st.config.search_view = other;
+            } else {
+                st.config.view = other;
+            }
             st.config.save();
         }
         self.apply_view();
@@ -1433,9 +1485,11 @@ impl App {
     pub fn load_location(self: &Rc<Self>, sync: bool) {
         // A list still loading for the place before is not shown.
         self.cancel_load();
-        self.leave_tags_page();
+        self.follow_view();
+        self.leave_page();
         let loc = self.state.borrow().location.clone();
         self.br.location_col.set_visible(false);
+        self.fit_columns();
         self.br.banner.set_revealed(false);
         self.br.banner.set_button_label(None);
         // A Locate… button's disk id must not ride along with other actions
@@ -1556,6 +1610,7 @@ impl App {
                         app.br.location_col.set_visible(true);
                     }
                     app.set_rows(rows);
+                    app.fit_columns();
                     if vs.root.is_none() {
                         app.br.banner.set_title("This disk is not attached. You are browsing the catalog; files open once it is attached.");
                         // Attached but not found (formatted again, moved): Locate.
@@ -1726,7 +1781,13 @@ impl App {
 
     /// Remembers the scroll position and selection of the place on screen.
     pub(super) fn save_place_view(&self) {
-        let scroller = if self.br.stack.visible_child_name().as_deref() == Some("list") { &self.br.list_scroller } else { &self.br.grid_scroller };
+        let scroller = if self.br.pages.visible_child_name().as_deref() == Some("dupes") {
+            &self.br.dupes_page.scroller
+        } else if self.br.stack.visible_child_name().as_deref() == Some("list") {
+            &self.br.list_scroller
+        } else {
+            &self.br.grid_scroller
+        };
         let scroll = scroller.vadjustment().value();
         let selected: Vec<(i64, String)> = self.selected_rows().into_iter().map(|r| (r.volume_id, r.rel)).collect();
         let mut st = self.state.borrow_mut();
@@ -1806,6 +1867,13 @@ impl App {
                 self.state.borrow_mut().location = at;
                 self.enter_tags_page();
             }
+            PlaceKind::Dupes { hash, at } => {
+                self.state.borrow_mut().location = at;
+                self.enter_review_page(hash);
+                if let Some(r) = self.state.borrow_mut().review.as_mut() {
+                    r.restore = Some(place.scroll);
+                }
+            }
             PlaceKind::Search { query, scope, at } => {
                 {
                     let mut st = self.state.borrow_mut();
@@ -1833,7 +1901,7 @@ impl App {
         let weak = Rc::downgrade(self);
         glib::timeout_add_local_once(std::time::Duration::from_millis(60), move || {
             if let Some(app) = weak.upgrade() {
-                for s in [&app.br.grid_scroller, &app.br.list_scroller] {
+                for s in [&app.br.grid_scroller, &app.br.list_scroller, &app.br.dupes_page.scroller] {
                     s.vadjustment().set_value(scroll);
                 }
             }
@@ -1856,6 +1924,7 @@ impl App {
                 PlaceKind::Folder(Location::Nothing) => "No disk".into(),
                 PlaceKind::Search { query, .. } => format!("Search “{query}”"),
                 PlaceKind::Tags { .. } => "Tags".into(),
+                PlaceKind::Dupes { .. } => "Identical Files".into(),
             };
             let item = gio::MenuItem::new(Some(&label), None);
             item.set_action_and_target_value(Some("win.go-history"), Some(&(i as i64).to_variant()));
@@ -1917,6 +1986,16 @@ impl App {
                 }
             });
             b.add_controller(g);
+            // A right click: that folder's menu (any folder above too).
+            let g = gtk::GestureClick::builder().button(gdk::BUTTON_SECONDARY).build();
+            let weak = Rc::downgrade(self);
+            let t = target.clone();
+            g.connect_pressed(move |g, _, x, y| {
+                let (Some(app), Some(w)) = (weak.upgrade(), g.widget()) else { return };
+                g.set_state(gtk::EventSequenceState::Claimed);
+                app.crumb_menu(&w, volume_id, &t, x, y);
+            });
+            b.add_controller(g);
             let weak = Rc::downgrade(self);
             b.connect_clicked(move |_| {
                 if let Some(app) = weak.upgrade() {
@@ -1930,11 +2009,112 @@ impl App {
         glib::idle_add_local_once(move || adj.set_value(adj.upper()));
     }
 
+    /// The words to mark while search results are shown.
+    fn marks(&self) -> Option<Vec<String>> {
+        let st = self.state.borrow();
+        (st.mode == Mode::Search && !st.search_words.is_empty()).then(|| st.search_words.clone())
+    }
+
+    /// A search result on a disk that is not attached.
+    fn away(&self, row: &Row) -> bool {
+        self.state.borrow().mode == Mode::Search && self.volume(row.volume_id).is_some_and(|v| v.root.is_none())
+    }
+
+    /// Where a search result is, as markup, the search's words in bold in the
+    /// folders (not in the disk's name). `disk`: the disk's name first
+    /// (Location); otherwise only the folders (`Dokumen › Pajak`), or the
+    /// disk's name for an item at its top (the grid's line).
+    fn place_markup(&self, row: &Row, words: &[String], disk: bool) -> String {
+        let folders = ops::parent_rel(&row.rel).replace('/', " › ");
+        // Folders count only for searches of several terms (`db::search_from`).
+        let words: &[String] = if self.state.borrow().search_folders { words } else { &[] };
+        let vname = self.volume(row.volume_id).map(|v| v.vol.name).unwrap_or_default();
+        let vname = glib::markup_escape_text(&vname);
+        match (folders.is_empty(), disk) {
+            (true, _) => vname.to_string(),
+            (false, true) => format!("{vname} › {}", marked(&folders, words)),
+            (false, false) => marked(&folders, words),
+        }
+    }
+
+    /// "Tag: kerja" when a word of the search is in neither the name nor the
+    /// folders above, nor a note, but in a tag of the item.
+    fn tag_match(&self, row: &Row, words: &[String]) -> Option<String> {
+        if row.note_snippet.is_some() {
+            return None;
+        }
+        let name = row.name.to_lowercase();
+        let dirs = ops::parent_rel(&row.rel).to_lowercase();
+        let missing: Vec<&String> = words.iter().filter(|w| !name.contains(w.as_str()) && !dirs.contains(w.as_str())).collect();
+        if missing.is_empty() {
+            return None;
+        }
+        let st = self.state.borrow();
+        let names: Vec<&str> = row
+            .tags
+            .iter()
+            .filter_map(|id| st.tag_list.iter().find(|t| t.id == *id))
+            .map(|t| t.name.as_str())
+            .filter(|n| missing.iter().any(|w| n.to_lowercase().contains(w.as_str())))
+            .collect();
+        (!names.is_empty()).then(|| format!("{}: {}", if names.len() == 1 { "Tag" } else { "Tags" }, names.join(", ")))
+    }
+
+    /// A row's tooltip with, in search, the tag that matched and whether its
+    /// disk is away.
+    fn search_tooltip(&self, row: &Row, mut tip: String, away: bool) -> String {
+        if let Some(words) = self.marks()
+            && let Some(t) = self.tag_match(row, &words)
+        {
+            tip.push_str(&format!("\n{t}"));
+        }
+        if away && let Some(v) = self.volume(row.volume_id) {
+            tip.push_str(&format!("\nAttach “{}” to open", v.vol.name));
+        }
+        tip
+    }
+
+    /// The menu of a path bar crumb: its folder in a new tab, its path, in
+    /// Files (when the disk is attached).
+    fn crumb_menu(self: &Rc<Self>, widget: &gtk::Widget, volume_id: i64, rel: &str, x: f64, y: f64) {
+        let group = gio::SimpleActionGroup::new();
+        type Run = Box<dyn Fn(&Rc<App>)>;
+        let add = |name: &str, f: Run| {
+            let a = gio::SimpleAction::new(name, None);
+            let weak = Rc::downgrade(self);
+            a.connect_activate(move |_, _| {
+                if let Some(app) = weak.upgrade() {
+                    f(&app);
+                }
+            });
+            group.add_action(&a);
+            a
+        };
+        let r = rel.to_string();
+        add("new-tab", Box::new(move |app| app.open_in_new_tab(Location::Folder { volume_id, rel: r.clone() })));
+        let r = rel.to_string();
+        add("copy-path", Box::new(move |app| app.copy_paths(vec![(volume_id, r.clone())])));
+        let r = rel.to_string();
+        let files = add("show-in-files", Box::new(move |app| app.show_in_files(volume_id, &r, false)));
+        files.set_enabled(self.volume(volume_id).is_some_and(|v| v.root.is_some()));
+        let menu = gio::Menu::new();
+        menu.append(Some("Open in New Tab"), Some("crumb.new-tab"));
+        menu.append(Some("Copy Path"), Some("crumb.copy-path"));
+        menu.append(Some("Show in Files"), Some("crumb.show-in-files"));
+        let pop = gtk::PopoverMenu::from_model(Some(&menu));
+        pop.insert_action_group("crumb", Some(&group));
+        super::popup_at(&pop, widget, x, y);
+    }
+
     /// Lists again what is on screen, folder or search results.
     pub fn reload_view(self: &Rc<Self>) {
         self.refresh_ratings();
         if self.state.borrow().mode == Mode::Tags {
             self.refresh_tags();
+            return;
+        }
+        if self.state.borrow().mode == Mode::Dupes {
+            self.refresh_dupe_count();
             return;
         }
         if self.state.borrow().mode == Mode::Search {
@@ -1969,6 +2149,12 @@ impl App {
             return;
         }
         self.show_search_error(None);
+        {
+            let q = crate::query::parse(&text).ok().flatten();
+            let mut st = self.state.borrow_mut();
+            st.search_words = q.as_ref().map(crate::rank::marked_words).unwrap_or_default();
+            st.search_folders = q.as_ref().is_some_and(|q| db::positive_terms(q) > 1);
+        }
         if text.trim().is_empty() {
             if self.state.borrow().mode == Mode::Search {
                 self.state.borrow_mut().mode = Mode::Browse;
@@ -2001,9 +2187,14 @@ impl App {
             (st.files_cond(), format!("{}:{}", st.filter.id(), st.min_stars), !st.config.show_hidden)
         };
         let query = text.clone();
+        // For counting every match once the best are shown.
+        let count_args = (text.clone(), within.clone(), filter_sql.clone(), hide_hidden);
         let work = move |conn: &rusqlite::Connection| {
-            let mut rows: Vec<Row> =
-                db::search(conn, &query, within.as_ref().map(|(v, r)| (*v, r.as_str())), filter_sql.as_deref(), hide_hidden, SEARCH_LIMIT).unwrap_or_default().into_iter().map(Row::from_entry).collect();
+            let found = db::search_ranked(conn, &query, within.as_ref().map(|(v, r)| (*v, r.as_str())), filter_sql.as_deref(), hide_hidden, SEARCH_LIMIT)
+                .unwrap_or(db::Ranked { rows: Vec::new(), best: 0 });
+            // The best matches (exact names), before the band.
+            let best: std::collections::HashSet<i64> = found.rows[..found.best].iter().map(|e| e.id).collect();
+            let mut rows: Vec<Row> = found.rows.into_iter().map(Row::from_entry).collect();
             // What matched in a note, shown under the location.
             let ids: Vec<i64> = rows.iter().filter_map(|r| r.id).collect();
             let mut snippets = db::note_snippets(conn, &query, &ids).unwrap_or_default();
@@ -2017,6 +2208,12 @@ impl App {
             let show_excluded = db::meta_bool(conn, "show_excluded", true);
             let mut rows = with_reasons(rows, show_excluded, |v| &rules[&v]);
             super::tags::fill_marks(conn, &mut rows);
+            // "Other Matches" over the first of the rest, when both are there.
+            if rows.first().is_some_and(|r| r.id.is_some_and(|id| best.contains(&id)))
+                && let Some(r) = rows.iter_mut().find(|r| !r.id.is_some_and(|id| best.contains(&id)))
+            {
+                r.band = true;
+            }
             rows
         };
         let kind = PlaceKind::Search { query: text.clone(), scope: self.br.search_scope.selected(), at };
@@ -2034,28 +2231,61 @@ impl App {
             }
         }
         self.state.borrow_mut().mode = Mode::Search;
-        self.leave_tags_page();
+        self.follow_view();
+        self.leave_page();
         self.br.banner.set_revealed(false);
         self.br.path_scroller.set_visible(false);
         self.refresh_chips();
         self.br.title.set_title(&title);
         // Every search result list counts as one place: typing on refines it.
-        self.load_rows(format!("search:{filter_id}"), work, |app, rows| app.show_search_results(rows));
+        self.load_rows(format!("search:{filter_id}"), work, move |app, rows| app.show_search_results(rows, count_args));
         self.refresh_tab_titles();
         self.update_actions();
     }
 
-    fn show_search_results(self: &Rc<Self>, rows: Vec<Row>) {
+    fn show_search_results(self: &Rc<Self>, rows: Vec<Row>, count_args: SearchArgs) {
         let n = rows.len();
-        self.br.title.set_subtitle(&match n {
+        let digits = super::sidebar::group_digits;
+        // What the results are: "2 folders, 4 files", and on how many disks.
+        let folders = rows.iter().filter(|r| r.is_dir()).count();
+        let files = n - folders;
+        let plural = |k: usize, one: &str, many: &str| format!("{} {}", digits(k as i64), if k == 1 { one } else { many });
+        let mut what = match (folders, files) {
+            (0, 0) => String::new(),
+            (0, f) => plural(f, "file", "files"),
+            (d, 0) => plural(d, "folder", "folders"),
+            (d, f) => format!("{}, {}", plural(d, "folder", "folders"), plural(f, "file", "files")),
+        };
+        let disks: std::collections::HashSet<i64> = rows.iter().map(|r| r.volume_id).collect();
+        if disks.len() > 1 {
+            what.push_str(&format!(" · {}", plural(disks.len(), "disk", "disks")));
+        }
+        let full = n >= SEARCH_LIMIT;
+        // Ranked queries keep the best, the others the first found.
+        let first = if full {
+            let ranked = crate::query::parse(&self.br.search_entry.text())
+                .ok()
+                .flatten()
+                .and_then(|q| crate::rank::Ranker::new(&q))
+                .is_some_and(|r| !r.single_letters());
+            if ranked { "Best" } else { "First" }
+        } else {
+            ""
+        };
+        let head = match n {
             0 => "No results".to_string(),
             1 => "1 result".to_string(),
-            n if n >= SEARCH_LIMIT => format!("First {} results", super::sidebar::group_digits(n as i64)),
-            n => format!("{} results", super::sidebar::group_digits(n as i64)),
-        });
+            n if full => format!("{first} {} results", digits(n as i64)),
+            n => format!("{} results", digits(n as i64)),
+        };
+        self.br.title.set_subtitle(&if what.is_empty() { head } else { format!("{head} · {what}") });
+        if full {
+            self.count_search(count_args, format!("{first} {}", digits(n as i64)), what);
+        }
         self.br.location_col.set_title(Some("Location"));
         self.br.location_col.set_visible(true);
         self.set_rows(rows);
+        self.fit_columns();
         let shown = self.state.borrow().filter_label();
         if let (0, Some(shown)) = (n, shown) {
             self.show_status(
@@ -2075,11 +2305,37 @@ impl App {
         } else if n == 0 {
             self.show_status("system-search-symbolic", "No Results", "Nothing in the catalog has that name. Excluded folders are not searched.", None);
         } else {
-            let view = self.state.borrow().config.view.clone();
-            self.br.stack.set_visible_child_name(if view == "list" { "list" } else { "grid" });
+            let list = self.state.borrow().shows_list();
+            self.br.stack.set_visible_child_name(if list { "list" } else { "grid" });
         }
         self.refresh_tab_titles();
         self.update_actions();
+    }
+
+    /// Counts every match of a search that listed only its limit, on the
+    /// reading connection after the list is shown: "Best 2,000 of 48,213".
+    /// A newer list read interrupts it.
+    fn count_search(self: &Rc<Self>, (query, within, filter, hide_hidden): SearchArgs, head: String, what: String) {
+        let (conn, seq) = {
+            let st = self.state.borrow();
+            let Some(cat) = &st.catalog else { return };
+            (cat.reader.conn.clone(), st.load_seq)
+        };
+        let weak = Rc::downgrade(self);
+        glib::spawn_future_local(async move {
+            let total = gio::spawn_blocking(move || {
+                let conn = conn.lock().unwrap_or_else(|e| e.into_inner());
+                db::search_count(&conn, &query, within.as_ref().map(|(v, r)| (*v, r.as_str())), filter.as_deref(), hide_hidden).ok()
+            })
+            .await;
+            let (Some(app), Ok(Some(total))) = (weak.upgrade(), total) else { return };
+            if app.state.borrow().load_seq != seq || app.state.borrow().mode != Mode::Search {
+                return;
+            }
+            let digits = super::sidebar::group_digits;
+            let text = format!("{head} of {}", digits(total));
+            app.br.title.set_subtitle(&if what.is_empty() { text } else { format!("{text} · {what}") });
+        });
     }
 
     // ---- items --------------------------------------------------------------

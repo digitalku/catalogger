@@ -266,12 +266,13 @@ impl App {
     }
 
     /// Marks the first file from a subfolder among rows about to be listed
-    /// (the list draws the band over it), unless one came before.
+    /// (the list draws the band over it), unless one came before. Search
+    /// results come with theirs marked (the first after the exact matches).
     pub(super) fn mark_band(&self, rows: &mut [Row]) {
         if self.state.borrow().band_id.is_some() {
             return;
         }
-        if let Some(r) = rows.iter_mut().find(|r| r.beneath) {
+        if let Some(r) = rows.iter_mut().find(|r| r.beneath || r.band) {
             r.band = true;
             self.state.borrow_mut().band_id = r.id;
         }
@@ -279,7 +280,16 @@ impl App {
 
     /// The band over the files from subfolders: "In Subfolders · 412".
     pub(super) fn band_text(&self) -> String {
-        match self.state.borrow().beneath_total {
+        let st = self.state.borrow();
+        if st.mode == Mode::Search {
+            // Search: every row is listed, the band's to the end.
+            let from = st.band_id.and_then(|id| st.positions.get(&id).copied());
+            return match from {
+                Some(p) => format!("Other Matches · {}", super::sidebar::group_digits(self.br.store.n_items().saturating_sub(p) as i64)),
+                None => "Other Matches".to_string(),
+            };
+        }
+        match st.beneath_total {
             Some(n) => format!("In Subfolders · {}", super::sidebar::group_digits(n)),
             None => "In Subfolders".to_string(),
         }

@@ -22,15 +22,19 @@ pub struct GridLevel {
     pub chars: i32,
 }
 
-pub const GRID: [GridLevel; 4] = [
+pub const GRID: [GridLevel; 6] = [
     GridLevel { name: "Small", width: 88, height: 72, icon: 48, lines: 1, chars: 10 },
     GridLevel { name: "Medium", width: 132, height: 112, icon: 72, lines: 2, chars: 15 },
     GridLevel { name: "Large", width: 196, height: 168, icon: 112, lines: 2, chars: 22 },
     GridLevel { name: "Extra Large", width: 260, height: 230, icon: 160, lines: 3, chars: 30 },
+    // Above the 256 px thumbnails: sharp with Large Thumbnails (512 px).
+    GridLevel { name: "Huge", width: 380, height: 340, icon: 224, lines: 3, chars: 44 },
+    GridLevel { name: "Giant", width: 520, height: 460, icon: 288, lines: 3, chars: 60 },
 ];
 
-/// The list's sizes: name and icon size.
-pub const LIST: [(&str, i32); 3] = [("Small", 16), ("Medium", 24), ("Large", 48)];
+/// The list's sizes: name and icon size. Compact also makes the rows
+/// tighter and the text smaller (the `compact` class on the list).
+pub const LIST: [(&str, i32); 4] = [("Compact", 16), ("Small", 16), ("Medium", 24), ("Large", 48)];
 
 impl App {
     pub(super) fn grid_level(&self) -> &'static GridLevel {
@@ -45,9 +49,10 @@ impl App {
     pub fn zoom(self: &Rc<Self>, step: i32) {
         {
             let mut st = self.state.borrow_mut();
-            let list = st.config.view == "list";
+            let list = st.shows_list();
             let (level, max) = if list { (&mut st.config.list_zoom, LIST.len() as i32 - 1) } else { (&mut st.config.grid_zoom, GRID.len() as i32 - 1) };
-            let new = if step == 0 { 1 } else { (*level as i32 + step).clamp(0, max) };
+            let medium = if list { 2 } else { 1 };
+            let new = if step == 0 { medium } else { (*level as i32 + step).clamp(0, max) };
             if new == *level as i32 {
                 return;
             }
@@ -60,7 +65,13 @@ impl App {
     /// Binds the cells on screen again at the level now set, and updates the
     /// zoom controls.
     pub(super) fn apply_zoom(self: &Rc<Self>) {
-        let list = self.state.borrow().config.view == "list";
+        let list = self.state.borrow().shows_list();
+        let compact = self.state.borrow().config.list_zoom == 0;
+        if compact {
+            self.br.list.add_css_class("compact");
+        } else {
+            self.br.list.remove_css_class("compact");
+        }
         if list {
             if let Some(col) = self.br.list.columns().item(0).and_downcast::<gtk::ColumnViewColumn>() {
                 let f = col.factory();
@@ -79,11 +90,12 @@ impl App {
     pub(super) fn sync_zoom_actions(&self) {
         let (list, g, l) = {
             let st = self.state.borrow();
-            (st.config.view == "list", st.config.grid_zoom as usize, st.config.list_zoom as usize)
+            (st.shows_list(), st.config.grid_zoom as usize, st.config.list_zoom as usize)
         };
         let (level, max, name) = if list { (l, LIST.len() - 1, LIST[l.min(LIST.len() - 1)].0) } else { (g, GRID.len() - 1, GRID[g.min(GRID.len() - 1)].name) };
         self.br.zoom_label.set_text(name);
-        for (action, on) in [("zoom-in", level < max), ("zoom-out", level > 0), ("zoom-reset", level != 1)] {
+        let medium = if list { 2 } else { 1 };
+        for (action, on) in [("zoom-in", level < max), ("zoom-out", level > 0), ("zoom-reset", level != medium)] {
             if let Some(a) = self.window.lookup_action(action).and_downcast::<gio::SimpleAction>() {
                 a.set_enabled(on);
             }
@@ -145,5 +157,16 @@ impl App {
             scroller.add_controller(g);
         }
         self.sync_zoom_actions();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn levels_named_as_the_settings_file_says() {
+        let grid: Vec<&str> = super::GRID.iter().map(|l| l.name).collect();
+        assert_eq!(grid, crate::catalog_settings::GRID_LEVELS);
+        let list: Vec<&str> = super::LIST.iter().map(|l| l.0).collect();
+        assert_eq!(list, crate::catalog_settings::LIST_LEVELS);
     }
 }

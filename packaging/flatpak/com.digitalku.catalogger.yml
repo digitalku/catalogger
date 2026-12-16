@@ -36,6 +36,10 @@ finish-args:
   # and writes every file through --filesystem=host.
   - --filesystem=host-os:ro
   - --filesystem=host-etc:ro
+  # Flatpak apps' .desktop files and icons (system and user installs):
+  # --filesystem=host leaves /var/lib/flatpak and ~/.local/share/flatpak out.
+  - --filesystem=/var/lib/flatpak:ro
+  - --filesystem=xdg-data/flatpak:ro
   - --talk-name=org.freedesktop.Flatpak
 
 modules:

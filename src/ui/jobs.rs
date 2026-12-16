@@ -174,6 +174,10 @@ impl App {
                     msg.push_str(&format!(", {} could not be read", s.errors));
                 }
             }
+            if s.restored > 0 {
+                let back = came_back(s.restored);
+                msg = if msg.is_empty() { back } else { format!("{msg} · {back}") };
+            }
             if s.dupes_opened > 0 {
                 self.notify_dupes(s.dupes_opened, &msg);
             } else if !msg.is_empty() {
@@ -194,6 +198,15 @@ impl App {
     }
 
     // ---- thumbnails ---------------------------------------------------------
+
+    /// How big thumbnails are made in this catalog (Large Thumbnails).
+    pub(super) fn thumb_size(&self) -> u32 {
+        let st = self.state.borrow();
+        match &st.catalog {
+            Some(c) if db::meta_bool(&c.conn, "thumbs_large", false) => crate::thumbs::LARGE,
+            _ => crate::thumbs::SIZE,
+        }
+    }
 
     fn thumb_settings(&self) -> (bool, bool) {
         let st = self.state.borrow();
@@ -220,7 +233,7 @@ impl App {
                     let entry_id = r.id?;
                     let kind = thumbjob::wanted(&r.name, pictures, videos)?;
                     let root = st.volumes.iter().find(|v| v.vol.id == r.volume_id)?.root.as_ref()?;
-                    Some(ThumbItem { volume_id: r.volume_id, entry_id, path: ops::abs_path(root, &r.rel), kind })
+                    Some(ThumbItem { volume_id: r.volume_id, entry_id, path: ops::abs_path(root, &r.rel), kind, remake: false })
                 })
                 .collect()
         };
@@ -235,7 +248,8 @@ impl App {
         self.state.borrow_mut().folder_thumbs = Some(cancel.clone());
         self.set_disk_thumbs_paused(true);
         let (tx, rx) = async_channel::unbounded();
-        thumbjob::spawn(ThumbJob { catalog: cat, items, covers, cover_rules, cancel: cancel.clone(), pause: Arc::default() }, tx);
+        let size = self.thumb_size();
+        thumbjob::spawn(ThumbJob { catalog: cat, items, covers, cover_rules, size, cancel: cancel.clone(), pause: Arc::default() }, tx);
         let weak = Rc::downgrade(self);
         glib::spawn_future_local(async move {
             while let Ok(msg) = rx.recv().await {
@@ -298,9 +312,10 @@ impl App {
         };
         let Some(cat) = self.catalog_dir() else { return };
         let (pictures, videos) = self.thumb_settings();
+        let size = self.thumb_size();
         let items = {
             let st = self.state.borrow();
-            thumbjob::disk_items(&st.catalog.as_ref().unwrap().conn, volume_id, &root, pictures, videos)
+            thumbjob::disk_items(&st.catalog.as_ref().unwrap().conn, volume_id, &root, pictures, videos, size > crate::thumbs::SIZE)
         };
         if items.is_empty() {
             self.toast(&format!("Every thumbnail of “{}” is made", vs.vol.name));
@@ -317,7 +332,7 @@ impl App {
         p.root.set_visible(true);
         self.rebuild_sidebar();
         let (tx, rx) = async_channel::unbounded();
-        thumbjob::spawn(ThumbJob { catalog: cat, items, covers: Vec::new(), cover_rules: Default::default(), cancel, pause }, tx);
+        thumbjob::spawn(ThumbJob { catalog: cat, items, covers: Vec::new(), cover_rules: Default::default(), size, cancel, pause }, tx);
         let weak = Rc::downgrade(self);
         let name = vs.vol.name.clone();
         glib::spawn_future_local(async move {
@@ -540,6 +555,9 @@ impl App {
         if report && !out.errors.is_empty() {
             self.error("Some Items Could Not Be Changed", &ops::summarize(&out.errors));
         }
+        if out.restored > 0 {
+            self.toast(&came_back(out.restored));
+        }
         for (v, rel) in out.rescan {
             self.queue_scan(v, rel);
         }
@@ -550,11 +568,13 @@ impl App {
             }
             self.refresh_dupe_count();
             self.refresh_volumes();
+            // Read first: no borrow may be held while the view loads again.
             let mode = self.state.borrow().mode;
-            if mode == Mode::Browse {
-                self.load_location(false);
-            } else {
-                self.run_search();
+            match mode {
+                Mode::Browse => self.load_location(false),
+                Mode::Search => self.run_search(),
+                // The pages follow by themselves (refresh_dupe_count above).
+                Mode::Tags | Mode::Dupes => {}
             }
         }
     }
@@ -582,4 +602,10 @@ fn disk_size(p: &std::path::Path) -> u64 {
         Ok(md) if md.is_file() => md.len(),
         _ => 0,
     }
+}
+
+/// The toast when items came back and got their tags and notes back
+/// (`db::unpark`).
+pub(super) fn came_back(n: usize) -> String {
+    if n == 1 { "Tags and notes of 1 item came back".to_string() } else { format!("Tags and notes of {} items came back", super::sidebar::group_digits(n as i64)) }
 }

@@ -1,7 +1,8 @@
 //! The list view's columns: which are shown besides Name (the Columns menu,
-//! in the list header's right-click menu and the folder menu; kept per
-//! window in the settings), and the Source column's cells, whose links open
-//! in the browser.
+//! in the list header's right-click menu and the folder menu; kept with the
+//! catalog's settings), their widths (Name and Location fitted to the rows
+//! listed, widths dragged by hand kept), and the Source column's cells,
+//! whose links open in the browser.
 
 use super::App;
 use super::browser::Row;
@@ -12,18 +13,40 @@ use std::rc::Rc;
 /// The columns that can be hidden, in their order.
 pub const OPTIONAL: &[&str] = &["Size", "Modified", "Rating", "Source"];
 
-fn action_name(title: &str) -> String {
+pub(super) fn action_name(title: &str) -> String {
     format!("column-{}", title.to_ascii_lowercase())
 }
 
-/// The Columns menu: a check item per column that can be hidden.
+/// The Columns menu: a check item per column that can be hidden, and
+/// Reset Column Widths.
 pub fn menu() -> gio::Menu {
     let m = gio::Menu::new();
+    let shown = gio::Menu::new();
     for t in OPTIONAL {
-        m.append(Some(t), Some(&format!("win.{}", action_name(t))));
+        shown.append(Some(t), Some(&format!("win.{}", action_name(t))));
     }
+    m.append_section(None, &shown);
+    let widths = gio::Menu::new();
+    widths.append(Some("Reset Column Widths"), Some("win.reset-column-widths"));
+    m.append_section(None, &widths);
     m
 }
+
+/// A column's width before it is dragged (Name and Location fill or fit).
+pub fn default_width(title: &str) -> i32 {
+    match title {
+        "Size" => 110,
+        "Source" => 180,
+        "Name" | "Location" | "Folder" => -1,
+        _ => 150,
+    }
+}
+
+/// The widest the fitting makes Name and Location.
+const NAME_MAX: i32 = 600;
+const LOCATION_MAX: i32 = 1500;
+/// How many rows are measured: the longest texts of those listed first.
+const MEASURED: usize = 40;
 
 /// A cell of the Source column.
 pub fn source_label() -> gtk::Label {
@@ -108,6 +131,121 @@ impl App {
             });
             self.window.add_action(&a);
         }
+    }
+
+    /// The optional columns shown as `Config::columns` says.
+    pub(super) fn apply_column_visibility(&self) {
+        let shown = self.state.borrow().config.columns.clone();
+        let columns = self.br.list.columns();
+        for i in 0..columns.n_items() {
+            let Some(col) = columns.item(i).and_downcast::<gtk::ColumnViewColumn>() else { continue };
+            if let Some(title) = col.title().filter(|t| OPTIONAL.contains(&t.as_str())) {
+                col.set_visible(shown.iter().any(|c| c == title.as_str()));
+            }
+        }
+    }
+
+    /// Keeps a width dragged by hand (saved a moment after the drag).
+    pub(super) fn watch_width(self: &Rc<Self>, col: &gtk::ColumnViewColumn) {
+        let weak = Rc::downgrade(self);
+        col.connect_fixed_width_notify(move |c| {
+            let Some(app) = weak.upgrade() else { return };
+            let Ok(mut st) = app.state.try_borrow_mut() else { return };
+            if st.fitting_columns || c.fixed_width() <= 0 {
+                return;
+            }
+            // Folder and Location share one width.
+            let title = if c == &app.br.location_col { "Location".to_string() } else { c.title().map(|t| t.to_string()).unwrap_or_default() };
+            st.config.column_widths.insert(title, c.fixed_width());
+            if st.widths_save_pending {
+                return;
+            }
+            st.widths_save_pending = true;
+            let weak = Rc::downgrade(&app);
+            glib::timeout_add_local_once(std::time::Duration::from_millis(600), move || {
+                if let Some(app) = weak.upgrade() {
+                    let mut st = app.state.borrow_mut();
+                    st.widths_save_pending = false;
+                    st.config.save();
+                }
+            });
+        });
+    }
+
+    /// Widths as the settings say: a column dragged by hand keeps its
+    /// width; with Location shown (search, subfolder contents) Name and
+    /// Location take the width of their longest text among the rows listed
+    /// (the list then scrolls sideways if need be), Location filling what
+    /// is left; otherwise Name fills the list.
+    pub(super) fn fit_columns(&self) {
+        let (hand, list_icon) = (self.state.borrow().config.column_widths.clone(), self.list_icon());
+        let located = self.br.location_col.is_visible();
+        let mut fitted: Vec<(gtk::ColumnViewColumn, i32, bool)> = Vec::new();
+        let columns = self.br.list.columns();
+        for i in 0..columns.n_items() {
+            let Some(col) = columns.item(i).and_downcast::<gtk::ColumnViewColumn>() else { continue };
+            let location = col == self.br.location_col;
+            let title = if location { "Location".to_string() } else { col.title().map(|t| t.to_string()).unwrap_or_default() };
+            let own = hand.get(&title).copied();
+            let (width, expand) = match title.as_str() {
+                "Name" if located => (own.unwrap_or_else(|| self.fit_width(false, list_icon)), false),
+                "Name" => (-1, true),
+                "Location" => (own.unwrap_or_else(|| if located { self.fit_width(true, list_icon) } else { -1 }), true),
+                t => (own.unwrap_or_else(|| default_width(t)), false),
+            };
+            fitted.push((col, width, expand));
+        }
+        self.state.borrow_mut().fitting_columns = true;
+        for (col, width, expand) in fitted {
+            if col.fixed_width() != width {
+                col.set_fixed_width(width);
+            }
+            if col.expands() != expand {
+                col.set_expand(expand);
+            }
+        }
+        self.state.borrow_mut().fitting_columns = false;
+    }
+
+    /// The width of the longest Location (or Name) text among the rows
+    /// listed first, with the cell's padding, up to the column's most.
+    fn fit_width(&self, location: bool, list_icon: i32) -> i32 {
+        let n = self.br.store.n_items().min(2000);
+        let mut texts: Vec<String> = (0..n)
+            .filter_map(|i| self.br.store.item(i).as_ref().and_then(super::browser::row_of))
+            .map(|r| if location { self.row_place_text(&r) } else { r.name.clone() })
+            .collect();
+        // Only the longest few are measured (characters differ in width,
+        // not by much).
+        texts.sort_by_key(|t| std::cmp::Reverse(t.chars().count()));
+        texts.truncate(MEASURED);
+        let layout = self.br.list.create_pango_layout(None);
+        let widest = texts
+            .iter()
+            .map(|t| {
+                layout.set_text(t);
+                layout.pixel_size().0
+            })
+            .max()
+            .unwrap_or(0);
+        if location {
+            // Bold words in a search are a little wider.
+            (widest * 21 / 20 + 28).clamp(120, LOCATION_MAX)
+        } else {
+            // Icon, spacing, tag dots.
+            (widest + list_icon + 8 + 48).clamp(160, NAME_MAX)
+        }
+    }
+
+    /// Reset Column Widths: every column back to its own width, Name and
+    /// Location fitted again.
+    pub(super) fn reset_column_widths(&self) {
+        {
+            let mut st = self.state.borrow_mut();
+            st.config.column_widths.clear();
+            st.config.save();
+        }
+        self.fit_columns();
     }
 
     /// Shows or hides a column, as the Columns menu does.

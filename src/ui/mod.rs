@@ -80,6 +80,8 @@ pub enum Mode {
     Search,
     /// The Tags page (`tagspage.rs`) instead of files.
     Tags,
+    /// The Identical Files page (`review.rs`) instead of files.
+    Dupes,
 }
 
 /// How the folder on screen is listed.
@@ -117,6 +119,8 @@ pub enum PlaceKind {
     Search { query: String, scope: u32, at: Location },
     /// The Tags page, opened from the folder `at`.
     Tags { at: Location },
+    /// The Identical Files page (one set's, with `hash`), opened from `at`.
+    Dupes { hash: Option<Vec<u8>>, at: Location },
 }
 
 #[derive(Clone, Debug)]
@@ -140,24 +144,29 @@ pub struct DiskThumbs {
     pub pause: Arc<AtomicBool>,
 }
 
-/// The Identical Files window while it is open (`review.rs`).
+/// The Identical Files page while it is shown (`review.rs`).
 pub struct ReviewWindow {
-    pub dialog: glib::WeakRef<adw::Dialog>,
-    pub toasts: glib::WeakRef<adw::ToastOverlay>,
-    /// Lists the sets again.
+    /// One set's page (Show Identical Copies), or every set's.
+    pub hash: Option<Vec<u8>>,
+    /// Lists the sets again, in place.
     pub refill: Rc<dyn Fn()>,
     /// A refill is waiting for the next idle.
     pub pending: bool,
+    /// The latest reading of the sets: an older one finishing late, or
+    /// groups still being built for it, give way.
+    pub seq: u64,
+    /// The scroll position to go back to (Back to the page) once every
+    /// set's group is built.
+    pub restore: Option<f64>,
     /// The sets listed, by hash: their group and what a Keep needs.
     pub groups: HashMap<Vec<u8>, ReviewGroup>,
-    /// The all-sets button's place: the button, and the bar shown instead
-    /// while it runs.
-    pub all_button: Option<gtk::Button>,
-    pub all_bar: Option<gtk::ProgressBar>,
 }
 
-/// One set in the Identical Files window.
+/// One set on the Identical Files page.
 pub struct ReviewGroup {
+    pub widget: adw::PreferencesGroup,
+    /// Its Keep Selected button, which takes the focus of a set gone above.
+    pub keep_button: gtk::Button,
     /// Its buttons and choices, off while it is being handled.
     pub buttons: Vec<gtk::Widget>,
     pub set: db::DupeSet,
@@ -213,6 +222,17 @@ pub struct State {
     pub after_load: Vec<AfterLoad>,
     /// What the rows on screen are of (`loader::App::load_rows`'s `place`).
     pub shown_place: String,
+    /// The plain words of the search on screen, lower case: marked in
+    /// names and locations (`rank::marked_words`).
+    pub search_words: Vec<String>,
+    /// That search lets words match folders above the items.
+    pub search_folders: bool,
+    /// Which view `apply_view` set up last (true: the list).
+    pub list_shown: Option<bool>,
+    /// While `fit_columns` sets widths: not a width dragged by hand.
+    pub fitting_columns: bool,
+    /// A save of dragged column widths is waiting.
+    pub widths_save_pending: bool,
     /// The paged list on screen (`paging.rs`), if it is one.
     pub paging: Option<paging::Paging>,
     pub review: Option<ReviewWindow>,
@@ -269,6 +289,13 @@ pub struct State {
 }
 
 impl State {
+    /// Whether the files show as a list: search results have a view of
+    /// their own (`Config::search_view`).
+    pub fn shows_list(&self) -> bool {
+        let view = if self.mode == Mode::Search { self.config.search_view() } else { self.config.view.as_str() };
+        view == "list"
+    }
+
     /// The SQL condition (on `entries e`) a listed file must meet: its kind
     /// (the filter) and its rating.
     pub fn files_cond(&self) -> Option<String> {
@@ -303,6 +330,36 @@ pub struct App {
 
 thread_local! {
     static WINDOWS: RefCell<Vec<Rc<App>>> = const { RefCell::new(Vec::new()) };
+}
+
+/// Shows a context menu at a click (`x`, `y` in `parent`), gone once closed.
+/// Beside the click, its top there (`Right`, `Start`): GTK then slides it
+/// up or down to fit the screen (it only flips or shrinks one opened below,
+/// with a scroll bar). Shown one main-loop turn later: shown at once, a new
+/// popover is 26 px short of its contents and scrolls.
+pub fn popup_at(pop: &impl IsA<gtk::Popover>, parent: &impl IsA<gtk::Widget>, x: f64, y: f64) {
+    let pop = pop.upcast_ref::<gtk::Popover>().clone();
+    pop.set_parent(parent);
+    pop.set_has_arrow(false);
+    pop.set_position(gtk::PositionType::Right);
+    pop.set_valign(gtk::Align::Start);
+    pop.set_pointing_to(Some(&gtk::gdk::Rectangle::new(x as i32, y as i32, 1, 1)));
+    pop.connect_closed(|p| {
+        let p = p.clone();
+        glib::idle_add_local_once(move || p.unparent());
+    });
+    glib::idle_add_local_once(move || pop.popup());
+}
+
+/// Shows a popover hanging from a button (`parent`), as above but below it.
+pub fn popup_below(pop: &impl IsA<gtk::Popover>, parent: &impl IsA<gtk::Widget>) {
+    let pop = pop.upcast_ref::<gtk::Popover>().clone();
+    pop.set_parent(parent);
+    pop.connect_closed(|p| {
+        let p = p.clone();
+        glib::idle_add_local_once(move || p.unparent());
+    });
+    glib::idle_add_local_once(move || pop.popup());
 }
 
 pub fn run() -> glib::ExitCode {
@@ -431,6 +488,11 @@ impl App {
                 thumbs_fresh: std::collections::HashSet::new(),
                 after_load: Vec::new(),
                 shown_place: String::new(),
+                search_words: Vec::new(),
+                search_folders: false,
+                list_shown: None,
+                fitting_columns: false,
+                widths_save_pending: false,
                 paging: None,
                 review: None,
                 op_cancel: None,
@@ -468,6 +530,7 @@ impl App {
         app.setup_clean_up();
         app.setup_inspector();
         app.setup_tags_page();
+        app.setup_review_page();
         app.setup_suggestions();
         app.setup_tag_pick();
         app.setup_protect();
@@ -515,23 +578,14 @@ impl App {
         app
     }
 
-    /// A toast where it can be seen: in the Preferences or Identical Files
-    /// window when one is open over the main window, else in the main window.
+    /// A toast where it can be seen: in Preferences when they are open over
+    /// the main window, else in the main window.
     pub fn toast(&self, text: &str) {
         let t = adw::Toast::new(text);
         t.set_timeout(4);
-        if let Some(d) = self.window.visible_dialog() {
-            if let Some(p) = d.downcast_ref::<adw::PreferencesDialog>() {
-                p.add_toast(t);
-                return;
-            }
-            let review = self.state.borrow().review.as_ref().and_then(|r| Some((r.dialog.upgrade()?, r.toasts.upgrade()?)));
-            if let Some((rd, overlay)) = review
-                && rd == d
-            {
-                overlay.add_toast(t);
-                return;
-            }
+        if let Some(p) = self.window.visible_dialog().and_downcast::<adw::PreferencesDialog>() {
+            p.add_toast(t);
+            return;
         }
         self.toasts.add_toast(t);
     }
@@ -626,6 +680,12 @@ impl App {
         self.reset_tabs();
         {
             let mut st = self.state.borrow_mut();
+            // How this catalog is shown: from its own folder, or (the first
+            // time) as this window shows things now.
+            if let Some(s) = crate::catalog_settings::CatalogSettings::load(&dir.root) {
+                s.apply_to(&mut st.config, &dir.root);
+            }
+            st.config.catalog = Some(dir.root.clone());
             st.catalog = Some(Catalog { dir, conn, reader });
             st.config.add_recent(&path);
             st.location = Location::Nothing;
@@ -640,6 +700,7 @@ impl App {
             st.min_stars = 0;
         }
         self.sync_view_actions();
+        self.apply_catalog_settings();
         let name = path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
         self.window.set_title(Some(&format!("{name} — Catalogger")));
         self.side.title.set_subtitle(&name);
@@ -657,6 +718,32 @@ impl App {
             }
         }
         self.update_actions();
+    }
+
+    /// Shows the files as the catalog just opened says (`Config`, filled
+    /// from its `settings.json`): views, zoom, columns, inspector, hidden
+    /// files. Covers, Search In and the Tags rule are read when used.
+    fn apply_catalog_settings(self: &Rc<Self>) {
+        let (inspector, hidden, columns) = {
+            let st = self.state.borrow();
+            (st.config.inspector, st.config.show_hidden, st.config.columns.clone())
+        };
+        for title in columns::OPTIONAL {
+            if let Some(a) = self.window.lookup_action(&columns::action_name(title)).and_downcast::<gio::SimpleAction>() {
+                let on = columns.iter().any(|c| c == title);
+                a.set_state(&on.to_variant());
+            }
+        }
+        self.apply_column_visibility();
+        self.fit_columns();
+        if let Some(a) = self.window.lookup_action("show-hidden").and_downcast::<gio::SimpleAction>() {
+            a.set_state(&hidden.to_variant());
+        }
+        if self.br.inspector_split.shows_sidebar() != inspector {
+            self.br.inspector_split.set_show_sidebar(inspector);
+        }
+        self.apply_view();
+        self.apply_zoom();
     }
 
     pub fn create_catalog(self: &Rc<Self>, path: PathBuf) {
@@ -683,6 +770,7 @@ impl App {
         self.reset_tabs();
         {
             let mut st = self.state.borrow_mut();
+            st.config.catalog = None;
             st.catalog = None;
             st.volumes.clear();
             st.location = Location::Nothing;

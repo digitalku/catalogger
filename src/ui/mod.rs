@@ -449,7 +449,7 @@ impl App {
         let split = adw::NavigationSplitView::builder()
             .min_sidebar_width(240.0)
             .max_sidebar_width(320.0)
-            .sidebar(&adw::NavigationPage::new(&side.root, "Disks"))
+            .sidebar(&adw::NavigationPage::new(&side.root, "Locations"))
             .content(&adw::NavigationPage::new(&br.root, "Files"))
             .build();
         top.add_named(&split, Some("catalog"));

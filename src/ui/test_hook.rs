@@ -237,10 +237,13 @@ pub fn start(app: &Rc<App>) {
                         _ => {
                             let top = sets.iter().position(|g| y_of(g) + g.height() as f64 > 1.0);
                             let name = top.and_then(|i| sets[i].downcast_ref::<adw::PreferencesGroup>().map(|g| g.title().to_string()));
-                            eprintln!("catalogger: dupes {} sets, scroll {:.0}, top #{:?} {:?}", sets.len(), adj.value(), top, name);
+                            let more = if w.more.is_visible() { w.more.label().to_string() } else { String::new() };
+                            eprintln!("catalogger: dupes {} sets, scroll {:.0}, top #{:?} {:?} subtitle {:?} more {:?} switch {} button {:?} sensitive {} note {:?}", sets.len(), adj.value(), top, name, app.br.title.subtitle(), more, w.attached_only.is_active(), w.all_button.label().unwrap_or_default(), w.all_button.is_sensitive(), w.all_note.label());
                         }
                     }
                 }
+                // Identical Files' Attached Disks Only switch: on or off.
+                "dupesattached" => app.br.dupes_page.attached_only.set_active(arg == "on"),
                 "keepall" => {
                     // As the all-sets button is clicked (its bar replaces it).
                     let b = app.state.borrow().review.as_ref().map(|_| app.br.dupes_page.all_button.clone());
@@ -470,6 +473,10 @@ pub fn start(app: &Rc<App>) {
                     app.br.tag_pick.filter.emit_activate();
                 }
                 "tagrule" => app.br.tag_pick.rule.set_active_name(Some(arg)),
+                // Opens the search bar's Tags menu; tagrows prints what it lists.
+                "tagmenu" if arg == "close" => app.br.tag_pick.popover.popdown(),
+                "tagmenu" => app.br.tag_pick.popover.popup(),
+                "tagrows" => app.print_tag_rows(),
                 "tagview" => {
                     // The query and what the Tags button and its menu say.
                     app.fill_tag_pick();

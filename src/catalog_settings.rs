@@ -39,6 +39,7 @@ pub struct CatalogSettings {
     pub folder_covers: bool,
     pub search_in: u32,
     pub tag_rule_any: bool,
+    pub dupes_attached_only: bool,
     pub tabs: SavedTabs,
     /// Keys of another build, kept as they are.
     #[serde(flatten)]
@@ -104,6 +105,7 @@ impl CatalogSettings {
             folder_covers: cfg.folder_covers,
             search_in: cfg.search_in,
             tag_rule_any: cfg.tag_rule_any,
+            dupes_attached_only: cfg.dupes_attached_only,
             tabs: cfg.tabs.get(&key(folder)).cloned().unwrap_or_default(),
             other: old.map(|o| o.other.clone()).unwrap_or_default(),
         }
@@ -122,6 +124,7 @@ impl CatalogSettings {
         cfg.folder_covers = self.folder_covers;
         cfg.search_in = self.search_in.min(2);
         cfg.tag_rule_any = self.tag_rule_any;
+        cfg.dupes_attached_only = self.dupes_attached_only;
         cfg.tabs.insert(key(folder), self.tabs.clone());
     }
 }

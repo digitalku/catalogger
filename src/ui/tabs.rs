@@ -295,12 +295,17 @@ impl App {
     fn place_label(&self, place: &Place) -> (String, String, &'static str) {
         let mut out = match &place.kind {
             PlaceKind::Folder(Location::Folder { volume_id, rel }) => {
-                let vname = self.volume(*volume_id).map(|v| v.vol.name).unwrap_or_else(|| "Removed disk".into());
+                let vname = self.volume(*volume_id).map(|v| v.vol.name).unwrap_or_else(|| "Removed location".into());
                 let title = rel.rsplit('/').next().filter(|s| !s.is_empty()).map_or(vname.clone(), str::to_string);
                 let tip = if rel.is_empty() { vname } else { format!("{vname} › {}", rel.replace('/', " › ")) };
-                (title, tip, if rel.is_empty() { "drive-harddisk-symbolic" } else { "folder-symbolic" })
+                let icon = match self.volume(*volume_id) {
+                    Some(v) if rel.is_empty() => super::sidebar::location_icon(&v.vol),
+                    None if rel.is_empty() => "drive-harddisk-symbolic",
+                    _ => "folder-symbolic",
+                };
+                (title, tip, icon)
             }
-            PlaceKind::Folder(Location::Nothing) => ("No Disk".into(), "No disk".into(), "drive-harddisk-symbolic"),
+            PlaceKind::Folder(Location::Nothing) => ("No Location".into(), "No location".into(), "drive-harddisk-symbolic"),
             PlaceKind::Search { query, .. } => (format!("Search “{query}”"), format!("Search “{query}”"), "system-search-symbolic"),
             PlaceKind::Tags { .. } => ("Tags".into(), "Tags".into(), "catalogger-tag-symbolic"),
             PlaceKind::Dupes { .. } => ("Identical Files".into(), "Identical Files".into(), "edit-copy-symbolic"),

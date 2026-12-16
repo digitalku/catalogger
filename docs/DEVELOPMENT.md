@@ -10,7 +10,7 @@ System packages: give the owner `sudo apt install …` to run; never run sudo.
 
 ```bash
 cargo build
-cargo test            # 89 unit tests (db, rank, ops, scanner, …) and 2 ignored benches
+cargo test            # 90 unit tests (db, rank, ops, scanner, …) and 2 ignored benches
 cargo clippy          # kept warning-free
 cargo run             # the owner's way of trying the app
 ```
@@ -51,7 +51,10 @@ ids listed twice, the header)
 chooser) `locate:N|FOLDER` `keepall` (Identical Files' all-sets button)
 `dupescroll:N` / `dupekeep:N` / `dupetop` (the Identical Files page:
 scroll set N to the top, click set N's Keep Selected, print the set at the
-top and the scroll position)
+top, the scroll position, the subtitle and the switch)
+`dupesattached:on|off` (Identical Files' Attached Locations Only)
+`tagmenu` / `tagmenu:close` / `tagrows` (open or close the search bar's
+Tags menu; print its rows, counts and notes)
 `snapfast:NAME` (40 ms after the step before, for an operation's box)
 `rate:N` (the selection; 0 removes) `source:TEXT` (typed into the inspector's Source and saved; after `action:source-replace-all;respond:ok` for several differing items) `columns:Size,Source` (the list columns shown besides Name) `ratingrow:N` (the sidebar's Ratings
 row) `minstars:N` (the filter's rating part) `customthumb:FILE` (on the

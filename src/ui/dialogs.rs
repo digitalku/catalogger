@@ -64,7 +64,7 @@ impl App {
     // ---- adding a disk ------------------------------------------------------
 
     pub fn choose_disk(self: &Rc<Self>) {
-        let dialog = gtk::FileDialog::builder().title("Add Disk or Folder").accept_label("Choose").modal(true).build();
+        let dialog = gtk::FileDialog::builder().title("Add Location: a Disk or a Folder").accept_label("Choose").modal(true).build();
         let user = glib::user_name().to_string_lossy().into_owned();
         for start in [format!("/run/media/{user}"), format!("/media/{user}"), "/media".into()] {
             if std::path::Path::new(&start).is_dir() {
@@ -92,7 +92,7 @@ impl App {
         if let Some(c) = id.path.ancestors().find(|p| crate::catalog::CatalogDir::is_catalog(p)) {
             self.error(
                 "Catalog Folders Are Protected",
-                &format!("“{}” is a Catalogger catalog, or inside one, so it cannot be added as a disk.", c.display()),
+                &format!("“{}” is a Catalogger catalog, or inside one, so it cannot be added as a location.", c.display()),
             );
             return;
         }
@@ -102,7 +102,7 @@ impl App {
             db::find_volume(&cat.conn, id.info.uuid.as_deref(), &id.root_rel, &id.path.to_string_lossy()).ok().flatten()
         };
         if let Some(v) = existing {
-            self.toast("This disk is already in the catalog");
+            self.toast("This location is already in the catalog");
             self.navigate(Location::Folder { volume_id: v, rel: String::new() });
             return;
         }
@@ -148,7 +148,7 @@ impl App {
             };
             body.push('\n');
             for (v, p) in &below {
-                body.push_str(&format!("\n“{}” is already in the catalog. It becomes the folder {p} of this disk, keeping its thumbnails.", v.name));
+                body.push_str(&format!("\n“{}” is already in the catalog. It becomes the folder {p} of this location, keeping its thumbnails.", v.name));
             }
             if !patterns.is_empty() {
                 body.push_str(&format!("\nIts excluded folders carry over as {}.", patterns.join(", ")));
@@ -161,7 +161,7 @@ impl App {
         group.add(&name_row);
         group.add(&ex_row);
         let hint = gtk::Label::builder()
-            .label("Separate patterns with commas, e.g. *.roost, node_modules. Excluded folders are listed, but what is inside them is not indexed. Patterns for every disk are in Preferences.")
+            .label("Separate patterns with commas, e.g. *.roost, node_modules. Excluded folders are listed, but what is inside them is not indexed. Patterns for every location are in Preferences.")
             .wrap(true)
             .xalign(0.0)
             .css_classes(["dim-label", "caption"])
@@ -255,7 +255,7 @@ impl App {
                 let row = adw::SwitchRow::builder().title(glib::markup_escape_text(&n)).active(!system && !every).build();
                 if every {
                     row.set_sensitive(false);
-                    row.set_subtitle("Excluded on every disk");
+                    row.set_subtitle("Excluded in every location");
                 } else if system {
                     row.set_subtitle("System folder");
                 }
@@ -292,7 +292,7 @@ impl App {
                 }
                 Err(e) => {
                     drop(st);
-                    self.error("Could Not Add the Disk", &e.to_string());
+                    self.error("Could Not Add the Location", &e.to_string());
                     return;
                 }
             }
@@ -315,7 +315,7 @@ impl App {
             let busy = self.state.borrow().scan.as_ref().is_some_and(|s| s.volume_id == old.id)
                 || self.state.borrow().disk_thumbs.as_ref().is_some_and(|d| d.volume_id == old.id);
             if busy {
-                self.toast(&format!("“{}” is busy, so it stays a disk of its own for now", old.name));
+                self.toast(&format!("“{}” is busy, so it stays a location of its own for now", old.name));
                 continue;
             }
             let r = {
@@ -361,7 +361,7 @@ impl App {
         };
         if marked > 0 {
             body += &format!(
-                " {} of them {} tags, notes, ratings or sources, which are lost; adding the disk again does not bring them back{}.",
+                " {} of them {} tags, notes, ratings or sources, which are lost; adding the location again does not bring them back{}.",
                 digits(marked),
                 if marked == 1 { "has" } else { "have" },
                 if backed_up { " (restoring a backup does)" } else { "" }
@@ -383,7 +383,7 @@ impl App {
                 return;
             }
             if app.state.borrow().scan.as_ref().is_some_and(|s| s.volume_id == volume_id) {
-                app.toast("Stop the scan of this disk first");
+                app.toast("Stop the scan of this location first");
                 return;
             }
             app.state.borrow_mut().queue.retain(|q| q.volume_id != volume_id);
@@ -403,7 +403,7 @@ impl App {
                 .await;
                 let Some(app) = weak.upgrade() else { return };
                 if let Ok(Err(e)) = r {
-                    app.error("Could Not Remove the Disk", &e);
+                    app.error("Could Not Remove the Location", &e);
                 }
                 // Identical sets lose that disk's copies; tag counts change.
                 if let Some(c) = &app.state.borrow().catalog {
@@ -513,7 +513,7 @@ impl App {
             general.add(&row);
         };
         info(
-            "Location",
+            "Path",
             match &vs.root {
                 Some(r) => format!("{} (attached)", r.display()),
                 None => format!("{} (not attached)", v.last_path),
@@ -557,13 +557,13 @@ impl App {
 
         page.add(&self.exclude_group(
             Some(volume_id),
-            "Excluded Folders on This Disk",
-            "Folders matching these are listed but not indexed. A pattern with / matches a path from the disk's root, e.g. Videos/raw. Applies at once.",
+            "Excluded Folders in This Location",
+            "Folders matching these are listed but not indexed. A pattern with / matches a path from the location's top, e.g. Videos/raw. Applies at once.",
             &[],
         ));
 
         let actions = adw::PreferencesGroup::new();
-        let scan = adw::ButtonRow::builder().title("Scan Disk Now").start_icon_name("view-refresh-symbolic").build();
+        let scan = adw::ButtonRow::builder().title("Scan Location Now").start_icon_name("view-refresh-symbolic").build();
         scan.set_sensitive(vs.root.is_some());
         let weak = Rc::downgrade(self);
         let dlg = dialog.downgrade();
@@ -577,7 +577,7 @@ impl App {
         });
         actions.add(&scan);
         let thumbs = adw::ButtonRow::builder().title("Make All Thumbnails").start_icon_name("image-x-generic-symbolic").build();
-        thumbs.set_tooltip_text(Some("Thumbnails for every folder, so the disk can be browsed with pictures when it is away"));
+        thumbs.set_tooltip_text(Some("Thumbnails for every folder, so the location can be browsed with pictures when it is away"));
         thumbs.set_sensitive(vs.root.is_some());
         let weak = Rc::downgrade(self);
         let dlg = dialog.downgrade();
@@ -663,8 +663,8 @@ impl App {
         });
         page.add(&self.exclude_group(
             None,
-            "Excluded Folders on Every Disk",
-            "Folders whose name matches are listed but what is inside them is not indexed. * matches anything: *.roost, node_modules, .cache. Each disk can add its own in its properties.",
+            "Excluded Folders in Every Location",
+            "Folders whose name matches are listed but what is inside them is not indexed. * matches anything: *.roost, node_modules, .cache. Each location can add its own in its properties.",
             &[show.upcast_ref(), &self.hidden_row()],
         ));
 
@@ -712,7 +712,7 @@ impl App {
 
         let dupes = adw::PreferencesGroup::builder()
             .title("Identical Files")
-            .description("At the end of each scan, files that share a size are compared by their contents. Copies on other disks count, attached or not.")
+            .description("At the end of each scan, files that share a size are compared by their contents. Copies in other locations count, attached or not.")
             .build();
         let mb = {
             let st = self.state.borrow();
@@ -761,7 +761,7 @@ impl App {
     fn backup_group(&self) -> adw::PreferencesGroup {
         let group = adw::PreferencesGroup::builder()
             .title("Backup")
-            .description("A backup holds the catalog's database: disks, files, tags, notes and settings. Thumbnails are made again.")
+            .description("A backup holds the catalog's database: locations, files, tags, notes and settings. Thumbnails are made again.")
             .build();
         let last = self.state.borrow().catalog.as_ref().and_then(|c| db::meta_get(&c.conn, "last_backup_at")).and_then(|v| v.parse::<i64>().ok());
         let backup_row = adw::ActionRow::builder()
@@ -786,7 +786,7 @@ impl App {
         let where_row = adw::ComboRow::builder()
             .title("Search In")
             .subtitle("Where a new search looks; the search bar can change it each time")
-            .model(&gtk::StringList::new(&["All Disks", "This Disk", "This Folder"]))
+            .model(&gtk::StringList::new(&["All Locations", "This Location", "This Folder"]))
             .selected(search_in)
             .build();
         let weak = Rc::downgrade(self);
@@ -1128,7 +1128,7 @@ impl App {
             .version(env!("CARGO_PKG_VERSION"))
             .website("https://github.com/digitalku/catalogger")
             .license_type(gtk::License::MitX11)
-            .comments("Catalog your disks: browse and search their files, with thumbnails, even when they are not attached.")
+            .comments("Catalog your disks and folders: browse and search their files, with thumbnails, even when they are not attached.")
             .build();
         about.present(Some(&self.window));
     }

@@ -17,7 +17,7 @@ not written where the folder is read-only): `view` and `search_view`
 `list_zoom` by level name (`Small` … `Giant`, `Compact` … `Large`; an
 unknown name is Medium), `columns`, `column_widths` (by title, set by
 dragging), `inspector`, `show_hidden`, `folder_covers`, `search_in`,
-`tag_rule_any`, `tabs`. Missing keys are a new catalog's; keys it does not
+`tag_rule_any`, `dupes_attached_only`, `tabs`. Missing keys are a new catalog's; keys it does not
 know are kept. A catalog without the file starts from the window's current
 values. Backups copy it; a restore leaves the one in use.
 

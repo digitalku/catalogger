@@ -5,6 +5,9 @@ owner says so; then move what is built into the main docs and delete the plan.
 
 Waiting for the owner's word: none.
 
+Built on 2026-12-16 after 1.0.0: Identical Files' Attached Locations Only,
+the Tags menu following the scope, and locations instead of disks (with
+their icons).
 Built on 2026-12-16 (last): the view follows file operations again (a
 regression of that day, fixed) and Open Catalog in a new window. Built on 2026-12-16 (later): each catalog keeps its own settings
 (`settings.json`), search keeps its own view, a bigger grid and smaller
@@ -63,7 +66,17 @@ Each was built with the default shown; the owner may still decide otherwise.
 | Where the loading spinner sits | Header (search bar for search); a spinner page when the place changed |
 | Schema v6 (`ext` column) | Yes, migrated on open on a worker with a dialog |
 | Stall timer kept in the code | Yes, `CATALOGGER_STALLS=1` |
-| Identical Files: a set whose other copies are all away, hidden? | No; shown, the button off with the disk to attach |
+| Identical Files: a set whose other copies are all away, hidden? | No by default; Attached Disks Only (2026-12-16) hides the sets with nothing to trash now |
+| Attached Locations Only: whole sets or rows of copies away? | Whole sets with fewer than two attached copies; a set shown still lists its copies away |
+| Attached Locations Only: default, where kept, the sidebar count | Off; per catalog (`settings.json`); the sidebar counts all open sets |
+| Tags menu: This Location too, or This Folder only? | Both |
+| Tags menu: a ticked tag with none there | Listed with 0 |
+| Tags menu: items in hidden folders when Show Hidden Files is off | Not counted, as the search |
+| The word for what the catalog holds | Location (Source is the download address) |
+| Locations: attached / not attached | Kept |
+| The search column Location, the inspector's Location and Disk rows | Folder; Folder and Location (the inspector's Location row showed the folder an item is in, not a full path) |
+| A folder location's icon | The folder, whatever disk it is on |
+| Attached Locations Only on by default, or the switch turned around? | No (the owner, 2026-12-16): every disk shows, attached or not, as the catalog's idea; only the all-sets button's words say it acts on attached disks |
 | Patterns from the settings: ask first? | Yes, when they match indexed folders |
 | Search: pause before searching | 1 s (the owner's choice); Enter at once |
 | Search: fewest characters while typing | 2 |

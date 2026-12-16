@@ -36,8 +36,12 @@ impl App {
                             app.toast(&if *online { format!("“{}” is attached", v.vol.name) } else { format!("“{}” was removed", v.vol.name) });
                         }
                     }
-                    if app.state.borrow().mode == Mode::Browse {
-                        app.load_location(true);
+                    let mode = app.state.borrow().mode;
+                    match mode {
+                        Mode::Browse => app.load_location(true),
+                        // Attached Disks Only follows the disks.
+                        Mode::Dupes => app.refresh_dupe_count(),
+                        _ => {}
                     }
                 }
             }
@@ -302,7 +306,7 @@ impl App {
     /// background, yielding to the folder on screen.
     pub fn make_all_thumbs(self: &Rc<Self>, volume_id: i64) {
         if self.state.borrow().disk_thumbs.is_some() {
-            self.toast("Thumbnails are already being made for a disk");
+            self.toast("Thumbnails are already being made for a location");
             return;
         }
         let Some(vs) = self.volume(volume_id) else { return };

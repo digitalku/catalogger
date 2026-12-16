@@ -168,7 +168,7 @@ impl App {
         let d = adw::AlertDialog::new(
             Some("Restore the Catalog?"),
             Some(&format!(
-                "The catalog is replaced by the backup of {when}. Disks, tags, notes and everything else return to how they were then; changes made since are lost. Thumbnails are made again. The database replaced is kept beside it as catalogger.db.before-restore."
+                "The catalog is replaced by the backup of {when}. Locations, tags, notes and everything else return to how they were then; changes made since are lost. Thumbnails are made again. The database replaced is kept beside it as catalogger.db.before-restore."
             )),
         );
         d.add_responses(&[("cancel", "Cancel"), ("restore", "Restore")]);

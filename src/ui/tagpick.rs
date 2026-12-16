@@ -4,14 +4,24 @@
 //! back from the search field (`query::tag_view`), and a click rewrites only
 //! the tag part of it (`query::with_tags`). The rule is remembered on this
 //! machine for when fewer than two tags say it.
+//!
+//! With the search on This Location or This Folder, it lists only the tags
+//! found there, with their counts there (`db::tag_counts_within`, read on a
+//! worker each time the menu opens; the last answer shows at once).
 
-use super::App;
+use super::{App, Location};
+use crate::db;
 use super::tags::dot;
 use crate::query::{self, Rule, TagView};
 use adw::prelude::*;
-use gtk::glib;
+use gtk::{gio, glib};
 use std::cell::{Cell, RefCell};
+use std::collections::HashMap;
 use std::rc::Rc;
+
+/// What the counts are for: a disk, a folder of it ("" for the whole
+/// disk), and whether hidden items are left out.
+type Scope = (i64, String, bool);
 
 pub struct Widgets {
     pub button: gtk::MenuButton,
@@ -21,6 +31,13 @@ pub struct Widgets {
     pub list: gtk::ListBox,
     /// "Edit this search in the field", when the tags cannot be shown.
     pub note: gtk::Label,
+    /// What the counts are for ("In “testing”"), and "No tags in this
+    /// folder" when there are none there.
+    pub scope_note: gtk::Label,
+    pub empty: gtk::Label,
+    /// The counts last read for a scope, and the read on its way.
+    scoped: RefCell<Option<(Scope, HashMap<i64, i64>)>>,
+    seq: Cell<u64>,
     /// Each row with its tag's name and whether it is ticked.
     rows: RefCell<Vec<(gtk::ListBoxRow, gtk::CheckButton, String)>>,
     /// Set while the popover is filled, so its own changes do nothing.
@@ -49,14 +66,31 @@ pub fn build() -> Widgets {
         .margin_start(6)
         .margin_end(6)
         .build();
+    let scope_note = gtk::Label::builder().xalign(0.0).ellipsize(gtk::pango::EllipsizeMode::Middle).visible(false).css_classes(["dim-label", "caption"]).margin_start(6).margin_end(6).build();
+    let empty = gtk::Label::builder().wrap(true).visible(false).css_classes(["dim-label"]).margin_top(12).margin_bottom(12).build();
     let body = gtk::Box::builder().orientation(gtk::Orientation::Vertical).spacing(8).margin_top(6).margin_bottom(6).build();
     body.append(&filter);
     body.append(&head);
+    body.append(&scope_note);
     body.append(&note);
+    body.append(&empty);
     body.append(&gtk::ScrolledWindow::builder().child(&list).propagate_natural_height(true).max_content_height(360).hscrollbar_policy(gtk::PolicyType::Never).build());
     let popover = gtk::Popover::builder().child(&body).width_request(280).build();
     let button = gtk::MenuButton::builder().label("Tags").popover(&popover).tooltip_text("Search by tags: Any or All").build();
-    Widgets { button, popover, rule, filter, list, note, rows: RefCell::new(Vec::new()), filling: Cell::new(false) }
+    Widgets {
+        button,
+        popover,
+        rule,
+        filter,
+        list,
+        note,
+        scope_note,
+        empty,
+        scoped: RefCell::new(None),
+        seq: Cell::new(0),
+        rows: RefCell::new(Vec::new()),
+        filling: Cell::new(false),
+    }
 }
 
 impl App {
@@ -67,6 +101,7 @@ impl App {
             if let Some(app) = weak.upgrade() {
                 app.br.tag_pick.filter.set_text("");
                 app.fill_tag_pick();
+                app.read_tag_scope();
                 app.br.tag_pick.filter.grab_focus();
             }
         });
@@ -153,16 +188,33 @@ impl App {
         tp.filling.set(true);
         tp.rule.set_active_name(Some(if self.tag_rule(&view) == Rule::Any { "any" } else { "all" }));
         let ticked = |name: &str| view.tags.iter().any(|t| t.to_lowercase() == name.to_lowercase());
+        // This Location or This Folder: the tags there and their counts there,
+        // once read (until then, the catalog's).
+        let scope = self.tag_scope();
+        let counts: Option<HashMap<i64, i64>> = scope.as_ref().and_then(|s| tp.scoped.borrow().as_ref().filter(|(k, _)| k == s).map(|(_, m)| m.clone()));
+        tp.scope_note.set_visible(scope.is_some());
+        if let Some((v, folder, _)) = &scope {
+            let name = if folder.is_empty() { self.volume(*v).map(|v| v.vol.name).unwrap_or_default() } else { folder.rsplit('/').next().unwrap_or(folder).to_string() };
+            tp.scope_note.set_label(&format!("In “{name}”"));
+        }
         tp.list.remove_all();
         let mut rows = Vec::new();
         let tags = self.state.borrow().tag_list.clone();
         for t in &tags {
+            let count = match &counts {
+                Some(m) => m.get(&t.id).copied().unwrap_or(0),
+                None => t.count,
+            };
+            // A ticked tag stays, so it can be unticked.
+            if count == 0 && counts.is_some() && !ticked(&t.name) {
+                continue;
+            }
             let check = gtk::CheckButton::builder().active(ticked(&t.name)).build();
             let b = gtk::Box::builder().spacing(10).build();
             b.append(&check);
             b.append(&dot(&t.color));
             b.append(&gtk::Label::builder().label(&t.name).xalign(0.0).hexpand(true).ellipsize(gtk::pango::EllipsizeMode::End).build());
-            b.append(&gtk::Label::builder().label(super::sidebar::group_digits(t.count)).css_classes(["dim-label", "caption"]).build());
+            b.append(&gtk::Label::builder().label(super::sidebar::group_digits(count)).css_classes(["dim-label", "caption"]).build());
             let row = gtk::ListBoxRow::builder().child(&b).build();
             let weak = Rc::downgrade(self);
             let name = t.name.clone();
@@ -176,12 +228,76 @@ impl App {
             tp.list.append(&row);
             rows.push((row, check, t.name.clone()));
         }
+        let none_here = counts.is_some() && rows.is_empty();
+        tp.empty.set_visible(none_here);
+        tp.empty.set_label(if scope.as_ref().is_some_and(|s| s.1.is_empty()) { "No tags in this location" } else { "No tags in this folder" });
+        tp.list.set_visible(!none_here);
         *tp.rows.borrow_mut() = rows;
         tp.list.set_sensitive(view.editable);
         tp.rule.set_sensitive(view.editable);
         tp.note.set_visible(!view.editable);
         self.filter_tag_pick();
         tp.filling.set(false);
+    }
+
+    /// The search's scope when it is not every disk: This Location (folder
+    /// "") or This Folder, with hidden items left out as the search does.
+    fn tag_scope(&self) -> Option<Scope> {
+        let selected = self.br.search_scope.selected();
+        let st = self.state.borrow();
+        let hide = !st.config.show_hidden;
+        match (selected, &st.location) {
+            (1, Location::Folder { volume_id, .. }) => Some((*volume_id, String::new(), hide)),
+            (2, Location::Folder { volume_id, rel }) => Some((*volume_id, rel.clone(), hide)),
+            _ => None,
+        }
+    }
+
+    /// Reads the counts of the tags in the search's scope on a worker, and
+    /// lists them again if they differ from those shown.
+    pub(super) fn read_tag_scope(self: &Rc<Self>) {
+        let Some(scope) = self.tag_scope() else { return };
+        let Some(conn) = self.state.borrow().catalog.as_ref().map(|c| c.reader.conn.clone()) else { return };
+        let tp = &self.br.tag_pick;
+        let seq = tp.seq.get() + 1;
+        tp.seq.set(seq);
+        let weak = Rc::downgrade(self);
+        glib::spawn_future_local(async move {
+            let s = scope.clone();
+            let counts = gio::spawn_blocking(move || {
+                let conn = conn.lock().unwrap_or_else(|e| e.into_inner());
+                db::tag_counts_within(&conn, s.0, &s.1, s.2).ok()
+            })
+            .await
+            .ok()
+            .flatten();
+            let Some(app) = weak.upgrade() else { return };
+            let tp = &app.br.tag_pick;
+            // A later read, or one stopped (a search interrupts the reader).
+            let Some(counts) = counts.filter(|_| tp.seq.get() == seq) else { return };
+            let same = tp.scoped.borrow().as_ref().is_some_and(|(k, m)| k == &scope && m == &counts);
+            *tp.scoped.borrow_mut() = Some((scope, counts));
+            if !same && tp.popover.is_visible() {
+                app.fill_tag_pick();
+            }
+        });
+    }
+
+    /// For the tests: the menu's rows with their counts, and its notes.
+    pub(super) fn print_tag_rows(&self) {
+        let tp = &self.br.tag_pick;
+        let rows: Vec<String> = tp
+            .rows
+            .borrow()
+            .iter()
+            .map(|(row, _, name)| {
+                let count = row.child().and_then(|b| b.last_child()).and_downcast::<gtk::Label>().map(|l| l.label().to_string()).unwrap_or_default();
+                format!("{name} {count}")
+            })
+            .collect();
+        let note = if tp.scope_note.is_visible() { tp.scope_note.label().to_string() } else { String::new() };
+        let empty = if tp.empty.is_visible() { tp.empty.label().to_string() } else { String::new() };
+        eprintln!("catalogger: tagrows {rows:?} scope {note:?} empty {empty:?}");
     }
 
     /// Rows whose name holds the typed text; ticked ones always.

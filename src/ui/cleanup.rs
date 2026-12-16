@@ -169,7 +169,7 @@ impl App {
                     Some(what) => app.error(
                         "The Catalog Is Damaged",
                         &format!(
-                            "SQLite reports:\n{what}\n\nNothing was changed. Restore a backup (Preferences → Backup), or make a new catalog and scan the disks again."
+                            "SQLite reports:\n{what}\n\nNothing was changed. Restore a backup (Preferences → Backup), or make a new catalog and scan the locations again."
                         ),
                     ),
                     None => {

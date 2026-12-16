@@ -299,6 +299,36 @@ open a new window instead of replacing the catalog shown: built (New
 Catalog… and the toast's Open Catalog too; on the start page they open
 there), checked headless with four catalogs (`opencatalog:`,
 `newcatalog:`, `windows`); the file chooser itself not tried.
+After 1.0.0 (not released): Identical Files has **Attached Locations Only**
+(per catalog, off by default), showing only the sets with a copy to trash
+on the disks attached now; the subtitle says "1 of 3 sets", the page says
+when none is left, and it follows disks coming and going (mounts, and a
+disk known by its path when the view reloads). The Tags and Identical
+Files pages no longer select a disk in the sidebar when it is rebuilt.
+Checked by a unit test (90) and headless (two disks, one or both away,
+back again, the switch kept in `settings.json`); not tried with a real
+USB disk being plugged in. With copies shown on disks away, the all-sets
+button reads **Keep Selected in Attached Locations…**, and the line under it
+and its question say the copies on disks that are not attached are
+skipped (nothing is trashed later by itself; the owner chose this over
+turning the switch on by default, 2026-12-16; checked headless).
+Built the same day on the owner's word: the search bar's Tags menu
+follows the scope (This Location, This Folder: only the tags there, with
+their counts there, read on a worker each time it opens with
+`db::tag_counts_within`; 4–41 ms on the 1.86-million catalog), and what the
+catalog holds is called a **location** (Add Location…, Locations, All
+Locations / This Location, Location Menu, Attached Locations Only…; the
+physical disk keeps its name in its sentences), each with the icon of
+what it is (`sidebar::location_icon`: a folder, a whole disk, removable
+under /media, a network folder) in the sidebar, path bar, tabs and status
+pages. The search column Location is now **Folder**, as in subfolder
+contents, and the inspector's Location row Folder, its Disk row Location;
+the location properties' Location row is Path. Checked by unit tests (92)
+and headless (the menu in each scope, a ticked tag outside the folder, an
+empty folder; /dev/shm as a whole disk beside a folder location, search
+columns, inspector, tabs, properties); not tried by the owner. The
+inspector's Identical Copies moved up, under the details and before Tags
+(the owner's word; checked headless).
 The inspector's Notes box grows with its text, from 72 px up to three
 times that (216 px) before it scrolls (`fit_note_soon`), at the owner's
 word the same day.

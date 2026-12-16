@@ -25,6 +25,9 @@ pub struct Widgets {
     /// Above the sets: what they take, Show All Sets, the all-sets button.
     pub summary: gtk::Label,
     pub show_all: gtk::Button,
+    /// Attached Disks Only (`Config::dupes_attached_only`), in its list.
+    pub attached_only: adw::SwitchRow,
+    pub attached_list: gtk::ListBox,
     pub all_box: gtk::Box,
     pub all_button: gtk::Button,
     pub all_note: gtk::Label,
@@ -37,6 +40,9 @@ pub struct Widgets {
 pub fn build() -> Widgets {
     let summary = gtk::Label::builder().wrap(true).xalign(0.0).css_classes(["dim-label"]).build();
     let show_all = gtk::Button::builder().label("Show All Sets").halign(gtk::Align::Start).action_name("win.review-dupes").css_classes(["pill"]).build();
+    let attached_only = adw::SwitchRow::builder().title("Attached Locations Only").subtitle("Only the sets with copies to trash in the locations attached now").build();
+    let attached_list = gtk::ListBox::builder().selection_mode(gtk::SelectionMode::None).css_classes(["boxed-list"]).build();
+    attached_list.append(&attached_only);
     // One button for every set shown, each keeping its chosen copy: a pill,
     // with what it does said under it; while it runs, a bar with where it
     // stands, the box's Stop beside it.
@@ -56,6 +62,7 @@ pub fn build() -> Widgets {
     let column = gtk::Box::builder().orientation(gtk::Orientation::Vertical).spacing(24).margin_top(24).margin_bottom(24).margin_start(12).margin_end(12).build();
     column.append(&summary);
     column.append(&show_all);
+    column.append(&attached_list);
     column.append(&all_box);
     column.append(&sets);
     column.append(&more);
@@ -75,7 +82,7 @@ pub fn build() -> Widgets {
     root.add_named(&loading, Some("loading"));
     root.add_named(&scroller, Some("sets"));
     root.add_named(&empty, Some("empty"));
-    Widgets { root, scroller, summary, show_all, all_box, all_button, all_note, all_bar, all_stop, sets, more }
+    Widgets { root, scroller, summary, show_all, attached_only, attached_list, all_box, all_button, all_note, all_bar, all_stop, sets, more }
 }
 
 impl App {
@@ -94,6 +101,22 @@ impl App {
                     stop.set_visible(true);
                 }));
             }
+        });
+        let weak = Rc::downgrade(self);
+        w.attached_only.connect_active_notify(move |s| {
+            let Some(app) = weak.upgrade() else { return };
+            let on = s.is_active();
+            // Set from the settings when the sets are shown: nothing to do.
+            if app.state.borrow().config.dupes_attached_only == on {
+                return;
+            }
+            let cfg = {
+                let mut st = app.state.borrow_mut();
+                st.config.dupes_attached_only = on;
+                st.config.clone()
+            };
+            cfg.save();
+            app.fill_review();
         });
         let weak = Rc::downgrade(self);
         w.all_stop.connect_clicked(move |s| {
@@ -250,27 +273,69 @@ impl App {
     fn show_review_sets(self: &Rc<Self>, hash: Option<Vec<u8>>, seq: u64, sets: Vec<db::DupeSet>) {
         let w = &self.br.dupes_page;
         let digits = super::sidebar::group_digits;
-        let total_waste: i64 = sets.iter().map(|s| s.copies[0].size * (s.copies.len() as i64 - 1)).sum();
+        let all = sets.len();
+        // Attached Disks Only: the sets with a copy to trash now (not the one
+        // set of Show Identical Copies), and only those copies count.
+        let only = hash.is_none() && self.state.borrow().config.dupes_attached_only;
+        w.attached_only.set_active(self.state.borrow().config.dupes_attached_only);
+        w.attached_list.set_visible(hash.is_none() && all > 0);
+        // Each disk looked at once (a disk known by its path is away when
+        // its folder is).
+        let attached: HashMap<i64, bool> = self.state.borrow().volumes.iter().map(|v| (v.vol.id, v.root.as_ref().is_some_and(|r| r.is_dir()))).collect();
+        let now = |s: &db::DupeSet| dupes::trashable_now(s.copies.iter().map(|e| e.volume_id), |v| attached.get(&v).copied().unwrap_or(false));
+        let sets: Vec<db::DupeSet> = if only { sets.into_iter().filter(|s| now(s) > 0).collect() } else { sets };
+        let waste = |s: &db::DupeSet| s.copies[0].size * (if only { now(s) } else { s.copies.len() - 1 }) as i64;
+        let total_waste: i64 = sets.iter().map(waste).sum();
         let count = if sets.len() == 1 { "1 set".to_string() } else { format!("{} sets", digits(sets.len() as i64)) };
         if self.state.borrow().mode == Mode::Dupes {
             self.br.title.set_title("Identical Files");
-            self.br.title.set_subtitle(&if sets.is_empty() { "Nothing to review".to_string() } else { format!("{count} · {} taken by extra copies", glib::format_size(total_waste.max(0) as u64)) });
+            self.br.title.set_subtitle(&if all == 0 {
+                "Nothing to review".to_string()
+            } else if only && sets.is_empty() {
+                format!("None of {} to trash in attached locations", if all == 1 { "1 set".to_string() } else { format!("{} sets", digits(all as i64)) })
+            } else if only {
+                format!("{} of {} sets · {} taken by extra copies in attached locations", digits(sets.len() as i64), digits(all as i64), glib::format_size(total_waste.max(0) as u64))
+            } else {
+                format!("{count} · {} taken by extra copies", glib::format_size(total_waste.max(0) as u64))
+            });
         }
-        w.root.set_visible_child_name(if sets.is_empty() { "empty" } else { "sets" });
+        w.root.set_visible_child_name(if all == 0 { "empty" } else { "sets" });
         w.summary.set_label(if hash.is_some() {
             "The copies of one file. Keep one; the others go to the Trash."
         } else {
-            "Copies on other disks count too; ignore a set that is a backup on purpose."
+            "Copies in other locations count too; ignore a set that is a backup on purpose."
         });
         w.show_all.set_visible(hash.is_some());
         let shown: Vec<db::DupeSet> = sets.iter().take(PAGE).cloned().collect();
         w.all_box.set_visible(hash.is_none() && shown.len() > 1);
-        let extra: usize = shown.iter().map(|s| s.copies.len() - 1).sum();
+        // The button acts on attached disks only: when copies shown are away,
+        // its label and the line under it say so.
+        let is_attached = |v: i64| attached.get(&v).copied().unwrap_or(false);
+        let any_away = shown.iter().flat_map(|s| s.copies.iter()).any(|e| !is_attached(e.volume_id));
+        let extra: usize = shown.iter().map(now).sum();
         w.all_button.set_tooltip_text(Some(&format!("{} extra {} to the Trash", digits(extra as i64), if extra == 1 { "copy goes" } else { "copies go" })));
-        w.all_note.set_label(&format!("Keeps the selected copy of each of the {} sets shown and moves the others to the Trash, each checked first.", shown.len()));
+        let sets_shown = if shown.len() == 1 { "the set shown".to_string() } else { format!("each of the {} sets shown", digits(shown.len() as i64)) };
+        if !any_away {
+            w.all_button.set_label("Keep Selected…");
+            w.all_note.set_label(&format!("Keeps the selected copy of {sets_shown} and moves the others to the Trash, each checked first."));
+        } else {
+            w.all_button.set_label("Keep Selected in Attached Locations…");
+            w.all_note.set_label(&format!(
+                "Keeps the selected copy of {sets_shown} and moves the other copies in attached locations to the Trash, each checked first. Copies in locations that are not attached are skipped."
+            ));
+        }
         let more = sets.len().saturating_sub(PAGE);
-        w.more.set_visible(more > 0);
-        w.more.set_label(&format!("{} more {} shown once these are done.", digits(more as i64), if more == 1 { "set is" } else { "sets are" }));
+        if only && sets.is_empty() && all > 0 {
+            w.more.set_visible(true);
+            w.more.set_label(&format!(
+                "Nothing to trash in the locations attached now: {} {} copies in locations that are not attached.",
+                digits(all as i64),
+                if all == 1 { "set has its" } else { "sets have their" }
+            ));
+        } else {
+            w.more.set_visible(more > 0);
+            w.more.set_label(&format!("{} more {} shown once these are done.", digits(more as i64), if more == 1 { "set is" } else { "sets are" }));
+        }
 
         // The sets gone (or changed: a copy more or less) leave.
         let ids = |s: &db::DupeSet| s.copies.iter().map(|e| e.id).collect::<Vec<_>>();
@@ -485,7 +550,7 @@ impl App {
                 .unwrap_or_default();
             let row = adw::ActionRow::builder()
                 .title(glib::markup_escape_text(&format!("{place} › {}", e.name)))
-                .subtitle(format!("{date} · {}", if attached { "attached" } else { "disk not attached" }))
+                .subtitle(format!("{date} · {}", if attached { "attached" } else { "location not attached" }))
                 .build();
             let check = gtk::CheckButton::builder().active(i == oldest).valign(gtk::Align::Center).tooltip_text("Keep this copy").build();
             if let Some(l) = &leader {
@@ -582,14 +647,22 @@ impl App {
         } else {
             "Each is checked first: one changed since the last scan is compared byte for byte with it, and left alone if it differs."
         };
+        let acting = chosen.len() - skipped;
         let mut body = format!(
-            "{} in {} go to the Trash, {}. In each set the copy selected there stays. {check}",
+            "{} in {} {} to the Trash, {}. In each set the copy selected there stays. {check}",
             if copies == 1 { "1 copy".to_string() } else { format!("{} copies", digits(copies as i64)) },
-            if chosen.len() == 1 { "1 set".to_string() } else { format!("{} sets", digits(chosen.len() as i64)) },
+            if acting == 1 { "1 set".to_string() } else { format!("{} sets", digits(acting as i64)) },
+            if copies == 1 { "goes" } else { "go" },
             glib::format_size(bytes as u64)
         );
-        if skipped > 0 {
-            body += &format!(" {} skipped: their other copies are on disks that are not attached.", if skipped == 1 { "1 set is".to_string() } else { format!("{} sets are", digits(skipped as i64)) });
+        // The copies on disks away are skipped.
+        let stay: usize = chosen.iter().map(|(set, keep)| set.copies.iter().enumerate().filter(|(i, e)| i != keep && !attached(e.volume_id)).count()).sum();
+        if stay > 0 {
+            body += &format!(
+                " {} in locations that are not attached {} skipped.",
+                if stay == 1 { "1 copy".to_string() } else { format!("{} copies", digits(stay as i64)) },
+                if stay == 1 { "is" } else { "are" }
+            );
         }
         self.confirm("Keep the Selected Copies?", &body, "Trash the Others", move |app| {
             started();
@@ -654,7 +727,7 @@ impl App {
             }
         }
         if jobs.is_empty() {
-            self.toast("The other copies are on disks that are not attached");
+            self.toast("The other copies are in locations that are not attached");
             return;
         }
         let again = (chosen.clone(), permanently);
@@ -724,7 +797,7 @@ impl App {
                     app.toast("Stopped: the copies already trashed stay in the Trash");
                 }
                 if away > 0 {
-                    app.toast(&if away == 1 { "1 copy stays: its disk is not attached".to_string() } else { format!("{away} copies stay: their disks are not attached") });
+                    app.toast(&if away == 1 { "1 copy stays: its location is not attached".to_string() } else { format!("{away} copies stay: their locations are not attached") });
                 }
             },
         );

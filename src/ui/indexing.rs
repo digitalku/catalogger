@@ -117,8 +117,8 @@ impl App {
         names.sort_unstable();
         names.dedup();
         let every = gtk::CheckButton::with_label(&match names.as_slice() {
-            [one] => format!("Every folder named “{one}” on this disk"),
-            _ => "Every folder with these names on its disk".to_string(),
+            [one] => format!("Every folder named “{one}” in this location"),
+            _ => "Every folder with these names in its location".to_string(),
         });
         every.set_group(Some(&only));
         only.set_active(true);
@@ -213,7 +213,7 @@ impl App {
                 app.toast(&match offline.as_slice() {
                     [] => format!("{what} indexed again"),
                     [disk] => format!("{what} included. Contents are indexed at the next scan of “{disk}”."),
-                    _ => format!("{what} included. Contents are indexed at the next scan of their disks."),
+                    _ => format!("{what} included. Contents are indexed at the next scan of their locations."),
                 });
             },
         );
@@ -227,7 +227,7 @@ impl App {
         } else {
             format!(
                 "It matches {pattern}, set {}. Removing that pattern indexes every folder it matches, so change it in the exclude settings.",
-                if every { "for every disk" } else { "for this disk" }
+                if every { "for every location" } else { "for this location" }
             )
         };
         let heading = if pattern == super::browser::HIDDEN_RULE { format!("“{}” Is a Hidden Folder", row.name) } else { format!("“{}” Is Excluded by a Pattern", row.name) };

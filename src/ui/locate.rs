@@ -60,7 +60,7 @@ impl App {
             } else if let Some((v, _)) = above.filter(|(v, _)| v.id != volume_id) {
                 Some(format!("That folder is part of “{}”, which is in the catalog.", v.name))
             } else {
-                below.into_iter().find(|(v, _)| v.id != volume_id).map(|(v, _)| format!("That folder holds “{}”, which is in the catalog as a disk of its own.", v.name))
+                below.into_iter().find(|(v, _)| v.id != volume_id).map(|(v, _)| format!("That folder holds “{}”, which is in the catalog as a location of its own.", v.name))
             }
         };
         if let Some(why) = clash {
@@ -94,7 +94,7 @@ impl App {
         let body = if good {
             format!("{found} of {total} {what}. This looks like “{}”.\n\n{}", vol.name, id.path.display())
         } else {
-            format!("Only {found} of {total} {what}. This may be another disk.\n\n{}", id.path.display())
+            format!("Only {found} of {total} {what}. This may be another location.\n\n{}", id.path.display())
         };
         let d = adw::AlertDialog::new(Some(&format!("Find “{}” Here?", vol.name)), Some(&body));
         let ok = if good { "Use This Folder" } else { "Use It Anyway" };

@@ -102,6 +102,13 @@ pub fn same_bytes_with(a: &Path, b: &Path, progress: &mut dyn FnMut(u64), cancel
     }
 }
 
+/// How many copies of a set could go to the Trash now: those on attached
+/// disks but one (the copy kept). A set with none is one nothing can be done
+/// about until a disk is attached; Attached Disks Only hides it.
+pub fn trashable_now(volumes: impl IntoIterator<Item = i64>, attached: impl Fn(i64) -> bool) -> usize {
+    volumes.into_iter().filter(|v| attached(*v)).count().saturating_sub(1)
+}
+
 /// True when two files have the same bytes, read now.
 #[cfg(test)]
 pub fn same_bytes(a: &Path, b: &Path) -> std::io::Result<bool> {
@@ -273,5 +280,15 @@ mod tests {
         fs::remove_file(disk.join("x2.bin")).unwrap();
         scan(v, &disk, true);
         assert_eq!(db::open_dupe_count(&conn), 1);
+    }
+
+    #[test]
+    fn copies_trashable_with_the_disks_attached() {
+        let attached = |v: i64| v == 1 || v == 2;
+        // Three copies, of which none, one, two and three on attached disks.
+        assert_eq!(trashable_now([3, 4, 4], attached), 0);
+        assert_eq!(trashable_now([1, 3, 4], attached), 0);
+        assert_eq!(trashable_now([1, 2, 3], attached), 1);
+        assert_eq!(trashable_now([1, 1, 2], attached), 2);
     }
 }

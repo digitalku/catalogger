@@ -172,7 +172,7 @@ impl App {
             let b = gtk::Box::builder().spacing(10).css_classes(["volume-row"]).build();
             b.append(&gtk::Label::builder().label(stars(n)).xalign(0.0).hexpand(true).css_classes(["rating-stars"]).build());
             b.append(&gtk::Label::builder().label(super::sidebar::group_digits(count)).css_classes(["dim-label", "caption"]).build());
-            let row = gtk::ListBoxRow::builder().child(&b).name(n.to_string()).tooltip_text(format!("Items with {} (every disk)", stars_words(n))).build();
+            let row = gtk::ListBoxRow::builder().child(&b).name(n.to_string()).tooltip_text(format!("Items with {} (every location)", stars_words(n))).build();
             row.update_property(&[gtk::accessible::Property::Label(&format!("{}, {count}", stars_words(n)))]);
             list.append(&row);
             if chosen.as_deref() == Some(n.to_string().as_str()) {

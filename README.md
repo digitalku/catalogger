@@ -17,7 +17,9 @@ even when the disk sits in a drawer. Files open once their disk is attached.
   the views for folders and for search, the zoom of each view, the list
   columns and their widths, the inspector, hidden files, folder covers,
   Search In and the open tabs. It looks the same on another computer.
-- **Any disk or folder** can be added. Disks are recognised by their filesystem
+- **Any disk or folder** can be added: each is a **location** in the
+  sidebar (Add Location…, Ctrl+D), shown with a folder icon when it is a
+  folder and a disk icon when it is a whole disk. Disks are recognised by their filesystem
   UUID, so a USB disk is found wherever it is mounted, on any machine. Network
   mounts are recognised by their type and source (`cifs://nas/share`), and a
   filesystem with no UUID (tmpfs, say) by its path.
@@ -78,7 +80,7 @@ even when the disk sits in a drawer. Files open once their disk is attached.
   inside `Pajak` (and `kos` files in it), right after the exact matches;
   `-arsip` leaves out what is inside a folder `Arsip`. Results show the
   matching words in bold; in the grid the line under a name says where it
-  is, in the list **Location** is the second column; an item on a disk
+  is, in the list **Folder** is the second column; an item in a location
   that is not attached has a drive emblem; one found by a tag says which.
   Search results keep a view of their own: a list for search while folders
   stay a grid (or the other way), switched with the view button while
@@ -93,7 +95,9 @@ even when the disk sits in a drawer. Files open once their disk is attached.
   beside the scope ticks several tags at once: **All** finds only items
   with every ticked tag (`tag:liburan tag:kerja`), **Any** items with one of
   them (`(tag:liburan OR tag:kerja)`). A search field at the top of its
-  menu finds a tag; Enter ticks the first one found. It reads the query, so tags typed by
+  menu finds a tag; Enter ticks the first one found. With **This Location**
+  or **This Folder**, it lists only the tags found there, with their counts
+  there (a ticked tag stays, with 0). It reads the query, so tags typed by
   hand show ticked, and it rewrites only the tag part of it; the rule is
   remembered. A query with a
   mistake (`tga:bali`, an open quote) is not searched: a line under the field
@@ -246,7 +250,7 @@ even when the disk sits in a drawer. Files open once their disk is attached.
   items the folders hold and how many have tags, notes, ratings or
   sources, which are lost with them.
 - **Copy Path** sits beside Cut and Copy in an item's menu, as a button
-  beside the inspector's Location, in the folder menu and the menu of the
+  beside the inspector's Folder, in the folder menu and the menu of the
   empty space (the open folder's path), and in a right-click menu on the
   path bar's folders (with Open in New Tab and Show in Files). Ctrl+Shift+C
   copies the selected items' paths, or the open folder's with nothing
@@ -271,7 +275,7 @@ even when the disk sits in a drawer. Files open once their disk is attached.
   Catalogger are caught up with in two ways: every folder of an attached disk is
   compared with the disk when it is opened (new, changed and removed files are
   recorded; changed subfolders are rescanned), and **Update This Folder** (F5) or
-  **Scan Disk** rescans a folder or a whole disk.
+  **Scan Location** rescans a folder or a whole location.
 - **Identical files** are found at the end of each scan, in the scan's own
   progress: files sharing a size (picked from the catalog) are compared by a
   quick fingerprint, then by their whole contents (BLAKE3). The result is kept
@@ -282,10 +286,15 @@ even when the disk sits in a drawer. Files open once their disk is attached.
   leaves it, and Back from a folder opened with Show in Folder comes back
   to it where it was): keep one copy (the one modified longest ago is chosen
   until you pick another) and trash the others (each checked first: one changed since the last scan, by size, date or inode, is compared byte for byte with the kept copy and left alone if it differs; unchanged ones are not read again), or ignore a set (until a further copy appears). Files with
-  copies carry a small mark; **Show Identical Copies** in the item menu.
+  copies carry a small mark; **Show Identical Copies** in the item menu,
+  and the inspector lists the other copies under the details, before tags.
   Preferences: smallest file checked (1 MB), and Compare Every Copy Before Trashing (off; slower, reads every copy). Copies on network disks are always compared. Only copies on attached disks
   can be trashed: when the others are all away, the button says which disk to
-  attach. The page opens at once and fills in as the sets are read. It
+  attach. **Attached Locations Only** at the top of the page (kept per catalog)
+  shows only the sets with a copy to trash on the disks attached now, and
+  follows disks as they come and go. With copies on disks away, the
+  all-sets button reads **Keep Selected in Attached Locations…**: the copies
+  in locations that are not attached are skipped. The page opens at once and fills in as the sets are read. It
   follows changes in place: after Keep Selected on a set far down, the
   sets below move up and the view stays where it was.
 - **Inspector** (Ctrl+I, or the button at the right of the header): a pane

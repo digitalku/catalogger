@@ -32,6 +32,9 @@ pub struct Config {
     /// How tags ticked in the search bar's Tags menu are joined while fewer
     /// than two say it: Any (true) or All.
     pub tag_rule_any: bool,
+    /// Identical Files shows only the sets it can act on now: two copies or
+    /// more on attached disks.
+    pub dupes_attached_only: bool,
     /// Zoom levels (`ui::zoom`): grid 0–5, list 0–3.
     pub grid_zoom: u32,
     pub list_zoom: u32,
@@ -112,6 +115,7 @@ impl Default for Config {
             search_in: 0,
             search_while_typing: true,
             tag_rule_any: false,
+            dupes_attached_only: false,
             grid_zoom: 1,
             list_zoom: 2,
             zoom_rev: 1,
@@ -173,16 +177,17 @@ impl Config {
     /// Takes what all windows share from `other` (saved by another window):
     /// recent catalogs, saved tabs, backup folders, chosen apps and Search
     /// While Typing. What belongs to this window's catalog (views, zoom,
-    /// columns, inspector, hidden files, covers, Search In, the Tags rule)
+    /// columns, inspector, hidden files, covers, Search In, the Tags rule,
+    /// Identical Files' Attached Disks Only)
     /// and its size stay its own.
     pub fn adopt(&mut self, other: &Config) {
         let keep = (
             (self.view.clone(), self.search_view.clone(), self.width, self.height, self.inspector, self.grid_zoom, self.list_zoom),
-            (self.show_hidden, self.columns.clone(), self.column_widths.clone(), self.folder_covers, self.search_in, self.tag_rule_any),
+            (self.show_hidden, self.columns.clone(), self.column_widths.clone(), self.folder_covers, self.search_in, self.tag_rule_any, self.dupes_attached_only),
             (self.catalog.clone(), self.tabs.clone()),
         );
         *self = other.clone();
-        ((self.view, self.search_view, self.width, self.height, self.inspector, self.grid_zoom, self.list_zoom), (self.show_hidden, self.columns, self.column_widths, self.folder_covers, self.search_in, self.tag_rule_any), (self.catalog, _)) = keep.clone();
+        ((self.view, self.search_view, self.width, self.height, self.inspector, self.grid_zoom, self.list_zoom), (self.show_hidden, self.columns, self.column_widths, self.folder_covers, self.search_in, self.tag_rule_any, self.dupes_attached_only), (self.catalog, _)) = keep.clone();
         // This window's own catalog's tabs are its own; the others' come
         // from the other window.
         if let Some(c) = &keep.2.0 {

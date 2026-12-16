@@ -59,12 +59,12 @@ fn progress_box() -> ProgressBox {
 pub fn build() -> Widgets {
     let title = adw::WindowTitle::new("Catalogger", "");
     let header = adw::HeaderBar::builder().title_widget(&title).build();
-    let add = gtk::Button::builder().icon_name("list-add-symbolic").tooltip_text("Add Disk…").action_name("win.add-disk").build();
+    let add = gtk::Button::builder().icon_name("list-add-symbolic").tooltip_text("Add Location…").action_name("win.add-disk").build();
     header.pack_start(&add);
     let menu = gio::Menu::new();
     let s1 = gio::Menu::new();
-    s1.append(Some("Add Disk…"), Some("win.add-disk"));
-    s1.append(Some("Scan All Attached Disks"), Some("win.scan-all"));
+    s1.append(Some("Add Location…"), Some("win.add-disk"));
+    s1.append(Some("Scan All Attached Locations"), Some("win.scan-all"));
     menu.append_section(None, &s1);
     let s2 = gio::Menu::new();
     s2.append(Some("New Window"), Some("app.new-window"));
@@ -119,14 +119,25 @@ pub fn build() -> Widgets {
     Widgets { root, title, list, dupe_list, dupe_count, tags_row_list, tags_count, ratings_heading, ratings_list, scan, thumbs, op }
 }
 
-fn volume_icon(v: &VolumeState) -> &'static str {
-    match v.vol.fs_uuid.as_deref() {
-        Some(u) if u.contains("://") => "folder-remote-symbolic",
-        _ if v.vol.last_path.starts_with("/media/") || v.vol.last_path.starts_with("/run/media/") => {
-            "drive-removable-media-symbolic"
-        }
-        _ => "drive-harddisk-symbolic",
+/// A location's icon, by what it is: a network folder, a folder, or a whole
+/// disk (removable when mounted under /media).
+pub(super) fn location_icon(vol: &crate::db::Volume) -> &'static str {
+    location_icon_for(vol.fs_uuid.as_deref(), &vol.root_rel, &vol.last_path)
+}
+
+/// A folder when its path in the filesystem (`root_rel`) is not the
+/// filesystem's root and ends as the folder added; a disk mounted from a
+/// subvolume (`/@data` at /media/x/Data) is still the whole disk.
+fn location_icon_for(fs_uuid: Option<&str>, root_rel: &str, last_path: &str) -> &'static str {
+    let last = |p: &str| p.trim_end_matches('/').rsplit('/').next().unwrap_or("").to_string();
+    if fs_uuid.is_some_and(|u| u.contains("://")) {
+        return "folder-remote-symbolic";
     }
+    let inner = root_rel.trim_matches('/');
+    if !inner.is_empty() && last(root_rel) == last(last_path) {
+        return "folder-symbolic";
+    }
+    if last_path.starts_with("/media/") || last_path.starts_with("/run/media/") { "drive-removable-media-symbolic" } else { "drive-harddisk-symbolic" }
 }
 
 pub fn volume_detail(v: &VolumeState) -> String {
@@ -247,7 +258,9 @@ impl App {
     pub fn rebuild_sidebar(self: &Rc<Self>) {
         let (volumes, selected, scanning) = {
             let st = self.state.borrow();
+            // The Tags and Identical Files pages have their own row selected.
             let sel = match &st.location {
+                _ if matches!(st.mode, super::Mode::Tags | super::Mode::Dupes) => None,
                 Location::Folder { volume_id, .. } => Some(*volume_id),
                 Location::Nothing => None,
             };
@@ -260,7 +273,7 @@ impl App {
             list.remove(&child);
         }
         for v in &volumes {
-            let icon = gtk::Image::from_icon_name(volume_icon(v));
+            let icon = gtk::Image::from_icon_name(location_icon(&v.vol));
             let name = gtk::Label::builder()
                 .label(&v.vol.name)
                 .xalign(0.0)
@@ -290,7 +303,7 @@ impl App {
             };
             let s1 = gio::Menu::new();
             s1.append_item(&item("Open in New Tab", "win.volume-new-tab"));
-            s1.append_item(&item("Scan Disk", "win.volume-scan"));
+            s1.append_item(&item("Scan Location", "win.volume-scan"));
             // An action that is never enabled greys the entry out for a disk that is away.
             s1.append_item(&item("Make All Thumbnails", if v.root.is_some() { "win.volume-thumbs" } else { "win.unavailable" }));
             s1.append_item(&item("Properties", "win.volume-properties"));
@@ -307,7 +320,7 @@ impl App {
                 .menu_model(&menu)
                 .valign(gtk::Align::Center)
                 .css_classes(["flat", "circular"])
-                .tooltip_text("Disk Menu")
+                .tooltip_text("Location Menu")
                 .build();
             rowbox.append(&more);
             let row = gtk::ListBoxRow::builder().child(&rowbox).build();
@@ -344,5 +357,22 @@ impl App {
             }
         }
         self.state.borrow_mut().rebuilding = false;
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::location_icon_for as icon;
+
+    #[test]
+    fn locations_look_like_what_they_are() {
+        assert_eq!(icon(Some("u"), "/", "/"), "drive-harddisk-symbolic");
+        assert_eq!(icon(Some("u"), "/", "/media/me/USB"), "drive-removable-media-symbolic");
+        assert_eq!(icon(Some("u"), "/@data", "/media/me/Data"), "drive-removable-media-symbolic", "a subvolume mounted is the disk");
+        assert_eq!(icon(Some("u"), "/home/me/Inbox", "/home/me/Inbox"), "folder-symbolic");
+        assert_eq!(icon(Some("u"), "/@home/me/Inbox", "/home/me/Inbox"), "folder-symbolic");
+        assert_eq!(icon(Some("u"), "/Photos", "/media/me/USB/Photos"), "folder-symbolic", "a folder on a USB disk");
+        assert_eq!(icon(None, "/srv/x", "/srv/x"), "folder-symbolic", "known by its path");
+        assert_eq!(icon(Some("smb://nas/share"), "/", "/run/user/1000/gvfs/x"), "folder-remote-symbolic");
     }
 }

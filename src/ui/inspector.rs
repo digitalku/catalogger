@@ -123,7 +123,7 @@ pub fn build() -> Widgets {
     let size_row = row("Size");
     let items_row = row("Contains");
     let modified_row = row("Modified");
-    let location_row = row("Location");
+    let location_row = row("Folder");
     let reveal_button = gtk::Button::builder()
         .icon_name("folder-open-symbolic")
         .tooltip_text("Show in Folder")
@@ -142,7 +142,7 @@ pub fn build() -> Widgets {
             .css_classes(["flat"])
             .build(),
     );
-    let disk_row = row("Disk");
+    let disk_row = row("Location");
     let opens_row = row("Open");
     let excluded_row = row("Not Indexed");
     let protected_row = row("Protected");
@@ -218,11 +218,13 @@ pub fn build() -> Widgets {
         .build();
     body.append(&head);
     body.append(&details);
+    // The other copies right after the details, before tags (the owner's
+    // choice, 2026-12-16).
+    body.append(&copies_group);
     body.append(&tags_group);
     body.append(&notes_group);
     let source = super::sources::build();
     body.append(&source.group);
-    body.append(&copies_group);
     let root = gtk::ScrolledWindow::builder().hscrollbar_policy(gtk::PolicyType::Never).child(&body).css_classes(["inspector"]).build();
 
     Widgets {

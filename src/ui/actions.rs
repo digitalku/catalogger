@@ -53,7 +53,7 @@ impl App {
         self.action("scan-all", |app| {
             let ids: Vec<i64> = app.state.borrow().volumes.iter().filter(|v| v.root.is_some()).map(|v| v.vol.id).collect();
             if ids.is_empty() {
-                app.toast("No disk of this catalog is attached");
+                app.toast("No location of this catalog is attached");
             }
             for id in ids {
                 app.queue_scan(id, String::new());
@@ -203,7 +203,7 @@ impl App {
         self.action("cut", |app| app.to_clipboard(true));
         self.action("paste", |app| {
             let Some(dest) = app.current_target() else {
-                app.toast("Open a folder on an attached disk to paste into");
+                app.toast("Open a folder in an attached location to paste into");
                 return;
             };
             // Catalogger's own Copy/Cut, or files another app copied (`clipboard.rs`).
@@ -315,7 +315,7 @@ impl App {
         let mut paths = Vec::new();
         for r in self.selected_rows() {
             let Some(root) = self.volume(r.volume_id).and_then(|v| v.root) else {
-                self.toast("Only files on an attached disk can be copied or moved");
+                self.toast("Only files in an attached location can be copied or moved");
                 return;
             };
             paths.push(ops::abs_path(&root, &r.rel));
@@ -464,7 +464,7 @@ impl App {
         t.connect_button_clicked(move |_| {
             let Some(app) = weak.upgrade() else { return };
             let (Some(cat), Some(root)) = (app.catalog_dir(), app.volume(volume_id).and_then(|v| v.root)) else {
-                app.toast("The disk is not attached: restore the items from the Trash in Files");
+                app.toast("The location is not attached: restore the items from the Trash in Files");
                 return;
             };
             let (rels, since) = (rels.clone(), since.clone());

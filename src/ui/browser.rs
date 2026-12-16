@@ -88,8 +88,8 @@ impl ExcludeRules {
     pub fn reason(&self, name: &str, rel: &str) -> String {
         match self.matching(name, rel) {
             Some((HIDDEN_RULE, _)) => "Not indexed: a hidden folder (Exclude Hidden Folders, in Preferences)".into(),
-            Some((p, true)) => format!("Not indexed: matches {p} (every disk)"),
-            Some((p, false)) => format!("Not indexed: matches {p} (this disk)"),
+            Some((p, true)) => format!("Not indexed: matches {p} (every location)"),
+            Some((p, false)) => format!("Not indexed: matches {p} (this location)"),
             None => "Not indexed: no pattern matches it any more. Update the folder above to index it.".into(),
         }
     }
@@ -326,7 +326,7 @@ pub fn build(config: &Config) -> Widgets {
         .search_delay(1000)
         .hexpand(true)
         .build();
-    let search_scope = gtk::DropDown::from_strings(&["All Disks", "This Disk", "This Folder"]);
+    let search_scope = gtk::DropDown::from_strings(&["All Locations", "This Location", "This Folder"]);
     search_scope.set_tooltip_text(Some("Where to search"));
     let search_spinner = adw::Spinner::builder().visible(false).tooltip_text("Searching…").build();
     let sbox = gtk::Box::builder().spacing(6).build();
@@ -385,7 +385,9 @@ pub fn build(config: &Config) -> Widgets {
     let grid = gtk::GridView::builder().model(&grid_sel).max_columns(30).min_columns(1).enable_rubberband(true).build();
     let list = gtk::ColumnView::builder().model(&selection).enable_rubberband(true).show_row_separators(false).build();
     list.add_css_class("data-table");
-    let location_col = gtk::ColumnViewColumn::builder().title("Location").resizable(true).expand(true).visible(false).build();
+    // Where each item is: "Folder" in search results and subfolder contents
+    // (its saved width keeps the key "Location", `columns.rs`).
+    let location_col = gtk::ColumnViewColumn::builder().title("Folder").resizable(true).expand(true).visible(false).build();
 
     let grid_scroller = gtk::ScrolledWindow::builder().child(&grid).vexpand(true).build();
     let list_scroller = gtk::ScrolledWindow::builder().child(&list).vexpand(true).build();
@@ -1509,9 +1511,9 @@ impl App {
             if has_catalog {
                 self.show_status(
                     "drive-harddisk-symbolic",
-                    "No Disks Yet",
+                    "No Locations Yet",
                     "Add a disk, or any folder, to catalog it. Its files stay searchable when it is not attached.",
-                    Some(("Add Disk…", "win.add-disk")),
+                    Some(("Add Location…", "win.add-disk")),
                 );
             }
             self.update_actions();
@@ -1576,8 +1578,8 @@ impl App {
             let name = &e.name;
             match m {
                 Some((p, true)) if p == HIDDEN_RULE => format!("“{name}” is not indexed: it is a hidden folder, and Exclude Hidden Folders is on."),
-                Some((p, true)) => format!("“{name}” is not indexed: it matches {p}, excluded on every disk."),
-                Some((p, false)) => format!("“{name}” is not indexed: it matches {p}, excluded on this disk."),
+                Some((p, true)) => format!("“{name}” is not indexed: it matches {p}, excluded in every location."),
+                Some((p, false)) => format!("“{name}” is not indexed: it matches {p}, excluded in this location."),
                 None => format!("“{name}” is not indexed, though no pattern matches it any more."),
             }
         });
@@ -1612,7 +1614,7 @@ impl App {
                     app.set_rows(rows);
                     app.fit_columns();
                     if vs.root.is_none() {
-                        app.br.banner.set_title("This disk is not attached. You are browsing the catalog; files open once it is attached.");
+                        app.br.banner.set_title("This location is not attached. You are browsing the catalog; files open once it is attached.");
                         // Attached but not found (formatted again, moved): Locate.
                         app.br.banner.set_button_label(Some("Locate…"));
                         app.br.banner.set_action_target_value(Some(&volume_id.to_variant()));
@@ -1738,14 +1740,14 @@ impl App {
                 self.show_status(
                     "folder-saved-search-symbolic",
                     "Scanning…",
-                    "The files appear here when the scan is done. Its progress is below the list of disks.",
+                    "The files appear here when the scan is done. Its progress is below the list of locations.",
                     None,
                 );
             } else if vs.root.is_some() {
-                self.show_status("drive-harddisk-symbolic", "Not Scanned Yet", "Scan the disk to add its files to the catalog.", Some(("Scan Disk", "win.scan-current")));
+                self.show_status(super::sidebar::location_icon(&vs.vol), "Not Scanned Yet", "Scan it to add its files to the catalog.", Some(("Scan Location", "win.scan-current")));
             } else {
                 self.show_status(
-                    "drive-harddisk-symbolic",
+                    super::sidebar::location_icon(&vs.vol),
                     "Not Scanned Yet",
                     &format!("Attach “{}” to scan it.", vs.vol.name),
                     None,
@@ -1918,10 +1920,10 @@ impl App {
             let Some(p) = usize::try_from(i).ok().and_then(|u| st.history.get(u)) else { break };
             let label = match &p.kind {
                 PlaceKind::Folder(Location::Folder { volume_id, rel }) => {
-                    let v = st.volumes.iter().find(|v| v.vol.id == *volume_id).map(|v| v.vol.name.clone()).unwrap_or_else(|| "Removed disk".into());
+                    let v = st.volumes.iter().find(|v| v.vol.id == *volume_id).map(|v| v.vol.name.clone()).unwrap_or_else(|| "Removed location".into());
                     if rel.is_empty() { v } else { format!("{v} › {}", rel.replace('/', " › ")) }
                 }
-                PlaceKind::Folder(Location::Nothing) => "No disk".into(),
+                PlaceKind::Folder(Location::Nothing) => "No location".into(),
                 PlaceKind::Search { query, .. } => format!("Search “{query}”"),
                 PlaceKind::Tags { .. } => "Tags".into(),
                 PlaceKind::Dupes { .. } => "Identical Files".into(),
@@ -1956,7 +1958,7 @@ impl App {
             }
             let content = gtk::Box::builder().spacing(6).build();
             if i == 0 {
-                content.append(&gtk::Image::from_icon_name(if vs.root.is_some() { "drive-harddisk-symbolic" } else { "action-unavailable-symbolic" }));
+                content.append(&gtk::Image::from_icon_name(if vs.root.is_some() { super::sidebar::location_icon(&vs.vol) } else { "action-unavailable-symbolic" }));
             }
             content.append(&gtk::Label::builder().label(&name).css_classes(if i == last { vec!["heading"] } else { vec![] }).build());
             if let Some(x) = excluded
@@ -2114,6 +2116,8 @@ impl App {
             return;
         }
         if self.state.borrow().mode == Mode::Dupes {
+            // A disk known by its path comes and goes without a mount.
+            self.refresh_volumes();
             self.refresh_dupe_count();
             return;
         }
@@ -2282,7 +2286,7 @@ impl App {
         if full {
             self.count_search(count_args, format!("{first} {}", digits(n as i64)), what);
         }
-        self.br.location_col.set_title(Some("Location"));
+        self.br.location_col.set_title(Some("Folder"));
         self.br.location_col.set_visible(true);
         self.set_rows(rows);
         self.fit_columns();

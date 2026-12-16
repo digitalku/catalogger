@@ -5,7 +5,10 @@ changes something.
 
 ## Where it stands
 
-Version 1.0.0, released 2026-12-16 on the Digitalku remote (tag `v1.0.0`,
+Version 1.1.0, tagged 2026-12-16 (`v1.1.0`): locations instead of disks
+with their icons, the Tags menu following the scope, Attached Locations
+Only and the clearer all-sets button in Identical Files, identical copies
+before tags in the inspector. Before it 1.0.0, released 2026-12-16 on the Digitalku remote (tag `v1.0.0`,
 commit `91ecd24`, pushed; stable `78b28c7d…`, 4.0 MB download):
 search by relevance, per-catalog settings, the Identical Files page, bigger
 grid sizes and a compact list, Open Catalog in a new window, items gone kept

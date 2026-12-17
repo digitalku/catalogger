@@ -16,6 +16,25 @@ use std::sync::atomic::{AtomicBool, Ordering};
 
 const BLOCK: u64 = 64 * 1024;
 
+/// The smallest file checked when none is set: 1 MB.
+pub const DEFAULT_MIN_KB: i64 = 1024;
+
+/// The smallest file checked, in KB, as Preferences sets it: `dupes_min_kb`,
+/// else the older `dupes_min_mb` (whole MB, up to 1.3.1) in KB, else 1 MB.
+pub fn min_kb(conn: &Connection) -> i64 {
+    let get = |key| db::meta_get(conn, key).and_then(|v| v.parse::<i64>().ok());
+    get("dupes_min_kb")
+        .or_else(|| get("dupes_min_mb").map(|mb| mb.saturating_mul(1024)))
+        .unwrap_or(DEFAULT_MIN_KB)
+        .max(0)
+}
+
+/// Sets the smallest file checked, in KB. The older `dupes_min_mb` is left
+/// as it was, for an older Catalogger opening the catalog.
+pub fn set_min_kb(conn: &Connection, kb: i64) -> rusqlite::Result<()> {
+    db::meta_set(conn, "dupes_min_kb", &kb.max(0).to_string())
+}
+
 /// A hash of the first, middle and last 64 KiB (the whole of a small file).
 pub fn quick_hash(path: &Path, size: u64) -> std::io::Result<Vec<u8>> {
     let mut f = File::open(path)?;
@@ -280,6 +299,72 @@ mod tests {
         fs::remove_file(disk.join("x2.bin")).unwrap();
         scan(v, &disk, true);
         assert_eq!(db::open_dupe_count(&conn), 1);
+    }
+
+    #[test]
+    fn smallest_file_checked_in_kb_reads_the_older_mb() {
+        let tmp = tempfile::tempdir().unwrap();
+        let cat = CatalogDir::create(&tmp.path().join("cat")).unwrap();
+        let conn = db::open(&cat.db_path()).unwrap();
+        assert_eq!(min_kb(&conn), 1024);
+        db::meta_set(&conn, "dupes_min_mb", "5").unwrap();
+        assert_eq!(min_kb(&conn), 5120);
+        set_min_kb(&conn, 100).unwrap();
+        assert_eq!(min_kb(&conn), 100);
+        // The older key stays, for an older Catalogger.
+        assert_eq!(db::meta_get(&conn, "dupes_min_mb").as_deref(), Some("5"));
+        set_min_kb(&conn, 0).unwrap();
+        assert_eq!(min_kb(&conn), 0);
+    }
+
+    #[test]
+    fn a_limit_of_100_kb_finds_200_kb_copies_not_50_kb_ones() {
+        let tmp = tempfile::tempdir().unwrap();
+        let disk = tmp.path().join("disk");
+        fs::create_dir_all(&disk).unwrap();
+        let mid: Vec<u8> = (0..200 * 1024u32).map(|i| (i % 7) as u8).collect();
+        let small: Vec<u8> = (0..50 * 1024u32).map(|i| (i % 5) as u8).collect();
+        fs::write(disk.join("mid1.bin"), &mid).unwrap();
+        fs::write(disk.join("mid2.bin"), &mid).unwrap();
+        fs::write(disk.join("small1.bin"), &small).unwrap();
+        fs::write(disk.join("small2.bin"), &small).unwrap();
+
+        let cat = CatalogDir::create(&tmp.path().join("cat")).unwrap();
+        let conn = db::open(&cat.db_path()).unwrap();
+        let v = db::add_volume(
+            &conn,
+            &db::NewVolume {
+                name: "D".into(),
+                fs_uuid: None,
+                fs_label: None,
+                fs_type: None,
+                capacity: 0,
+                root_rel: "/".into(),
+                last_path: disk.to_string_lossy().into(),
+            },
+        )
+        .unwrap();
+        let (tx, _rx) = async_channel::unbounded();
+        let scan = || {
+            let job = ScanJob {
+                catalog: cat.clone(),
+                volume_id: v,
+                root: disk.clone(),
+                sub: String::new(),
+                cancel: Arc::default(),
+                dupes: Some(HashMap::from([(v, disk.clone())])),
+            };
+            scanner::run(&job, &tx).unwrap()
+        };
+
+        // At the default 1 MB, neither pair is checked.
+        assert_eq!(scan().dupes_opened, 0);
+        set_min_kb(&conn, 100).unwrap();
+        assert_eq!(scan().dupes_opened, 1);
+        let sets = db::dupe_sets(&conn, None).unwrap();
+        let mut names: Vec<String> = sets[0].copies.iter().map(|e| e.path.clone()).collect();
+        names.sort();
+        assert_eq!(names, vec!["mid1.bin", "mid2.bin"]);
     }
 
     #[test]

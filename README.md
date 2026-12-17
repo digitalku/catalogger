@@ -297,7 +297,7 @@ even when the disk sits in a drawer. Files open once their disk is attached.
   until you pick another) and trash the others (each checked first: one changed since the last scan, by size, date or inode, is compared byte for byte with the kept copy and left alone if it differs; unchanged ones are not read again), or ignore a set (until a further copy appears). Files with
   copies carry a small mark; **Show Identical Copies** in the item menu,
   and the inspector lists the other copies under the details, before tags.
-  Preferences: smallest file checked (1 MB), and Compare Every Copy Before Trashing (off; slower, reads every copy). Copies on network disks are always compared. Only copies on attached disks
+  Preferences: smallest file checked, in KB (1024 KB = 1 MB, the default), and Compare Every Copy Before Trashing (off; slower, reads every copy). Copies on network disks are always compared. Only copies on attached disks
   can be trashed: when the others are all away, the button says which disk to
   attach. **Attached Locations Only** at the top of the page (kept per catalog)
   shows only the sets with a copy to trash on the disks attached now, and

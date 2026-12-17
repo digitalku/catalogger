@@ -59,6 +59,7 @@
 //! dialogtext:TEXT    type TEXT into the first entry (or entry row) of the alert on top
 //! roostprops:PATH     Import File Properties from PATH into the folder on screen (roost-props, temporary)
 //! combo:N          choose item N of the first combo row of the alert on top
+//! spinrow:TITLE[=N]  bring the dialog's spin row TITLE into view (setting it to N); prints it and the stored dupes limit (wait:1 after opening the dialog, or it cannot scroll yet)
 //! suggestions        print what the search field offers
 //! pathbar              print whether the path bar is shown
 //! quit                 close the window
@@ -563,6 +564,42 @@ pub fn start(app: &Rc<App>) {
                         e.set_text(arg);
                     } else if let Some(r) = extra.and_then(|c| c.first_child()).and_downcast::<adw::EntryRow>() {
                         r.set_text(arg);
+                    }
+                }
+                "spinrow" => {
+                    // A spin row of the dialog on top (Preferences), by title.
+                    let (title, value) = match arg.split_once('=') {
+                        Some((t, v)) => (t, v.parse::<f64>().ok()),
+                        None => (arg, None),
+                    };
+                    let mut stack: Vec<gtk::Widget> = app.window.visible_dialog().map(|d| d.upcast()).into_iter().collect();
+                    let mut found = None;
+                    while let Some(w) = stack.pop() {
+                        if let Some(r) = w.downcast_ref::<adw::SpinRow>().filter(|r| r.title() == title) {
+                            found = Some(r.clone());
+                            break;
+                        }
+                        let mut c = w.first_child();
+                        while let Some(x) = c {
+                            c = x.next_sibling();
+                            stack.push(x);
+                        }
+                    }
+                    match found {
+                        Some(r) => {
+                            if let Some(v) = value {
+                                r.set_value(v);
+                            }
+                            if let Some(sw) = r.ancestor(gtk::ScrolledWindow::static_type()).and_downcast::<gtk::ScrolledWindow>() {
+                                if let Some(p) = r.compute_point(&sw, &gtk::graphene::Point::new(0.0, 0.0)) {
+                                    let adj = sw.vadjustment();
+                                    adj.set_value(adj.value() + p.y() as f64 - 80.0);
+                                }
+                            }
+                            let kb = app.state.borrow().catalog.as_ref().map(|c| crate::dupes::min_kb(&c.conn));
+                            eprintln!("catalogger: spinrow {title} = {} (dupes_min_kb {kb:?})", r.value());
+                        }
+                        None => eprintln!("catalogger: spinrow {title} not found"),
                     }
                 }
                 "respond" => {

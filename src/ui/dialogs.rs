@@ -721,21 +721,20 @@ impl App {
             .title("Identical Files")
             .description("At the end of each scan, files that share a size are compared by their contents. Copies in other locations count, attached or not.")
             .build();
-        let mb = {
+        let kb = {
             let st = self.state.borrow();
-            let conn = &st.catalog.as_ref().unwrap().conn;
-            db::meta_get(conn, "dupes_min_mb").and_then(|v| v.parse::<f64>().ok()).unwrap_or(1.0)
+            crate::dupes::min_kb(&st.catalog.as_ref().unwrap().conn)
         };
         let min = adw::SpinRow::builder()
             .title("Smallest File Checked")
-            .subtitle("In MB; smaller files are left out")
-            .adjustment(&gtk::Adjustment::new(mb, 0.0, 100_000.0, 1.0, 10.0, 0.0))
+            .subtitle("In KB (1024 KB = 1 MB); smaller files are left out")
+            .adjustment(&gtk::Adjustment::new(kb as f64, 0.0, 102_400_000.0, 64.0, 1024.0, 0.0))
             .build();
         let weak = Rc::downgrade(self);
         min.connect_value_notify(move |r| {
             let Some(app) = weak.upgrade() else { return };
             if let Some(c) = &app.state.borrow().catalog {
-                let _ = db::meta_set(&c.conn, "dupes_min_mb", &(r.value() as i64).to_string());
+                let _ = crate::dupes::set_min_kb(&c.conn, r.value().round() as i64);
             }
         });
         dupes.add(&min);

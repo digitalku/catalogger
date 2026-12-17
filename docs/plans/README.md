@@ -5,6 +5,9 @@ owner says so; then move what is built into the main docs and delete the plan.
 
 Waiting for the owner's word: none.
 
+Built on 2026-12-17 after 1.3.1: Identical Files' smallest file checked in
+KB (64 KB steps, Page Up/Down 1024 KB, no MB shown beside it).
+
 Built on 2026-12-16 after 1.2.1: Import File Properties imports the files
 found and lists the rest (defaults below); then the inspector's tags: a
 chip's name searches its tag (right click: more searches), and the Add list
@@ -36,7 +39,7 @@ Each was built with the default shown; the owner may still decide otherwise.
 | Question | Built as |
 | --- | --- |
 | Backspace: parent folder or Back? | Parent folder (as before); Back is Alt+Left |
-| Duplicates: 1 MB smallest file checked? | 1 MB, adjustable in Preferences |
+| Duplicates: 1 MB smallest file checked? | 1 MB, adjustable in Preferences, in KB since 2026-12-17 |
 | Duplicates: keep "Hash Every File"? | Dropped (it would make every scan read every file) |
 | Adding a folder of a disk already in the catalog | Nothing is added; a toast, and the folder opens inside that disk |
 | Open With: a key (Ctrl+Enter)? | No key; item menu only |

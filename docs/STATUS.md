@@ -8,6 +8,10 @@ changes something.
 Version 1.3.1, released 2026-12-17 on the Digitalku remote (tag `v1.3.1`,
 commit `443af12`, pushed; stable `dd12ddfe…`, 4.2 MB download): the window no longer sticks
 after a note or source on many selected items (below).
+After it, not released yet (2026-12-17): Identical Files' Smallest File
+Checked is set in KB (default 1024 = 1 MB), so limits under 1 MB such as
+100 KB work; a catalog's old MB value is read × 1024 as KB. Checked by
+unit tests and headless (`spinrow:`); committed, not pushed.
 Before it 1.3.0, released 2026-12-17 on the Digitalku remote (tag `v1.3.0`,
 commit `a3119a0`, pushed; stable `2dfbd8df…`, 4.1 MB download): the inspector's tag field
 lists recent and matching tags, a chip's name searches its tag, and Import

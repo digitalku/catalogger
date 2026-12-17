@@ -78,7 +78,7 @@ first page). Written by nothing; the migration only builds the index (about 2 s 
   `System Volume Information`, `lost+found`.
 - More `meta` keys: `thumbs_large` (`"1"`: Large Thumbnails, made 512 px;
   Make All Thumbnails then makes again those made at 256 px from bigger
-  pictures, read from each thumbnail's header); `last_backup_at` (unix s, set by a backup); `last_cleanup_at` (Clean Up Catalog); `dupes_min_mb` (default 1); `dupes_verify_bytes` (`"1"`: Keep Selected compares every copy byte for byte, not only those changed since the scan; missing = off); `exclude_hidden` (`"1"`:
+  pictures, read from each thumbnail's header); `last_backup_at` (unix s, set by a backup); `last_cleanup_at` (Clean Up Catalog); `dupes_min_kb` (smallest file checked for identical copies, KB, default 1024; when missing, `dupes_min_mb` × 1024: the whole-MB key up to 1.3.1, left as it was for older versions); `dupes_verify_bytes` (`"1"`: Keep Selected compares every copy byte for byte, not only those changed since the scan; missing = off); `exclude_hidden` (`"1"`:
   folders whose name starts with a dot are excluded on every disk, as the
   pattern `db::HIDDEN_PATTERN` = `.*` that `patterns_for` adds; set in new
   catalogs, missing = off in older ones; `ops::set_exclude_hidden` applies a

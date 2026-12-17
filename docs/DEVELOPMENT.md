@@ -83,7 +83,9 @@ menu; run `chip.ITEM`) `tagtick:NAME` `tagfind:TEXT` (the Tags menu's search,
 then Enter) `tagrule:any|all` `tagview` (prints the query, the Tags
 button and the rule) `dialogtext:TEXT` (the open dialog's
 first entry) `combo:N` (its first combo row, e.g. the merge question's
-file rule) `close` `respond:ID` `wait:S` `idle` (also waits for
+file rule) `spinrow:TITLE[=N]` (a spin row of the open dialog, e.g.
+Preferences' `Smallest File Checked`: scrolled into view, set to N, printed
+with the stored limit; `wait:1` after opening the dialog) `close` `respond:ID` `wait:S` `idle` (also waits for
 thumbnail jobs, list loads and pages being read) `snap:NAME` `snapnow:NAME` (250 ms after the
 step before, to catch a list still loading) `run:SHELL` `quit`. Every step
 but `snapnow` first waits for a list load to finish. Steps are split

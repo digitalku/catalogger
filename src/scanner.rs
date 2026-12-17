@@ -84,8 +84,8 @@ fn dupe_phase(
     tx: &async_channel::Sender<ScanMsg>,
     summary: &mut Summary,
 ) -> rusqlite::Result<()> {
-    let mb: i64 = db::meta_get(conn, "dupes_min_mb").and_then(|v| v.parse().ok()).unwrap_or(1);
-    let todo = db::hash_todo(conn, job.volume_id, &job.sub, mb * 1024 * 1024)?;
+    let min = crate::dupes::min_kb(conn).saturating_mul(1024);
+    let todo = db::hash_todo(conn, job.volume_id, &job.sub, min)?;
     let mut last = Instant::now() - Duration::from_secs(1);
     let (opened, finished) = crate::dupes::hash_files(conn, todo, roots, &job.cancel, |done, total| {
         if last.elapsed() > Duration::from_millis(120) || done == total {

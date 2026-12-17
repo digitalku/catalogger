@@ -5,7 +5,8 @@ changes something.
 
 ## Where it stands
 
-Version 1.3.3, tagged 2026-12-17 (`v1.3.3`): Identical Files
+Version 1.3.3, released 2026-12-17 on the Digitalku remote (tag `v1.3.3`,
+commit `91a6237`, pushed; stable `8981010a…`, 4.1 MB download): Identical Files
 remembers the copy chosen in each set while the window is open (it fell
 back to the oldest after Show in Folder and Back). Checked headless
 (`dupechoose`, `dupefolder`, `dupekeeps`; the old code loses the choices).

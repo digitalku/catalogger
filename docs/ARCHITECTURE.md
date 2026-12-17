@@ -48,7 +48,7 @@ binary, no build script, no GObject subclasses, no `.ui` files.
 | `ui/sources.rs` | The inspector's Source group (`EntryRow`, saved when left as the note, several items with Replace for All and Undo), `win.open-source`, `win.copy-source` | yes |
 | `ui/columns.rs` | The list's Columns menu (header menu of every column and the folder menu; `win.column-<name>`, kept with the catalog in `Config::columns`; Reset Column Widths), widths (`fit_columns`: with Location shown, Name and Location fit the longest of the first rows' texts, 40 measured, up to 600 / 1,500 px; a width dragged by hand, `watch_width`, kept in `column_widths`), the Source column's cells (site name as a link, `open_link` through `gtk::UriLauncher`) | yes |
 | `ui/inspector.rs` | The right pane (`AdwOverlaySplitView` around the tabs, `br.inspector_split`, collapsed below 900sp): the selection or the folder on screen, its details, identical copies (under the details, before tags, since 2026-12-16), tags set in place (`apply_tag`, `target` ids; a chip's name searches its tag, the field's list is `tagfield.rs`), the note (`note_ids`, saved when left: focus out, Escape, Ctrl+Enter, and before the selection or catalog changes: `save_note`, `drop_note`; several items get a toast with Undo), the source; filled 80 ms after selection changes, only while shown | yes |
-| `ui/opbox.rs` | The operations box: `run_op_boxed` (worker, progress `Report`, Stop flag, notification when long), `queue_if_busy`/`pump_ops` (one operation at a time, the rest wait), `State::op_listener` for Identical Files' groups |
+| `ui/opbox.rs` | The operations box: `run_op_boxed` (worker, progress `Report`, Stop flag, desktop notification when long and unfocused), `queue_if_busy`/`pump_ops` (one operation at a time, the rest wait), `State::op_listener` for Identical Files' groups |
 | `ui/locate.rs` | Locate…: refusals (catalog folder, another disk's folder), `ops::likeness` on a worker, then `db::set_volume_identity` |
 | `ui/loader.rs` | `Reader` (second connection), `load_rows`/`after_load`/`cancel_load`, the waiting signs (line, spinners, "Loading…" / "Reading from …") |
 | `ui/paging.rs` | Long lists by pages: `Source` (a folder, on into the files below it with Show Subfolder Contents, in the same page; keyset cursors), `start_paging`, `check_more` (near the end), `more_rows`, `select_entry` (Show in Folder pages towards an item), `select_all_rows` (Ctrl+A loads the rest first) |
@@ -237,8 +237,15 @@ with user attributes: `/tmp`'s tmpfs and `target/` on ext4 have them).
   size is shared and is the size of a file in the scanned folder, on any
   attached disk, so a pair across disks is found in one scan. Progress is
   `ScanMsg::Hashing` in the scan box; new sets join the scan's toast with
-  Review (and a desktop notification when unfocused). Changed operations only
+  Review (and a desktop notification when unfocused; see below). Changed operations only
   rerun `update_dupe_sets` (no reading).
+- **Desktop notifications** (identical files found, a long operation
+  done) go out only while the window is not active, through
+  `App::notify_desktop`: the id is `<kind>:<catalog path>` (one catalog,
+  one window), kept in `State::notifications`. `withdraw_notifications`
+  takes them back, with the dock's badge, when the window is active again,
+  Identical Files opens, the catalog closes or another opens, or the window
+  closes.
 - **Gone items** (`CATALOG.md`): Move to Trash, folder sync, scans and
   excludes park what they delete; folder sync and scans give it back
   (`Outcome::restored`, `Summary::restored`: a toast "Tags and notes of N

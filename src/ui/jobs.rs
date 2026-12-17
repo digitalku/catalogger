@@ -391,14 +391,12 @@ impl App {
         let text = if news.is_empty() { found } else { format!("{news} · {found}") };
         let t = adw::Toast::builder().title(&text).button_label("Review").action_name("win.review-dupes").timeout(8).build();
         self.toasts.add_toast(t);
-        if !self.window.is_active()
-            && let Some(app) = self.window.application()
-        {
+        if !self.window.is_active() {
             let n = gio::Notification::new("Identical files");
             n.set_body(Some(&text));
             let path = self.catalog_dir().map(|d| d.root.to_string_lossy().into_owned()).unwrap_or_default();
             n.set_default_action_and_target_value("app.review-dupes", Some(&path.to_variant()));
-            app.send_notification(Some("dupes"), &n);
+            self.notify_desktop("dupes", &n);
         }
     }
 

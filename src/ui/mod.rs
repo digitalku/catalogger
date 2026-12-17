@@ -242,6 +242,8 @@ pub struct State {
     /// entry id), so that leaving the page and coming back keeps it. In
     /// memory only; forgotten with the catalog.
     pub dupe_keeps: HashMap<Vec<u8>, i64>,
+    /// The desktop notifications this window sent and has not withdrawn.
+    pub notifications: Vec<String>,
     /// The Stop flag of the operation in the operations box.
     pub op_cancel: Option<Arc<AtomicBool>>,
     /// Also told of the running operation's progress (Identical Files' groups).
@@ -505,6 +507,7 @@ impl App {
                 paging: None,
                 review: None,
                 dupe_keeps: HashMap::new(),
+                notifications: Vec::new(),
                 op_cancel: None,
                 op_listener: None,
                 op_queue: VecDeque::new(),
@@ -561,12 +564,21 @@ impl App {
         app.start_mount_watch();
 
         let weak = Rc::downgrade(&app);
+        app.window.connect_is_active_notify(move |w| {
+            if w.is_active()
+                && let Some(app) = weak.upgrade()
+            {
+                app.withdraw_notifications();
+            }
+        });
+        let weak = Rc::downgrade(&app);
         app.window.connect_close_request(move |w| {
             if let Some(app) = weak.upgrade() {
                 // A file operation running here: asked first.
                 if app.confirm_close() == glib::Propagation::Stop {
                     return glib::Propagation::Stop;
                 }
+                app.withdraw_notifications();
                 app.drop_note();
                 app.drop_source();
                 app.cancel_scans();
@@ -586,6 +598,37 @@ impl App {
         test_hook::watch_stalls();
         test_hook::start(&app);
         app
+    }
+
+    /// Sends a desktop notification of `kind` ("dupes", "operation"). Its id
+    /// names this window's catalog, so another catalog's window leaves it
+    /// alone, and a newer one of the same kind replaces it.
+    pub(super) fn notify_desktop(&self, kind: &str, n: &gio::Notification) {
+        let Some(app) = self.window.application() else { return };
+        let path = self.catalog_dir().map(|d| d.root.to_string_lossy().into_owned()).unwrap_or_default();
+        let id = format!("{kind}:{path}");
+        app.send_notification(Some(&id), n);
+        test_hook::note(&format!("notification sent {id}"));
+        let mut st = self.state.borrow_mut();
+        if !st.notifications.contains(&id) {
+            st.notifications.push(id);
+        }
+    }
+
+    /// Withdraws the desktop notifications this window sent: seen once it
+    /// is active again or Identical Files is open, and leading nowhere once
+    /// its catalog or the window closes. Their badge on the dock goes too.
+    pub(super) fn withdraw_notifications(&self) {
+        let ids = std::mem::take(&mut self.state.borrow_mut().notifications);
+        if ids.is_empty() {
+            return;
+        }
+        if let Some(app) = self.window.application() {
+            for id in &ids {
+                app.withdraw_notification(id);
+                test_hook::note(&format!("notification withdrawn {id}"));
+            }
+        }
     }
 
     /// A toast where it can be seen: in Preferences when they are open over
@@ -683,6 +726,7 @@ impl App {
                 return;
             }
         };
+        self.withdraw_notifications();
         self.cancel_load();
         self.cancel_scans();
         self.stop_all_thumbs();
@@ -773,6 +817,7 @@ impl App {
     }
 
     pub fn close_catalog(self: &Rc<Self>) {
+        self.withdraw_notifications();
         self.drop_note();
         self.drop_source();
         self.cancel_load();

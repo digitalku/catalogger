@@ -54,7 +54,10 @@ scroll set N to the top, click set N's Keep Selected, print the set at the
 top, the scroll position, the subtitle and the switch)
 `dupesattached:on|off` (Identical Files' Attached Locations Only)
 `dupechoose:S,C` / `dupefolder:S,C` / `dupekeeps` (choose copy C of set S,
-click its Show in Folder, print each set's chosen copy)
+click its Show in Folder, print each set's chosen copy) `active` (each
+window's focus and desktop notifications; sent and withdrawn ones are
+printed as they happen. No window gets the focus in the headless shell,
+so coming back to a window is for `cargo run`)
 `tagmenu` / `tagmenu:close` / `tagrows` (open or close the search bar's
 Tags menu; print its rows, counts and notes)
 `snapfast:NAME` (40 ms after the step before, for an operation's box)

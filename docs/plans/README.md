@@ -5,6 +5,10 @@ owner says so; then move what is built into the main docs and delete the plan.
 
 Waiting for the owner's word: none.
 
+Built on 2026-12-17 after 1.3.3: desktop notifications withdrawn once seen
+(the window active again, Identical Files opened, the catalog or window
+closed), so the dock's badge goes; the "Done" of long operations too.
+
 Built on 2026-12-17 after 1.3.2: Identical Files remembers the copy chosen
 in each set while the window is open (Show in Folder then Back kept the
 scroll but lost the choices).

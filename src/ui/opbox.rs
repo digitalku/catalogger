@@ -134,9 +134,7 @@ impl App {
                     if long && !app.window.is_active() {
                         let n = gio::Notification::new(if out.stopped { "Stopped" } else { "Done" });
                         n.set_body(Some(&title));
-                        if let Some(a) = app.window.application() {
-                            a.send_notification(Some("operation"), &n);
-                        }
+                        app.notify_desktop("operation", &n);
                     }
                     then(&app, out);
                     app.tell_other_windows();

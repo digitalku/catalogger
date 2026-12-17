@@ -61,6 +61,7 @@
 //! combo:N          choose item N of the first combo row of the alert on top
 //! dupechoose:S,C     choose copy C of Identical Files' set S (from 0); dupefolder:S,C clicks its Show in Folder
 //! dupekeeps           print each set's chosen copy
+//! active              print which window is active and its desktop notifications
 //! spinrow:TITLE[=N]  bring the dialog's spin row TITLE into view (setting it to N); prints it and the stored dupes limit (wait:1 after opening the dialog, or it cannot scroll yet)
 //! suggestions        print what the search field offers
 //! pathbar              print whether the path bar is shown
@@ -92,6 +93,14 @@ pub fn watch_stalls() {
         last.set(now);
         glib::ControlFlow::Continue
     });
+}
+
+/// Prints `text` as a `catalogger:` line while a test script runs (what the
+/// headless check cannot see, such as desktop notifications).
+pub fn note(text: &str) {
+    if std::env::var_os("CATALOGGER_TEST").is_some_and(|s| !s.is_empty()) {
+        eprintln!("catalogger: {text}");
+    }
 }
 
 thread_local! {
@@ -142,6 +151,13 @@ pub fn start(app: &Rc<App>) {
                     }
                 }
                 "closewindow" => app.window.close(),
+                // Whether each window is the active one, and the desktop
+                // notifications it holds.
+                "active" => {
+                    for (i, w) in super::WINDOWS.with(|w| w.borrow().clone()).iter().enumerate() {
+                        eprintln!("catalogger: window {i} active={} notifications {:?}", w.window.is_active(), w.state.borrow().notifications);
+                    }
+                }
                 // Clean Up Catalog without its question.
                 "cleanup" => app.run_clean_up(),
                 "windows" => {

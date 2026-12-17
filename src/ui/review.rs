@@ -167,6 +167,8 @@ impl App {
     /// Shows the Identical Files page in the file view's place (no history
     /// step), at its top.
     pub(super) fn enter_review_page(self: &Rc<Self>, hash: Option<Vec<u8>>) {
+        // What a notification told of is on screen now.
+        self.withdraw_notifications();
         self.cancel_load();
         if self.br.search_bar.is_search_mode() {
             // Closing the search must not load the folder over the page.

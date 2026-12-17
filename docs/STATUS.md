@@ -5,6 +5,13 @@ changes something.
 
 ## Where it stands
 
+After 1.3.3 (2026-12-17, not released, committed): Catalogger's desktop
+notifications are withdrawn once seen, so the Ubuntu Dock's badge on its
+icon goes: when the window is active again, Identical Files opens, the
+catalog closes or another opens, or the window closes. Checked headless
+(`active`; sent while another window was in front, withdrawn on Identical
+Files, Close Catalog and quit). Coming back to the window is not shown
+headless (no window gets the focus there): for the owner with `cargo run`.
 Version 1.3.3, released 2026-12-17 on the Digitalku remote (tag `v1.3.3`,
 commit `91a6237`, pushed; stable `8981010a…`, 4.1 MB download): Identical Files
 remembers the copy chosen in each set while the window is open (it fell

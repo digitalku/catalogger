@@ -290,7 +290,9 @@ even when the disk sits in a drawer. Files open once their disk is attached.
   quick fingerprint, then by their whole contents (BLAKE3). The result is kept
   in the catalog, so unchanged files are never read again and copies on
   detached disks count too; copies made in Catalogger take their originals'
-  fingerprints. The scan's notice and the sidebar's **Identical Files** row
+  fingerprints. When the window is not in front, a desktop notification
+  tells of them too; it goes (with the dock's badge) once you are back in
+  the window. The scan's notice and the sidebar's **Identical Files** row
   open the Identical Files page in the window, as the Tags page (Back
   leaves it, and Back from a folder opened with Show in Folder comes back
   to it where it was): keep one copy (the one modified longest ago is chosen

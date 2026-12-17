@@ -5,7 +5,8 @@ changes something.
 
 ## Where it stands
 
-Version 1.3.2, tagged 2026-12-17 (`v1.3.2`): Identical Files' Smallest File
+Version 1.3.2, released 2026-12-17 on the Digitalku remote (tag `v1.3.2`,
+commit `eef5246`, pushed; stable `912a2a1c…`, 4.1 MB download): Identical Files' Smallest File
 Checked is set in KB (default 1024 = 1 MB), so limits under 1 MB such as
 100 KB work; a catalog's old MB value is read × 1024 as KB. Checked by
 unit tests and headless (`spinrow:`).

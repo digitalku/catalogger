@@ -59,6 +59,8 @@
 //! dialogtext:TEXT    type TEXT into the first entry (or entry row) of the alert on top
 //! roostprops:PATH     Import File Properties from PATH into the folder on screen (roost-props, temporary)
 //! combo:N          choose item N of the first combo row of the alert on top
+//! dupechoose:S,C     choose copy C of Identical Files' set S (from 0); dupefolder:S,C clicks its Show in Folder
+//! dupekeeps           print each set's chosen copy
 //! spinrow:TITLE[=N]  bring the dialog's spin row TITLE into view (setting it to N); prints it and the stored dupes limit (wait:1 after opening the dialog, or it cannot scroll yet)
 //! suggestions        print what the search field offers
 //! pathbar              print whether the path bar is shown
@@ -257,6 +259,68 @@ pub fn start(app: &Rc<App>) {
                             let name = top.and_then(|i| sets[i].downcast_ref::<adw::PreferencesGroup>().map(|g| g.title().to_string()));
                             let more = if w.more.is_visible() { w.more.label().to_string() } else { String::new() };
                             eprintln!("catalogger: dupes {} sets, scroll {:.0}, top #{:?} {:?} subtitle {:?} more {:?} switch {} button {:?} sensitive {} note {:?}", sets.len(), adj.value(), top, name, app.br.title.subtitle(), more, w.attached_only.is_active(), w.all_button.label().unwrap_or_default(), w.all_button.is_sensitive(), w.all_note.label());
+                        }
+                    }
+                }
+                // SET,COPY: choose copy COPY of set SET (as shown, from 0),
+                // or click its Show in Folder; dupekeeps prints each set's
+                // chosen copy.
+                "dupechoose" | "dupefolder" | "dupekeeps" => {
+                    let mut sets = Vec::new();
+                    let mut c = app.br.dupes_page.sets.first_child();
+                    while let Some(x) = c {
+                        c = x.next_sibling();
+                        sets.push(x);
+                    }
+                    let group_of = |g: &gtk::Widget| {
+                        let st = app.state.borrow();
+                        st.review.as_ref()?.groups.values().find(|r| r.widget.upcast_ref::<gtk::Widget>() == g).map(|r| (r.set.clone(), r.keep.clone()))
+                    };
+                    // The widgets of a kind under `w`, in order.
+                    fn under<T: IsA<gtk::Widget>>(w: &gtk::Widget, out: &mut Vec<T>) {
+                        let mut c = w.first_child();
+                        while let Some(x) = c {
+                            c = x.next_sibling();
+                            if let Some(t) = x.downcast_ref::<T>() {
+                                out.push(t.clone());
+                            }
+                            under(&x, out);
+                        }
+                    }
+                    let (s, k) = arg.split_once(',').unwrap_or((arg, "0"));
+                    let (s, k): (usize, usize) = (s.parse().unwrap_or(0), k.parse().unwrap_or(0));
+                    match cmd {
+                        "dupechoose" => {
+                            let mut checks: Vec<gtk::CheckButton> = Vec::new();
+                            if let Some(g) = sets.get(s) {
+                                under(g, &mut checks);
+                            }
+                            match checks.get(k) {
+                                Some(c) => c.set_active(true),
+                                None => eprintln!("catalogger: dupechoose {arg}: no such copy"),
+                            }
+                        }
+                        "dupefolder" => {
+                            let mut buttons: Vec<gtk::Button> = Vec::new();
+                            if let Some(g) = sets.get(s) {
+                                under(g, &mut buttons);
+                            }
+                            buttons.retain(|b| b.tooltip_text().as_deref() == Some("Show in Folder"));
+                            match buttons.get(k) {
+                                Some(b) => b.emit_clicked(),
+                                None => eprintln!("catalogger: dupefolder {arg}: no such copy"),
+                            }
+                        }
+                        _ => {
+                            for (i, g) in sets.iter().enumerate() {
+                                let mut checks: Vec<gtk::CheckButton> = Vec::new();
+                                under(g, &mut checks);
+                                let shown = checks.iter().position(|c| c.is_active());
+                                if let Some((set, keep)) = group_of(g) {
+                                    let kept = *keep.borrow();
+                                    eprintln!("catalogger: dupekeeps set {i}: keep {kept} {:?} (shown {shown:?})", set.copies.get(kept).map(|e| e.path.clone()));
+                                }
+                            }
                         }
                     }
                 }

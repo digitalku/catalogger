@@ -5,6 +5,10 @@ changes something.
 
 ## Where it stands
 
+After 1.3.2 (2026-12-17, not released, committed): Identical Files
+remembers the copy chosen in each set while the window is open (it fell
+back to the oldest after Show in Folder and Back). Checked headless
+(`dupechoose`, `dupefolder`, `dupekeeps`; the old code loses the choices).
 Version 1.3.2, released 2026-12-17 on the Digitalku remote (tag `v1.3.2`,
 commit `eef5246`, pushed; stable `912a2a1c…`, 4.1 MB download): Identical Files' Smallest File
 Checked is set in KB (default 1024 = 1 MB), so limits under 1 MB such as

@@ -238,6 +238,10 @@ pub struct State {
     /// The paged list on screen (`paging.rs`), if it is one.
     pub paging: Option<paging::Paging>,
     pub review: Option<ReviewWindow>,
+    /// The copy chosen to keep in each set of Identical Files (set hash →
+    /// entry id), so that leaving the page and coming back keeps it. In
+    /// memory only; forgotten with the catalog.
+    pub dupe_keeps: HashMap<Vec<u8>, i64>,
     /// The Stop flag of the operation in the operations box.
     pub op_cancel: Option<Arc<AtomicBool>>,
     /// Also told of the running operation's progress (Identical Files' groups).
@@ -500,6 +504,7 @@ impl App {
                 widths_save_pending: false,
                 paging: None,
                 review: None,
+                dupe_keeps: HashMap::new(),
                 op_cancel: None,
                 op_listener: None,
                 op_queue: VecDeque::new(),
@@ -698,6 +703,7 @@ impl App {
             st.config.add_recent(&path);
             st.location = Location::Nothing;
             st.mode = Mode::Browse;
+            st.dupe_keeps.clear();
             st.thumbs.clear();
             st.thumb_order.clear();
             st.mountinfo.clear();
@@ -783,6 +789,7 @@ impl App {
             st.catalog = None;
             st.volumes.clear();
             st.location = Location::Nothing;
+            st.dupe_keeps.clear();
             st.thumbs.clear();
             st.thumb_order.clear();
             st.history.clear();

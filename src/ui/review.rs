@@ -497,9 +497,14 @@ impl App {
         }
         // The copy modified longest ago is kept unless another is chosen (the
         // owner's choice, 2026-12-13; copies are listed oldest first; of equal
-        // times, the one added to the catalog first).
-        let oldest = set.copies.iter().enumerate().min_by_key(|(_, e)| (e.mtime.unwrap_or(i64::MAX), e.id)).map(|(i, _)| i).unwrap_or(0);
-        let keep: Rc<RefCell<usize>> = Rc::new(RefCell::new(oldest));
+        // times, the one added to the catalog first). A copy chosen before,
+        // still in the set, stays chosen when the page is built again.
+        let remembered = self.state.borrow().dupe_keeps.get(&set.hash).copied();
+        let start = remembered
+            .and_then(|id| set.copies.iter().position(|e| e.id == id))
+            .or_else(|| set.copies.iter().enumerate().min_by_key(|(_, e)| (e.mtime.unwrap_or(i64::MAX), e.id)).map(|(i, _)| i))
+            .unwrap_or(0);
+        let keep: Rc<RefCell<usize>> = Rc::new(RefCell::new(start));
         // Which copies could be trashed for each choice of the one kept: only
         // those on attached disks; the button says so before it is pressed.
         let disks: Vec<(String, bool)> = set
@@ -532,7 +537,7 @@ impl App {
                 }
             })
         };
-        update(oldest);
+        update(start);
         let mut leader: Option<gtk::CheckButton> = None;
         let mut checks: Vec<gtk::Widget> = Vec::new();
         for (i, e) in set.copies.iter().enumerate() {
@@ -552,17 +557,21 @@ impl App {
                 .title(glib::markup_escape_text(&format!("{place} › {}", e.name)))
                 .subtitle(format!("{date} · {}", if attached { "attached" } else { "location not attached" }))
                 .build();
-            let check = gtk::CheckButton::builder().active(i == oldest).valign(gtk::Align::Center).tooltip_text("Keep this copy").build();
+            let check = gtk::CheckButton::builder().active(i == start).valign(gtk::Align::Center).tooltip_text("Keep this copy").build();
             if let Some(l) = &leader {
                 check.set_group(Some(l));
             } else {
                 leader = Some(check.clone());
             }
             let (k, update) = (keep.clone(), update.clone());
+            let (weak, hash, id) = (Rc::downgrade(self), set.hash.clone(), e.id);
             check.connect_toggled(move |c| {
                 if c.is_active() {
                     *k.borrow_mut() = i;
                     update(i);
+                    if let Some(app) = weak.upgrade() {
+                        app.state.borrow_mut().dupe_keeps.insert(hash.clone(), id);
+                    }
                 }
             });
             row.add_prefix(&check);

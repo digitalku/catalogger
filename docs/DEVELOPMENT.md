@@ -53,6 +53,8 @@ chooser) `locate:N|FOLDER` `keepall` (Identical Files' all-sets button)
 scroll set N to the top, click set N's Keep Selected, print the set at the
 top, the scroll position, the subtitle and the switch)
 `dupesattached:on|off` (Identical Files' Attached Locations Only)
+`dupechoose:S,C` / `dupefolder:S,C` / `dupekeeps` (choose copy C of set S,
+click its Show in Folder, print each set's chosen copy)
 `tagmenu` / `tagmenu:close` / `tagrows` (open or close the search bar's
 Tags menu; print its rows, counts and notes)
 `snapfast:NAME` (40 ms after the step before, for an operation's box)

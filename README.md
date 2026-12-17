@@ -294,7 +294,8 @@ even when the disk sits in a drawer. Files open once their disk is attached.
   open the Identical Files page in the window, as the Tags page (Back
   leaves it, and Back from a folder opened with Show in Folder comes back
   to it where it was): keep one copy (the one modified longest ago is chosen
-  until you pick another) and trash the others (each checked first: one changed since the last scan, by size, date or inode, is compared byte for byte with the kept copy and left alone if it differs; unchanged ones are not read again), or ignore a set (until a further copy appears). Files with
+  until you pick another; the copy you pick stays picked while the window is
+  open, also after Show in Folder and Back) and trash the others (each checked first: one changed since the last scan, by size, date or inode, is compared byte for byte with the kept copy and left alone if it differs; unchanged ones are not read again), or ignore a set (until a further copy appears). Files with
   copies carry a small mark; **Show Identical Copies** in the item menu,
   and the inspector lists the other copies under the details, before tags.
   Preferences: smallest file checked, in KB (1024 KB = 1 MB, the default), and Compare Every Copy Before Trashing (off; slower, reads every copy). Copies on network disks are always compared. Only copies on attached disks

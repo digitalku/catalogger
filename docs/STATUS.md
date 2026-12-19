@@ -5,7 +5,8 @@ changes something.
 
 ## Where it stands
 
-Version 1.4.0, tagged 2026-12-20 (`v1.4.0`): **Hide Code Files**,
+Version 1.4.0, released 2026-12-20 on the Digitalku remote (tag `v1.4.0`,
+commit `d35bf08`, pushed; stable `f530a760…`, 4.2 MB download): **Hide Code Files**,
 a check item in the filter popover (per catalog, off at first): search
 leaves out source code, build output, project data and what is in folders
 such as `node_modules`; `is:code` finds them, and the switch steps aside

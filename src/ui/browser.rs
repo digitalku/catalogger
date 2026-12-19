@@ -14,8 +14,8 @@ use std::os::unix::fs::MetadataExt;
 use std::rc::Rc;
 
 const SEARCH_LIMIT: usize = 2000;
-/// A search's query, scope, type filter and hidden rule (`db::search_count`).
-type SearchArgs = (String, Option<(i64, String)>, Option<String>, bool);
+/// A search's query, scope, type filter and what it hides (`db::search_count`).
+type SearchArgs = (String, Option<(i64, String)>, Option<String>, db::Hide);
 
 #[derive(Clone, Debug)]
 pub struct Row {
@@ -555,6 +555,15 @@ fn filter_menu() -> (gtk::MenuButton, gtk::Entry) {
         }
         b.append(&c);
     }
+    b.append(&gtk::Separator::builder().margin_top(6).margin_bottom(6).build());
+    b.append(&gtk::Label::builder().label("Search").xalign(0.0).css_classes(["heading"]).margin_start(6).margin_bottom(4).build());
+    b.append(
+        &gtk::CheckButton::builder()
+            .label("Hide Code Files")
+            .action_name("win.hide-code")
+            .tooltip_text("Leave source code, build output and project folders such as node_modules out of search results")
+            .build(),
+    );
     let pop = gtk::Popover::builder().child(&b).build();
     let button = gtk::MenuButton::builder()
         .icon_name("catalogger-filter-symbolic")
@@ -2193,15 +2202,19 @@ impl App {
                 format!("Search in “{name}”")
             }
         };
-        let (filter_sql, filter_id, hide_hidden) = {
+        let (filter_sql, filter_id, hide) = {
             let st = self.state.borrow();
-            (st.files_cond(), format!("{}:{}", st.filter.id(), st.min_stars), !st.config.show_hidden)
+            // Hide Code Files steps aside when the search asks for code:
+            // `is:code`, `*.py`, or extensions typed in the filter.
+            let asks = crate::query::parse(&text).ok().flatten().is_some_and(|q| crate::query::asks_for_code(&q));
+            let code = st.config.hide_code && !asks && !matches!(st.filter, crate::filetype::TypeFilter::Extensions(_));
+            (st.files_cond(), format!("{}:{}", st.filter.id(), st.min_stars), db::Hide { hidden: !st.config.show_hidden, code })
         };
         let query = text.clone();
         // For counting every match once the best are shown.
-        let count_args = (text.clone(), within.clone(), filter_sql.clone(), hide_hidden);
+        let count_args = (text.clone(), within.clone(), filter_sql.clone(), hide);
         let work = move |conn: &rusqlite::Connection| {
-            let found = db::search_ranked(conn, &query, within.as_ref().map(|(v, r)| (*v, r.as_str())), filter_sql.as_deref(), hide_hidden, SEARCH_LIMIT)
+            let found = db::search_ranked(conn, &query, within.as_ref().map(|(v, r)| (*v, r.as_str())), filter_sql.as_deref(), hide, SEARCH_LIMIT)
                 .unwrap_or(db::Ranked { rows: Vec::new(), best: 0 });
             // The best matches (exact names), before the band.
             let best: std::collections::HashSet<i64> = found.rows[..found.best].iter().map(|e| e.id).collect();
@@ -2271,6 +2284,11 @@ impl App {
         if disks.len() > 1 {
             what.push_str(&format!(" · {}", plural(disks.len(), "disk", "disks")));
         }
+        // Never silent: Hide Code Files left something out of this search.
+        let code_hidden = count_args.3.code;
+        if code_hidden {
+            what = if what.is_empty() { "Code files hidden".to_string() } else { format!("{what} · code files hidden") };
+        }
         let full = n >= SEARCH_LIMIT;
         // Ranked queries keep the best, the others the first found.
         let first = if full {
@@ -2313,6 +2331,13 @@ impl App {
                 "Nothing shown has that name: hidden files (names starting with a dot) are not shown.",
                 Some(("Show Hidden Files", "win.show-hidden")),
             );
+        } else if n == 0 && code_hidden {
+            self.show_status(
+                "system-search-symbolic",
+                "No Results",
+                "Nothing shown has that name: code files and project folders such as node_modules are hidden.",
+                Some(("Show Code Files", "win.hide-code")),
+            );
         } else if n == 0 {
             self.show_status("system-search-symbolic", "No Results", "Nothing in the catalog has that name. Excluded folders are not searched.", None);
         } else {
@@ -2326,7 +2351,7 @@ impl App {
     /// Counts every match of a search that listed only its limit, on the
     /// reading connection after the list is shown: "Best 2,000 of 48,213".
     /// A newer list read interrupts it.
-    fn count_search(self: &Rc<Self>, (query, within, filter, hide_hidden): SearchArgs, head: String, what: String) {
+    fn count_search(self: &Rc<Self>, (query, within, filter, hide): SearchArgs, head: String, what: String) {
         let (conn, seq) = {
             let st = self.state.borrow();
             let Some(cat) = &st.catalog else { return };
@@ -2336,7 +2361,7 @@ impl App {
         glib::spawn_future_local(async move {
             let total = gio::spawn_blocking(move || {
                 let conn = conn.lock().unwrap_or_else(|e| e.into_inner());
-                db::search_count(&conn, &query, within.as_ref().map(|(v, r)| (*v, r.as_str())), filter.as_deref(), hide_hidden).ok()
+                db::search_count(&conn, &query, within.as_ref().map(|(v, r)| (*v, r.as_str())), filter.as_deref(), hide).ok()
             })
             .await;
             let (Some(app), Ok(Some(total))) = (weak.upgrade(), total) else { return };

@@ -107,6 +107,28 @@ impl App {
             });
             self.window.add_action(&a);
         }
+        {
+            // Hide Code Files: a check item in the filter popover; search only.
+            let a = gio::SimpleAction::new_stateful("hide-code", None, &self.state.borrow().config.hide_code.to_variant());
+            a.connect_activate(|a, _| {
+                let on = !a.state().and_then(|s| s.get::<bool>()).unwrap_or(false);
+                a.change_state(&on.to_variant());
+            });
+            let weak = Rc::downgrade(self);
+            a.connect_change_state(move |a, v| {
+                let (Some(app), Some(on)) = (weak.upgrade(), v.and_then(|v| v.get::<bool>())) else { return };
+                a.set_state(&on.to_variant());
+                {
+                    let mut st = app.state.borrow_mut();
+                    st.config.hide_code = on;
+                    st.config.save();
+                }
+                if app.state.borrow().mode == Mode::Search {
+                    app.run_search();
+                }
+            });
+            self.window.add_action(&a);
+        }
         self.action("go-up", |app| app.go_up());
         self.action("go-back", |app| app.go_history(-1));
         self.action("go-forward", |app| app.go_history(1));

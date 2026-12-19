@@ -65,6 +65,8 @@
 //! spinrow:TITLE[=N]  bring the dialog's spin row TITLE into view (setting it to N); prints it and the stored dupes limit (wait:1 after opening the dialog, or it cannot scroll yet)
 //! suggestions        print what the search field offers
 //! pathbar              print whether the path bar is shown
+//! hidecode:1|0       switch Hide Code Files (the filter popover's check item)
+//! results             print the title's subtitle, the page shown and the rows' paths
 //! quit                 close the window
 //! ```
 
@@ -237,6 +239,22 @@ pub fn start(app: &Rc<App>) {
                     app.br.search_entry.emit_activate();
                 }
                 "scope" => app.br.search_scope.set_selected(arg.parse().unwrap_or(0)),
+                "hidecode" => {
+                    if let Some(a) = app.window.lookup_action("hide-code") {
+                        a.change_state(&(arg == "1").to_variant());
+                    }
+                }
+                "results" => {
+                    let mut paths = Vec::new();
+                    for i in 0..app.br.store.n_items() {
+                        if let Some(r) = app.br.store.item(i).and_then(|o| super::browser::row_of(&o)) {
+                            paths.push(r.rel);
+                        }
+                    }
+                    let page = app.br.stack.visible_child_name().unwrap_or_default();
+                    let status = if page == "status" { format!(" {:?}", app.br.status.title()) } else { String::new() };
+                    eprintln!("catalogger: results {:?} page {page}{status} rows {paths:?}", app.br.title.subtitle());
+                }
                 "hidden" => app.set_hidden_excluded(arg == "1", || {}),
                 "backup" => app.back_up_into(PathBuf::from(arg)),
                 // The Identical Files page: scroll so set N is at the top,

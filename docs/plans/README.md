@@ -5,6 +5,9 @@ owner says so; then move what is built into the main docs and delete the plan.
 
 Waiting for the owner's word: none.
 
+Built on 2026-12-20 after 1.3.3: Hide Code Files in search (asked as
+Alfred on macOS leaves developer files out), with the defaults below.
+
 Built on 2026-12-17 after 1.3.3: desktop notifications withdrawn once seen
 (the window active again, Identical Files opened, the catalog or window
 closed), so the dock's badge goes; the "Done" of long operations too.
@@ -260,6 +263,13 @@ Each was built with the default shown; the owner may still decide otherwise.
 | Undo / Redo in the main menu | No; the folder's right-click menu and keys |
 | Undo: a location removed or taken over | The whole history is emptied |
 | Undo: Identical Files' Keep Selected | Not in the history (its own page and flow) |
+| Hide Code Files: where the switch sits | The filter button's popover (a "Search" part); not in Preferences |
+| Hide Code Files: on or off at first | Off; kept per catalog (`settings.json`) |
+| Hide Code Files: Show Subfolder Contents and folders too? | No, search only (the sidebar's Ratings rows and the Tags page are searches, so yes there) |
+| Hide Code Files: `json`, `yaml`, `xml`, `html` | `json`/`yaml` are code; `xml`/`html` are not |
+| Hide Code Files: `build`, `dist`, `target`, `bin` folders | Not hidden; hiding them only beside a project file (`Cargo.toml`, `package.json`) would be a plan of its own |
+| Hide Code Files: lists editable in Preferences; a key | No (fixed in `filetype.rs`); none |
+| Hide Code Files: how many were hidden | Not counted; the header says "code files hidden" |
 
 ## Ideas mentioned, not planned
 

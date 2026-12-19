@@ -71,7 +71,7 @@ even when the disk sits in a drawer. Files open once their disk is attached.
   `OR`, parentheses and a leading `-` combine them, as in Roost:
   `(tag:bali OR tag:lombok) -tag:wip`. `tag:NAME` (`tag:"two words"`),
   `note:TEXT`, `source:TEXT`, `is:tagged`, `is:untagged`, `is:noted`,
-  `is:sourced` and `is:unsourced` narrow it. Results come best first:
+  `is:sourced`, `is:unsourced` and `is:code` narrow it. Results come best first:
   folders named exactly the words, then files named so (extension or
   not), then the rest under an **Other Matches** band: names starting
   with the words, names holding them as whole words (`hd-wallpaper-4k`,
@@ -128,6 +128,17 @@ even when the disk sits in a drawer. Files open once their disk is attached.
   subfolders"). From the catalog, so it works with the disk away; however
   many files there are, loaded by pages as you scroll. **Show in Folder**
   opens a subfolder file's own folder.
+- **Hide Code Files** (filter button, under Search): search leaves out source
+  code, build output and project data (`.js`, `.py`, `.rs`, `.json`, `.o`,
+  `.css`, …) and everything in folders such as `node_modules`, `vendor`,
+  `__pycache__` or `venv`, so the many small files of a project do not crowd
+  the results. `.html`, `.xml`, `.md`, `.txt` and `.svg` stay, and so do
+  `build`, `dist` and `target` folders (a user's own may have the name).
+  Search only: folders and Show Subfolder Contents still list everything.
+  Kept per catalog, off at first. The header says "code files hidden"
+  while it acts; an empty result offers **Show Code Files**. It steps aside
+  when the search asks for code: `is:code`, a pattern such as `*.py`, or
+  extensions typed in the filter; `-is:code` hides code for one search.
 - **Show only a kind of file** (filter button): Pictures, Videos, Audio,
   Documents, Archives, or extensions typed in (`jpg, cr2`), and a **Rating**
   part ("★★★★ and up"). It applies to the

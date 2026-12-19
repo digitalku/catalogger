@@ -12,7 +12,9 @@
 //! - `source:TEXT`: a source (where an item came from) holding it; plain
 //!   words do not look in sources (nearly every address holds `com`);
 //! - `is:tagged`, `is:untagged`, `is:noted`, `is:rated`, `is:unrated`,
-//!   `is:sourced`, `is:unsourced`.
+//!   `is:sourced`, `is:unsourced`;
+//! - `is:code`: source code, build output and project files
+//!   (`filetype::Category::Code`, `filetype::CODE_FOLDERS`).
 //!
 //! Inside quotes `""` is a quote. A word with a colon that is not a field
 //! is an error unless quoted (`"re:play"`), so a mistyped field never
@@ -22,7 +24,7 @@
 /// The fields a term can name, for errors and suggestions.
 pub const FIELDS: &[&str] = &["tag", "note", "rating", "source", "is"];
 /// What `is:` takes.
-pub const FLAGS: &[&str] = &["tagged", "untagged", "noted", "rated", "unrated", "sourced", "unsourced"];
+pub const FLAGS: &[&str] = &["tagged", "untagged", "noted", "rated", "unrated", "sourced", "unsourced", "code"];
 
 #[derive(Clone, Debug, PartialEq)]
 pub enum Node {
@@ -61,6 +63,7 @@ pub enum Flag {
     Unrated,
     Sourced,
     Unsourced,
+    Code,
 }
 
 /// What is wrong with a query, and where (a character offset).
@@ -272,8 +275,24 @@ fn term(at: usize, field: Option<&str>, value: String, quoted: bool) -> Result<T
             "unrated" => Ok(Term::Is(Flag::Unrated)),
             "sourced" => Ok(Term::Is(Flag::Sourced)),
             "unsourced" => Ok(Term::Is(Flag::Unsourced)),
+            "code" => Ok(Term::Is(Flag::Code)),
             _ => Err(err(at, format!("“is:” takes {}", FLAGS.join(", ")))),
         },
+    }
+}
+
+/// Whether a query asks for code files, so Hide Code Files steps aside:
+/// `is:code` not under `-`, or a name pattern ending in a code extension
+/// (`*.py`; `setup.*` does not count).
+pub fn asks_for_code(node: &Node) -> bool {
+    match node {
+        Node::And(v) | Node::Or(v) => v.iter().any(asks_for_code),
+        Node::Not(_) => false,
+        Node::Term(Term::Is(Flag::Code)) => true,
+        Node::Term(Term::Word { text, pattern: true }) => text
+            .rsplit_once('.')
+            .is_some_and(|(_, ext)| !ext.contains(['*', '?']) && crate::filetype::is_code_ext(&ext.to_ascii_lowercase())),
+        Node::Term(_) => false,
     }
 }
 
@@ -542,7 +561,7 @@ mod tests {
         assert_eq!(e("a OR").message, "“OR” needs something on both sides");
         assert_eq!(e("OR a").message, "“OR” needs something on both sides");
         assert_eq!(e("tag:").message, "Type what to look for after “tag:”");
-        assert_eq!(e("is:big").message, "“is:” takes tagged, untagged, noted, rated, unrated, sourced, unsourced");
+        assert_eq!(e("is:big").message, "“is:” takes tagged, untagged, noted, rated, unrated, sourced, unsourced, code");
         assert_eq!(parse("source:https://a.example/b").unwrap(), Some(Node::Term(Term::Source("https://a.example/b".into()))));
         assert!(e("rating:6").message.starts_with("“rating:” takes 1 to 5"));
         assert!(e("rating:>x").message.starts_with("“rating:” takes 1 to 5"));
@@ -587,5 +606,12 @@ mod tests {
         assert_eq!(parse(&tag_term("say \"hi\" (x)")).unwrap(), Some(tag("say \"hi\" (x)")));
         // What is written back reads the same.
         assert_eq!(tag_view(&w("x", &["a", "b"], Rule::Any)).rule, Some(Rule::Any));
+    }
+
+    #[test]
+    fn asks_for_code() {
+        let a = |q: &str| super::asks_for_code(&parse(q).unwrap().unwrap());
+        assert!(a("is:code") && a("x is:CODE") && a("*.py") && a("a OR *.RS"));
+        assert!(!a("-is:code") && !a("setup.*") && !a("*.pdf") && !a("main.rs") && !a("*.p?"));
     }
 }

@@ -16,7 +16,8 @@ not written where the folder is read-only): `view` and `search_view`
 (`grid`/`list`; a missing `search_view` is `view`'s), `grid_zoom` and
 `list_zoom` by level name (`Small` … `Giant`, `Compact` … `Large`; an
 unknown name is Medium), `columns`, `column_widths` (by title, set by
-dragging), `inspector`, `show_hidden`, `folder_covers`, `search_in`,
+dragging), `inspector`, `show_hidden`, `hide_code` (Hide Code Files),
+`folder_covers`, `search_in`,
 `tag_rule_any`, `dupes_attached_only`, `tabs`, `location_order` (the
 sidebar's locations by volume id, top first; locations not in it follow by
 name), `recent_tags` (the inspector's Recent: tag ids, newest first, eight
@@ -179,6 +180,15 @@ without wildcards matches a name, a note (FTS5 trigram on `entries_fts` or
 Shorter words use `LIKE '%w%'` on names and tag names; words with `*`/`?`
 are whole-name patterns via `LIKE`. `tag:NAME` (names are `NOCASE`) and
 `note:TEXT` (FTS, or `LIKE` under 3 characters) match tags or notes only.
+`is:code` is `db::code_sql`: a file or link whose `ext` is in
+`filetype::Category::Code` (`coalesce`, as no extension is NULL), or an item
+in a folder of `filetype::CODE_FOLDERS` or such a folder itself
+(`in_code_folder(path, kind)`, an SQL function registered by `search_from`).
+Hide Code Files (`db::Hide { code }`) appends `NOT` that, on the part of the
+path below the folder looked in (as hidden items), after the query's own
+condition, so it is tested only on matches. The UI leaves it off for a
+query that asks for code (`query::asks_for_code`: `is:code`, a pattern
+ending in a code extension) and with typed extensions in the filter.
 `rating:4` (exactly), `rating:>=4`, `rating:<=2`, `is:rated`, `is:unrated`
 read `ratings`. `source:TEXT` (FTS on `sources_fts`, `LIKE` under 3
 characters; the value may hold colons, `source:https://…`), `is:sourced`,

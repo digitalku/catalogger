@@ -10,7 +10,7 @@ System packages: give the owner `sudo apt install …` to run; never run sudo.
 
 ```bash
 cargo build
-cargo test            # 90 unit tests (db, rank, ops, scanner, …) and 2 ignored benches
+cargo test            # 109 unit tests (db, rank, ops, scanner, …) and 2 ignored benches
 cargo clippy          # kept warning-free
 cargo run             # the owner's way of trying the app
 ```
@@ -68,6 +68,8 @@ Nth; the steps after act there) `closewindow` `windows` (prints them)
 `opencatalog:PATH` / `newcatalog:PATH` (as Open Catalog… / New Catalog…
 after their chooser)
 `cleanup` (Clean Up Catalog without its question)
+`hidecode:1|0` (Hide Code Files) `results` (prints the header's subtitle,
+the page shown and the rows' paths)
 `clipboard` (prints the clipboard's text) `menu:Y` / `menu:Y,item` (opens
 the empty space's or the item's menu at x 300, y Y; prints whether it
 scrolls) `toastbutton:LABEL` (clicks a toast's button, e.g. `Undo`)
@@ -131,6 +133,11 @@ one word as before (`lib` 58–89 ms, `python` 120–180 ms, `a` 17 ms, `zz`
 135–205 ms (2,000 rows; 564 before), `lib python3 test` 105–150 ms,
 `share icons png` 280–390 ms, `icons *.svg` 390–630 ms (5 ms before, 6
 rows), `in py` 760–920 ms (400 ms before).
+Hide Code Files (2026-12-20, `bench_search` prints each query without and
+with it, 1.88 million entries, release): most queries 0–25 ms more, within
+the runs' spread (`lib` 105→128 ms, `python` 189→188, `a` 18→32,
+`in py` 966→669, fewer matches to rank); the most, `share icons png`
+407→475 ms (+17%).
 Parking gone items (`bench_park`, same catalog, release): deleting a
 105,727-item folder 830 ms; with parking 900–940 ms (2,253 rows carry
 something), 1,440 ms when every row has a thumbnail. The lookups after a

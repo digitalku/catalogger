@@ -1,10 +1,18 @@
 # Status
 
-Last updated 2026-12-17. Update this file at the end of every session that
+Last updated 2026-12-20. Update this file at the end of every session that
 changes something.
 
 ## Where it stands
 
+After 1.3.3 (2026-12-20, not released, not committed): **Hide Code Files**,
+a check item in the filter popover (per catalog, off at first): search
+leaves out source code, build output, project data and what is in folders
+such as `node_modules`; `is:code` finds them, and the switch steps aside
+for `is:code`, `*.py` or typed extensions. Checked by unit tests and
+headless (`hidecode:`, `results`); the popover itself is not in headless
+snapshots, so its look is for the owner with `cargo run`. Speed on the
+1.88-million-entry scratch catalog in `DEVELOPMENT.md`.
 After 1.3.3 (2026-12-17, not released, committed): Catalogger's desktop
 notifications are withdrawn once seen, so the Ubuntu Dock's badge on its
 icon goes: when the window is active again, Identical Files opens, the

@@ -8,6 +8,9 @@ pub enum Category {
     Audio,
     Documents,
     Archives,
+    /// Source code, build output and project data: not one of the filter's
+    /// kinds (`CATEGORIES`), only Hide Code Files and `is:code` use it.
+    Code,
 }
 
 pub const CATEGORIES: [Category; 5] = [Category::Pictures, Category::Videos, Category::Audio, Category::Documents, Category::Archives];
@@ -20,6 +23,7 @@ impl Category {
             Self::Audio => "audio",
             Self::Documents => "documents",
             Self::Archives => "archives",
+            Self::Code => "code",
         }
     }
 
@@ -30,6 +34,7 @@ impl Category {
             Self::Audio => "Audio",
             Self::Documents => "Documents",
             Self::Archives => "Archives",
+            Self::Code => "Code Files",
         }
     }
 
@@ -51,8 +56,64 @@ impl Category {
                 "djvu",
             ],
             Self::Archives => &["zip", "rar", "7z", "tar", "gz", "tgz", "bz2", "xz", "zst", "iso", "dmg"],
+            // Left out on purpose, as they are often a user's own documents:
+            // html, htm, xml, txt, md, csv, log, svg, jar, exe, apk.
+            Self::Code => &[
+                // Source.
+                "rs", "c", "h", "cc", "cpp", "cxx", "hpp", "hh", "m", "mm", "swift", "java", "kt", "kts", "scala", "groovy",
+                "go", "py", "pyi", "rb", "php", "pl", "pm", "lua", "js", "mjs", "cjs", "jsx", "ts", "tsx", "vue", "svelte",
+                "dart", "ex", "exs", "erl", "hrl", "hs", "ml", "mli", "clj", "cljs", "fs", "cs", "vb", "sh", "bash", "zsh",
+                "fish", "ps1", "psm1", "bat", "cmd", "asm", "s", "sql", "gradle", "cmake", "mk",
+                // Build output.
+                "o", "obj", "a", "lib", "so", "dylib", "dll", "pdb", "class", "pyc", "pyo", "rlib", "rmeta", "d", "wasm",
+                "map",
+                // Project and config data.
+                "json", "jsonc", "yaml", "yml", "toml", "lock", "ini", "cfg", "editorconfig",
+                // Style.
+                "css", "scss", "sass", "less",
+            ],
         }
     }
+}
+
+/// Folders whose contents count as code wherever they are (the folder too).
+/// Not here because a user's own folder may have the name: build, dist,
+/// target, out, bin, obj, lib. `.git` and other dot folders go with Show
+/// Hidden Files.
+pub const CODE_FOLDERS: &[&str] = &[
+    "node_modules",
+    "bower_components",
+    "__pycache__",
+    ".venv",
+    "venv",
+    "site-packages",
+    "vendor",
+    ".gradle",
+    ".idea",
+    ".vscode",
+    "Pods",
+    "DerivedData",
+    ".next",
+    ".nuxt",
+    ".cargo",
+    ".rustup",
+    ".npm",
+    ".cache",
+];
+
+/// Whether a lower case extension (no dot) is a code file's.
+pub fn is_code_ext(ext: &str) -> bool {
+    Category::Code.exts().contains(&ext)
+}
+
+/// Whether an item at `path` (`/` between names) is in a code folder, or
+/// is one itself when `own` (a folder). Names compare without case.
+pub fn in_code_folder(path: &str, own: bool) -> bool {
+    // Search tests every match: the folders above alone unless `own`, and
+    // a name's length before its letters.
+    let dirs = if own { path } else { path.rsplit_once('/').map_or("", |(d, _)| d) };
+    !dirs.is_empty()
+        && dirs.split('/').any(|name| (3..=16).contains(&name.len()) && CODE_FOLDERS.iter().any(|f| f.len() == name.len() && f.eq_ignore_ascii_case(name)))
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Default)]
@@ -159,5 +220,17 @@ mod tests {
         assert!(TypeFilter::Category(Category::Videos).matches("a.MKV"));
         assert_eq!(TypeFilter::extensions("a_b, jpg").sql("e.ext").unwrap(), "e.ext IN ('a_b', 'jpg')");
         assert!(TypeFilter::All.sql("n").is_none());
+    }
+
+    #[test]
+    fn code() {
+        assert!(is_code_ext("rs") && is_code_ext("json") && !is_code_ext("pdf") && !is_code_ext("html") && !is_code_ext(""));
+        assert!(!CATEGORIES.contains(&Category::Code), "not one of the filter's kinds");
+        assert_eq!(TypeFilter::from_id("code"), TypeFilter::All);
+        assert!(in_code_folder("web/node_modules/x/readme.pdf", false));
+        assert!(in_code_folder("web/NODE_MODULES", true), "the folder itself");
+        assert!(!in_code_folder("web/node_modules", false), "a file of that name");
+        assert!(!in_code_folder("Photos/build/a.jpg", false));
+        assert!(!in_code_folder("", true));
     }
 }

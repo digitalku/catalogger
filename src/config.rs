@@ -44,6 +44,9 @@ pub struct Config {
     pub zoom_rev: u32,
     /// Whether names starting with a dot are listed (Ctrl+H).
     pub show_hidden: bool,
+    /// Whether search leaves out code files (Hide Code Files,
+    /// `filetype::Category::Code`).
+    pub hide_code: bool,
     /// Whether a folder in the grid shows some of its pictures.
     pub folder_covers: bool,
     /// Where each catalog (by its folder) was backed up last.
@@ -131,6 +134,7 @@ impl Default for Config {
             list_zoom: 2,
             zoom_rev: 1,
             show_hidden: false,
+            hide_code: false,
             folder_covers: true,
             backup_dirs: HashMap::new(),
             default_apps: HashMap::new(),
@@ -190,7 +194,7 @@ impl Config {
     /// Takes what all windows share from `other` (saved by another window):
     /// recent catalogs, saved tabs, backup folders, chosen apps and Search
     /// While Typing. What belongs to this window's catalog (views, zoom,
-    /// columns, inspector, hidden files, covers, Search In, the Tags rule,
+    /// columns, inspector, hidden and code files, covers, Search In, the Tags rule,
     /// Identical Files' Attached Disks Only, the location order, recent tags)
     /// and its size stay its own.
     pub fn adopt(&mut self, other: &Config) {
@@ -198,10 +202,10 @@ impl Config {
             (self.view.clone(), self.search_view.clone(), self.width, self.height, self.inspector, self.grid_zoom, self.list_zoom),
             (self.show_hidden, self.columns.clone(), self.column_widths.clone(), self.folder_covers, self.search_in, self.tag_rule_any, self.dupes_attached_only),
             (self.catalog.clone(), self.tabs.clone()),
-            (self.location_order.clone(), self.recent_tags.clone()),
+            (self.location_order.clone(), self.recent_tags.clone(), self.hide_code),
         );
         *self = other.clone();
-        ((self.view, self.search_view, self.width, self.height, self.inspector, self.grid_zoom, self.list_zoom), (self.show_hidden, self.columns, self.column_widths, self.folder_covers, self.search_in, self.tag_rule_any, self.dupes_attached_only), (self.catalog, _), (self.location_order, self.recent_tags)) = keep.clone();
+        ((self.view, self.search_view, self.width, self.height, self.inspector, self.grid_zoom, self.list_zoom), (self.show_hidden, self.columns, self.column_widths, self.folder_covers, self.search_in, self.tag_rule_any, self.dupes_attached_only), (self.catalog, _), (self.location_order, self.recent_tags, self.hide_code)) = keep.clone();
         // This window's own catalog's tabs are its own; the others' come
         // from the other window.
         if let Some(c) = &keep.2.0 {

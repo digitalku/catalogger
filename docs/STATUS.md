@@ -5,22 +5,22 @@ changes something.
 
 ## Where it stands
 
-After 1.3.3 (2026-12-20, not released, not committed): **Hide Code Files**,
+Version 1.4.0, tagged 2026-12-20 (`v1.4.0`): **Hide Code Files**,
 a check item in the filter popover (per catalog, off at first): search
 leaves out source code, build output, project data and what is in folders
 such as `node_modules`; `is:code` finds them, and the switch steps aside
 for `is:code`, `*.py` or typed extensions. Checked by unit tests and
 headless (`hidecode:`, `results`); the popover itself is not in headless
 snapshots, so its look is for the owner with `cargo run`. Speed on the
-1.88-million-entry scratch catalog in `DEVELOPMENT.md`.
-After 1.3.3 (2026-12-17, not released, committed): Catalogger's desktop
+1.88-million-entry scratch catalog in `DEVELOPMENT.md`. Also in 1.4.0
+(committed 2026-12-17): Catalogger's desktop
 notifications are withdrawn once seen, so the Ubuntu Dock's badge on its
 icon goes: when the window is active again, Identical Files opens, the
 catalog closes or another opens, or the window closes. Checked headless
 (`active`; sent while another window was in front, withdrawn on Identical
 Files, Close Catalog and quit). Coming back to the window is not shown
 headless (no window gets the focus there): for the owner with `cargo run`.
-Version 1.3.3, released 2026-12-17 on the Digitalku remote (tag `v1.3.3`,
+Before it 1.3.3, released 2026-12-17 on the Digitalku remote (tag `v1.3.3`,
 commit `91a6237`, pushed; stable `8981010a…`, 4.1 MB download): Identical Files
 remembers the copy chosen in each set while the window is open (it fell
 back to the oldest after Show in Folder and Back). Checked headless

@@ -5,9 +5,10 @@ changes something.
 
 ## Where it stands
 
-1.5.0 (2026-12-20): first tagged at `3d35c9f` and built, never published;
-the owner then asked for more in 1.5.0, so the tag `v1.5.0` moves to the
-release commit that holds it. Added since: code files dimmed only, without
+Version 1.5.0, released 2026-12-20 on the Digitalku remote (tag `v1.5.0`
+at `8307886`, pushed; stable `5ab7b1c9…`, 4.3 MB download, 9.5 MB
+installed). The tag was first at `3d35c9f` and built, never published;
+the owner then asked for more in 1.5.0, so it moved. Added since: code files dimmed only, without
 the not-indexed emblem (the owner's wish), and not listed twice when the
 catalog still holds them; the search scope menu names the location ("In
 “Projects”"; This Folder stays); and **This Folder, Including Not

@@ -60,6 +60,13 @@ impl App {
             }
         });
         self.int_action("volume-scan", |app, id| app.queue_scan(id, String::new()));
+        // Every attached location (Exclude Code Files turned off).
+        self.action("scan-attached", |app| {
+            let ids: Vec<i64> = app.state.borrow().volumes.iter().filter(|v| v.root.is_some()).map(|v| v.vol.id).collect();
+            for id in ids {
+                app.queue_scan(id, String::new());
+            }
+        });
         self.int_action("volume-thumbs", |app, id| app.make_all_thumbs(id));
         self.int_action("unavailable", |_, _| {});
         self.int_action("volume-properties", |app, id| app.show_volume_properties(id));
@@ -104,28 +111,6 @@ impl App {
                     st.config.save();
                 }
                 app.reload_view();
-            });
-            self.window.add_action(&a);
-        }
-        {
-            // Hide Code Files: a check item in the filter popover; search only.
-            let a = gio::SimpleAction::new_stateful("hide-code", None, &self.state.borrow().config.hide_code.to_variant());
-            a.connect_activate(|a, _| {
-                let on = !a.state().and_then(|s| s.get::<bool>()).unwrap_or(false);
-                a.change_state(&on.to_variant());
-            });
-            let weak = Rc::downgrade(self);
-            a.connect_change_state(move |a, v| {
-                let (Some(app), Some(on)) = (weak.upgrade(), v.and_then(|v| v.get::<bool>())) else { return };
-                a.set_state(&on.to_variant());
-                {
-                    let mut st = app.state.borrow_mut();
-                    st.config.hide_code = on;
-                    st.config.save();
-                }
-                if app.state.borrow().mode == Mode::Search {
-                    app.run_search();
-                }
             });
             self.window.add_action(&a);
         }

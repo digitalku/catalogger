@@ -33,6 +33,19 @@ pub const DEFAULT_EXCLUDES: &[&str] = &[
 /// `exclude_hidden`, on in new catalogs). Not stored among the patterns.
 pub const HIDDEN_PATTERN: &str = ".*";
 
+/// Whether code files (`filetype::Category::Code`) stay out of the index:
+/// Exclude Code Files from Index (Preferences; `meta` key `exclude_code`,
+/// off at first).
+pub fn exclude_code(conn: &Connection) -> bool {
+    meta_bool(conn, "exclude_code", false)
+}
+
+/// What a scan of `volume_id` leaves out: its patterns, hidden folders and
+/// code files as the catalog says.
+pub fn excluder(conn: &Connection, volume_id: i64) -> Result<crate::exclude::Excluder> {
+    Ok(crate::exclude::Excluder::new(&patterns_for(conn, volume_id)?).with_code_files(exclude_code(conn)))
+}
+
 /// Whether hidden folders (names starting with a dot) stay out of the index.
 pub fn exclude_hidden(conn: &Connection) -> bool {
     meta_bool(conn, "exclude_hidden", false)
@@ -1048,6 +1061,45 @@ pub fn park_stale(conn: &Connection, volume_id: i64, path: &str, generation: i64
     park_where(conn, volume_id, &cond, &[&path, &generation])
 }
 
+/// How many code files and links (`code_sql`) the catalog holds, and how
+/// many of them have tags, a note, a rating or a source.
+pub fn code_count(conn: &Connection) -> Result<(i64, i64)> {
+    conn.query_row(
+        &format!(
+            "SELECT count(*),
+                    coalesce(sum(EXISTS (SELECT 1 FROM entry_tags t WHERE t.entry_id = e.id)
+                              OR EXISTS (SELECT 1 FROM notes n WHERE n.entry_id = e.id)
+                              OR EXISTS (SELECT 1 FROM ratings r WHERE r.entry_id = e.id)
+                              OR EXISTS (SELECT 1 FROM sources o WHERE o.entry_id = e.id AND o.url <> '')), 0)
+             FROM entries e WHERE {}",
+            code_sql()
+        ),
+        [],
+        |r| Ok((r.get(0)?, r.get(1)?)),
+    )
+}
+
+/// Takes the code files and links of a disk out of the catalog (Exclude
+/// Code Files switched on): parked like any deleted item, their sizes taken
+/// off their folders' (one update per folder holding some). Returns how
+/// many went.
+pub fn remove_code(conn: &Connection, volume_id: i64) -> Result<usize> {
+    let by_folder: Vec<(i64, String, i64)> = conn
+        .prepare(&format!(
+            "SELECT p.id, p.path, sum(e.size) FROM entries e JOIN entries p ON p.id = e.parent_id
+             WHERE e.volume_id = ?1 AND {} GROUP BY p.id",
+            code_sql()
+        ))?
+        .query_map([volume_id], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))?
+        .collect::<Result<_>>()?;
+    for (id, path, bytes) in by_folder.into_iter().filter(|f| f.2 != 0) {
+        conn.execute("UPDATE entries SET size = size - ?2 WHERE id = ?1", params![id, bytes])?;
+        adjust_ancestors(conn, volume_id, &path, -bytes)?;
+    }
+    park_where(conn, volume_id, &code_sql(), &[])?;
+    conn.execute(&format!("DELETE FROM entries AS e WHERE e.volume_id = ?1 AND {}", code_sql()), [volume_id])
+}
+
 /// How many items wait in `gone`.
 pub fn gone_count(conn: &Connection) -> Result<i64> {
     conn.query_row("SELECT count(*) FROM gone", [], |r| r.get(0))
@@ -2056,23 +2108,13 @@ pub fn not_hidden_below(under: &str) -> String {
     format!("(substr(e.path, {from}) NOT LIKE '.%' AND instr(substr(e.path, {from}), '/.') = 0)")
 }
 
-/// What search leaves out (`search_from`): hidden items, code files.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub struct Hide {
-    pub hidden: bool,
-    pub code: bool,
-}
-
-/// An SQL condition: a code file (`filetype::Category::Code`), or in a code
-/// folder below `under` (or one itself), as `not_hidden_below` reads the
-/// path. Needs `in_code_folder`, registered by `search_from`. Extensions
-/// only hold `[a-z0-9_+-]`, so they are safe as literals; no extension is
-/// NULL, which `coalesce` keeps from turning the `NOT` into NULL.
-pub fn code_sql(under: &str) -> String {
-    // Bytes of the path to skip: the folder looked in and its `/`.
-    let skip = if under.is_empty() { 0 } else { under.len() + 1 };
+/// An SQL condition: a code file or link (`filetype::Category::Code`, by
+/// extension), as Exclude Code Files from Index leaves out. Extensions only
+/// hold `[a-z0-9_+-]`, so they are safe as literals; no extension is NULL,
+/// which `coalesce` keeps from turning `-is:code` into NULL.
+pub fn code_sql() -> String {
     let exts: Vec<String> = crate::filetype::Category::Code.exts().iter().map(|e| format!("'{e}'")).collect();
-    format!("((e.kind IN (0, 3) AND coalesce(e.ext, '') IN ({})) OR in_code_folder(e.path, e.kind, {skip}))", exts.join(", "))
+    format!("(e.kind IN (0, 3) AND coalesce(e.ext, '') IN ({}))", exts.join(", "))
 }
 
 /// An SQL condition leaving out the files directly in the folder `parent_id`
@@ -2161,7 +2203,7 @@ fn query_sql(node: &crate::query::Node, args: &mut Vec<rusqlite::types::Value>, 
         Node::Term(Term::Is(Flag::Unsourced)) => "e.id NOT IN (SELECT entry_id FROM sources WHERE url <> '')".into(),
         Node::Term(Term::Is(Flag::Rated)) => "e.id IN (SELECT entry_id FROM ratings)".into(),
         Node::Term(Term::Is(Flag::Unrated)) => "e.id NOT IN (SELECT entry_id FROM ratings)".into(),
-        Node::Term(Term::Is(Flag::Code)) => code_sql(""),
+        Node::Term(Term::Is(Flag::Code)) => code_sql(),
         Node::Term(Term::Rating(cmp, n)) => {
             let op = match cmp {
                 crate::query::Cmp::Eq => "=",
@@ -2251,7 +2293,7 @@ fn in_folders(path: &str, word: &str) -> bool {
 /// those types.
 #[cfg(test)]
 pub fn search(conn: &Connection, query: &str, within: Option<(i64, &str)>, filter: Option<&str>, hide_hidden: bool, limit: usize) -> Result<Vec<Entry>> {
-    search_ranked(conn, query, within, filter, Hide { hidden: hide_hidden, code: false }, limit).map(|r| r.rows)
+    search_ranked(conn, query, within, filter, hide_hidden, limit).map(|r| r.rows)
 }
 
 /// Search results in order, and how many of the first are the best
@@ -2262,8 +2304,8 @@ pub struct Ranked {
 }
 
 /// How many items a search finds in all (it lists at most its limit).
-pub fn search_count(conn: &Connection, query: &str, within: Option<(i64, &str)>, filter: Option<&str>, hide: Hide) -> Result<i64> {
-    let Some((_, from, args)) = search_from(conn, query, within, filter, hide)? else { return Ok(0) };
+pub fn search_count(conn: &Connection, query: &str, within: Option<(i64, &str)>, filter: Option<&str>, hide_hidden: bool) -> Result<i64> {
+    let Some((_, from, args)) = search_from(conn, query, within, filter, hide_hidden)? else { return Ok(0) };
     conn.query_row(&format!("SELECT count(*) {from}"), rusqlite::params_from_iter(args), |r| r.get(0))
 }
 
@@ -2274,7 +2316,7 @@ fn search_from(
     query: &str,
     within: Option<(i64, &str)>,
     filter: Option<&str>,
-    hide: Hide,
+    hide_hidden: bool,
 ) -> Result<Option<(crate::query::Node, String, Vec<rusqlite::types::Value>)>> {
     let Ok(Some(node)) = crate::query::parse(query) else { return Ok(None) };
     let mut args: Vec<rusqlite::types::Value> = Vec::new();
@@ -2291,21 +2333,12 @@ fn search_from(
         let word = ctx.get_raw(1).as_str().unwrap_or("");
         Ok(in_folders(path, word))
     })?;
-    conn.create_scalar_function("in_code_folder", 3, FunctionFlags::SQLITE_UTF8 | FunctionFlags::SQLITE_DETERMINISTIC, |ctx| {
-        let path = ctx.get_raw(0).as_str().unwrap_or("");
-        let kind = ctx.get_raw(1).as_i64().unwrap_or(KIND_FILE);
-        let skip = usize::try_from(ctx.get_raw(2).as_i64().unwrap_or(0)).unwrap_or(0);
-        Ok(crate::filetype::in_code_folder(path.get(skip..).unwrap_or(""), !matches!(kind, KIND_FILE | KIND_LINK)))
-    })?;
     sql.push_str(" AND e.path <> ''");
     if let Some(f) = filter {
         sql.push_str(&format!(" AND e.kind IN (0, 3) AND {f}"));
     }
-    if hide.hidden {
+    if hide_hidden {
         sql.push_str(&format!(" AND {}", not_hidden_below(within.map(|w| w.1).unwrap_or(""))));
-    }
-    if hide.code {
-        sql.push_str(&format!(" AND NOT {}", code_sql(within.map(|w| w.1).unwrap_or(""))));
     }
     // One disk, or one folder of it and what is below.
     if let Some((v, folder)) = within {
@@ -2323,8 +2356,8 @@ fn search_from(
 
 /// `search`, best matches first when the query has plain words to rank by
 /// (`rank.rs`): the best `limit`, not the first found.
-pub fn search_ranked(conn: &Connection, query: &str, within: Option<(i64, &str)>, filter: Option<&str>, hide: Hide, limit: usize) -> Result<Ranked> {
-    let Some((node, from, mut args)) = search_from(conn, query, within, filter, hide)? else { return Ok(Ranked { rows: Vec::new(), best: 0 }) };
+pub fn search_ranked(conn: &Connection, query: &str, within: Option<(i64, &str)>, filter: Option<&str>, hide_hidden: bool, limit: usize) -> Result<Ranked> {
+    let Some((node, from, mut args)) = search_from(conn, query, within, filter, hide_hidden)? else { return Ok(Ranked { rows: Vec::new(), best: 0 }) };
     let mut sql = format!("SELECT {ENTRY_COLS} {from}");
     let ranker = crate::rank::Ranker::new(&node).map(std::sync::Arc::new);
     let Some(ranker) = ranker else {
@@ -2415,18 +2448,18 @@ mod tests {
             let kind = if n.contains('.') { KIND_FILE } else { KIND_DIR };
             upsert_entry(&c, v, Some(root), n, n, kind, 1, None, 1).unwrap();
         }
-        let r = search_ranked(&c, "wallpaper", None, None, Hide::default(), 5).unwrap();
+        let r = search_ranked(&c, "wallpaper", None, None, false, 5).unwrap();
         let names: Vec<&str> = r.rows.iter().map(|e| e.name.as_str()).collect();
         assert_eq!(names, ["Wallpaper", "wallpaper.jpg", "Wallpapers", "hd-wallpaper.png", "mywallpaper00.jpg"]);
         assert_eq!(r.best, 2);
         // Short words rank too.
-        assert_eq!(search_ranked(&c, "hd", None, None, Hide::default(), 1).unwrap().rows[0].name, "hd-wallpaper.png");
+        assert_eq!(search_ranked(&c, "hd", None, None, false, 1).unwrap().rows[0].name, "hd-wallpaper.png");
         // One letter: the first found, ranked.
         upsert_entry(&c, v, Some(root), "W", "W", KIND_DIR, 1, None, 1).unwrap();
-        let r = search_ranked(&c, "w", None, None, Hide::default(), 6).unwrap();
+        let r = search_ranked(&c, "w", None, None, false, 6).unwrap();
         assert_eq!((r.rows[0].name.as_str(), r.rows.len(), r.best), ("W", 6, 1));
         // Nothing to rank by: name order, no best.
-        let r = search_ranked(&c, "*.png", None, None, Hide::default(), 10).unwrap();
+        let r = search_ranked(&c, "*.png", None, None, false, 10).unwrap();
         assert_eq!((r.rows.len(), r.best), (1, 0));
     }
 
@@ -2439,12 +2472,9 @@ mod tests {
         let Ok(dir) = std::env::var("CATALOGGER_BIG") else { return };
         let c = open(&std::path::Path::new(&dir).join("catalogger.db")).unwrap();
         for q in ["lib", "python", "doc python", "python doc", "share icons png", "lib python3 test", "icons *.svg", "zz", "in py", "a"] {
-            // Without and with Hide Code Files.
-            for code in [false, true] {
-                let t = std::time::Instant::now();
-                let r = search_ranked(&c, q, None, None, Hide { hidden: false, code }, 2000).unwrap();
-                println!("{q:>20} {}: {:>5} rows, best {:>4}, {:>6.0} ms", if code { "code hidden" } else { "           " }, r.rows.len(), r.best, t.elapsed().as_secs_f64() * 1000.0);
-            }
+            let t = std::time::Instant::now();
+            let r = search_ranked(&c, q, None, None, false, 2000).unwrap();
+            println!("{q:>20}: {:>5} rows, best {:>4}, {:>6.0} ms", r.rows.len(), r.best, t.elapsed().as_secs_f64() * 1000.0);
         }
     }
 
@@ -2535,10 +2565,10 @@ mod tests {
             let id = upsert_entry(&c, v, Some(ids[parent]), name, p, kind, 1, None, 1).unwrap();
             ids.insert(p.to_string(), id);
         }
-        let names = |q: &str| -> Vec<String> { search_ranked(&c, q, None, None, Hide::default(), 100).unwrap().rows.into_iter().map(|e| e.path).collect() };
+        let names = |q: &str| -> Vec<String> { search_ranked(&c, q, None, None, false, 100).unwrap().rows.into_iter().map(|e| e.path).collect() };
         // The folder Kos inside Pajak, first after the exact name; a file
         // inside it only when its own name holds a word.
-        let r = search_ranked(&c, "pajak kos", None, None, Hide::default(), 100).unwrap();
+        let r = search_ranked(&c, "pajak kos", None, None, false, 100).unwrap();
         let got: Vec<&str> = r.rows.iter().map(|e| e.path.as_str()).collect();
         assert_eq!(got, ["pajak kos.pdf", "Dokumen/Pajak/Kos", "Arsip/Pajak Kos 2023", "Dokumen/Pajak/Kos/bukti bayar kos.jpg"]);
         assert_eq!(r.best, 2);
@@ -2552,7 +2582,7 @@ mod tests {
         assert!(r.iter().all(|p| !p.starts_with("Arsip")), "{r:?}");
         assert!(r.contains(&"Foto/kosan.jpg".to_string()));
         // Within a folder: the folders above it count.
-        let r = search_ranked(&c, "pajak kos", Some((v, "Dokumen")), None, Hide::default(), 100).unwrap();
+        let r = search_ranked(&c, "pajak kos", Some((v, "Dokumen")), None, false, 100).unwrap();
         assert_eq!(r.rows.iter().map(|e| e.path.as_str()).collect::<Vec<_>>(), ["Dokumen/Pajak/Kos", "Dokumen/Pajak/Kos/bukti bayar kos.jpg"]);
         // Only negative words: no own-term needed.
         assert!(names("-kos").contains(&"Dokumen/Pajak/2024/spt.pdf".to_string()));
@@ -2652,42 +2682,24 @@ mod tests {
     }
 
     #[test]
-    fn hide_code() {
+    fn is_code() {
         let (_d, c, v) = setup();
         let root = upsert_entry(&c, v, None, "", "", KIND_DIR, 0, None, 1).unwrap();
         let web = upsert_entry(&c, v, Some(root), "web", "web", KIND_DIR, 0, None, 1).unwrap();
-        let nm = upsert_entry(&c, v, Some(web), "node_modules", "web/node_modules", KIND_DIR, 0, None, 1).unwrap();
-        let build = upsert_entry(&c, v, Some(root), "build", "build", KIND_DIR, 0, None, 1).unwrap();
-        for (parent, name, path) in [
-            (web, "invoice.js", "web/invoice.js"),
-            (web, "invoice.pdf", "web/invoice.pdf"),
-            (web, "invoice", "web/invoice"),
-            (web, "Invoice.JSON", "web/Invoice.JSON"),
-            (nm, "invoice.pdf", "web/node_modules/invoice.pdf"),
-            (build, "invoice.png", "build/invoice.png"),
-            (root, "invoice.html", "invoice.html"),
-        ] {
-            upsert_entry(&c, v, Some(parent), name, path, KIND_FILE, 1, None, 1).unwrap();
+        for (name, path) in [("invoice.js", "web/invoice.js"), ("invoice.pdf", "web/invoice.pdf"), ("invoice", "web/invoice"), ("Invoice.JSON", "web/Invoice.JSON")] {
+            upsert_entry(&c, v, Some(web), name, path, KIND_FILE, 1, None, 1).unwrap();
         }
-        upsert_entry(&c, v, Some(nm), "invoice-lib", "web/node_modules/invoice-lib", KIND_DIR, 0, None, 1).unwrap();
-        let find = |q: &str, within: Option<(i64, &str)>, code: bool| -> Vec<String> {
-            let mut p: Vec<String> =
-                search_ranked(&c, q, within, None, Hide { hidden: false, code }, 100).unwrap().rows.into_iter().map(|e| e.path).collect();
+        upsert_entry(&c, v, Some(web), "invoice.js", "web/invoice.js", KIND_FILE, 1, None, 1).unwrap();
+        upsert_entry(&c, v, Some(web), "lib.js", "web/lib.js", KIND_DIR, 0, None, 1).unwrap();
+        let find = |q: &str| -> Vec<String> {
+            let mut p: Vec<String> = search(&c, q, None, None, false, 100).unwrap().into_iter().map(|e| e.path).collect();
             p.sort();
             p
         };
-        assert_eq!(find("invoice", None, false).len(), 8);
-        // No extension and other kinds stay; a folder named build is not a code folder.
-        assert_eq!(find("invoice", None, true), ["build/invoice.png", "invoice.html", "web/invoice", "web/invoice.pdf"]);
-        assert_eq!(find("node_modules", None, true), Vec::<String>::new(), "the code folder itself");
-        // Searching inside a code folder: only what is below it counts.
-        assert_eq!(find("invoice", Some((v, "web/node_modules")), true), ["web/node_modules/invoice-lib", "web/node_modules/invoice.pdf"]);
-        assert_eq!(
-            find("invoice is:code", None, false),
-            ["web/Invoice.JSON", "web/invoice.js", "web/node_modules/invoice-lib", "web/node_modules/invoice.pdf"]
-        );
-        assert_eq!(find("invoice -is:code", None, false), find("invoice", None, true));
-        assert_eq!(search_count(&c, "invoice", None, None, Hide { hidden: false, code: true }).unwrap(), 4);
+        assert_eq!(find("invoice is:code"), ["web/Invoice.JSON", "web/invoice.js"]);
+        // No extension stays out of it, and so does a folder named like code.
+        assert_eq!(find("invoice -is:code"), ["web/invoice", "web/invoice.pdf"]);
+        assert_eq!(find("is:code"), ["web/Invoice.JSON", "web/invoice.js"]);
     }
 
     #[test]

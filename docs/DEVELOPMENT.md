@@ -10,7 +10,7 @@ System packages: give the owner `sudo apt install …` to run; never run sudo.
 
 ```bash
 cargo build
-cargo test            # 109 unit tests (db, rank, ops, scanner, …) and 2 ignored benches
+cargo test            # 110 unit tests (db, rank, ops, scanner, …) and 2 ignored benches
 cargo clippy          # kept warning-free
 cargo run             # the owner's way of trying the app
 ```
@@ -68,7 +68,8 @@ Nth; the steps after act there) `closewindow` `windows` (prints them)
 `opencatalog:PATH` / `newcatalog:PATH` (as Open Catalog… / New Catalog…
 after their chooser)
 `cleanup` (Clean Up Catalog without its question)
-`hidecode:1|0` (Hide Code Files) `results` (prints the header's subtitle,
+`excludecode:1|0` (Exclude Code Files from Index as Preferences does;
+`respond:ok` to its question) `results` (prints the header's subtitle,
 the page shown and the rows' paths)
 `clipboard` (prints the clipboard's text) `menu:Y` / `menu:Y,item` (opens
 the empty space's or the item's menu at x 300, y Y; prints whether it
@@ -90,9 +91,10 @@ menu; run `chip.ITEM`) `tagtick:NAME` `tagfind:TEXT` (the Tags menu's search,
 then Enter) `tagrule:any|all` `tagview` (prints the query, the Tags
 button and the rule) `dialogtext:TEXT` (the open dialog's
 first entry) `combo:N` (its first combo row, e.g. the merge question's
-file rule) `spinrow:TITLE[=N]` (a spin row of the open dialog, e.g.
-Preferences' `Smallest File Checked`: scrolled into view, set to N, printed
-with the stored limit; `wait:1` after opening the dialog) `close` `respond:ID` `wait:S` `idle` (also waits for
+file rule) `spinrow:TITLE[=N]` (a row of the open dialog scrolled into view,
+e.g. Preferences' `Exclude Hidden Folders`; a spin row such as `Smallest
+File Checked` is set to N and printed with the stored limit; `wait:1` after
+opening the dialog) `close` `respond:ID` `wait:S` `idle` (also waits for
 thumbnail jobs, list loads and pages being read) `snap:NAME` `snapnow:NAME` (250 ms after the
 step before, to catch a list still loading) `run:SHELL` `quit`. Every step
 but `snapnow` first waits for a list load to finish. Steps are split
@@ -133,11 +135,13 @@ one word as before (`lib` 58–89 ms, `python` 120–180 ms, `a` 17 ms, `zz`
 135–205 ms (2,000 rows; 564 before), `lib python3 test` 105–150 ms,
 `share icons png` 280–390 ms, `icons *.svg` 390–630 ms (5 ms before, 6
 rows), `in py` 760–920 ms (400 ms before).
-Hide Code Files (2026-12-20, `bench_search` prints each query without and
-with it, 1.88 million entries, release): most queries 0–25 ms more, within
-the runs' spread (`lib` 105→128 ms, `python` 189→188, `a` 18→32,
-`in py` 966→669, fewer matches to rank); the most, `share icons png`
-407→475 ms (+17%).
+Exclude Code Files from Index (2026-12-20, same catalog, release,
+headless): 645,336 code files of 1.88 million entries (12,977 with
+marks); opening the catalog, the question and taking them out under 17 s;
+the database 596 MB → 320 MB after Clean Up Catalog (−46%); each location
+250,390 → 174,463 files, 13.3 → 10.9 GB (their sizes no longer counted).
+Quitting right after Clean Up Catalog in headless leaves the process
+running until `WAIT` ends (also without the switch; not looked into).
 Parking gone items (`bench_park`, same catalog, release): deleting a
 105,727-item folder 830 ms; with parking 900–940 ms (2,253 rows carry
 something), 1,440 ms when every row has a thumbnail. The lookups after a

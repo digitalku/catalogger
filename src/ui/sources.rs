@@ -185,7 +185,7 @@ impl App {
         if !indexed {
             w.ids.borrow_mut().clear();
             w.hint.set_visible(true);
-            w.hint.set_text("A source needs the item in the catalog, and a folder that is not indexed is not in it.");
+            w.hint.set_text("A source needs the item in the catalog, and what is not indexed is not in it.");
             return;
         }
         let first = rows[0].source.as_deref();

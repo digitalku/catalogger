@@ -783,9 +783,9 @@ impl App {
     /// from its `settings.json`): views, zoom, columns, inspector, hidden
     /// files. Covers, Search In and the Tags rule are read when used.
     fn apply_catalog_settings(self: &Rc<Self>) {
-        let (inspector, hidden, hide_code, columns) = {
+        let (inspector, hidden, columns) = {
             let st = self.state.borrow();
-            (st.config.inspector, st.config.show_hidden, st.config.hide_code, st.config.columns.clone())
+            (st.config.inspector, st.config.show_hidden, st.config.columns.clone())
         };
         for title in columns::OPTIONAL {
             if let Some(a) = self.window.lookup_action(&columns::action_name(title)).and_downcast::<gio::SimpleAction>() {
@@ -797,9 +797,6 @@ impl App {
         self.fit_columns();
         if let Some(a) = self.window.lookup_action("show-hidden").and_downcast::<gio::SimpleAction>() {
             a.set_state(&hidden.to_variant());
-        }
-        if let Some(a) = self.window.lookup_action("hide-code").and_downcast::<gio::SimpleAction>() {
-            a.set_state(&hide_code.to_variant());
         }
         if self.br.inspector_split.shows_sidebar() != inspector {
             self.br.inspector_split.set_show_sidebar(inspector);

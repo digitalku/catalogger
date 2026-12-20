@@ -1,7 +1,9 @@
 //! Excluded folders. A pattern without `/` is matched against a folder's name
 //! (`*.roost`, `node_modules`, `.cache`); one with `/` against its path from
 //! the disk's root (`Videos/raw`, `*/build`). A matching folder is still
-//! listed, but nothing inside it is indexed.
+//! listed, but nothing inside it is indexed. With Exclude Code Files from
+//! Index, code files (`filetype::Category::Code`, by extension) are not
+//! indexed either (`Excluder::skips_file`).
 
 use globset::{GlobBuilder, GlobSet, GlobSetBuilder};
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -22,6 +24,8 @@ pub fn changes() -> u64 {
 pub struct Excluder {
     names: GlobSet,
     paths: GlobSet,
+    /// Exclude Code Files from Index (`db::exclude_code`).
+    code_files: bool,
 }
 
 impl Excluder {
@@ -45,13 +49,34 @@ impl Excluder {
         Self {
             names: names.build().unwrap_or_else(|_| GlobSet::empty()),
             paths: paths.build().unwrap_or_else(|_| GlobSet::empty()),
+            code_files: false,
         }
+    }
+
+    /// Leaves code files out too (Exclude Code Files from Index).
+    pub fn with_code_files(mut self, on: bool) -> Self {
+        self.code_files = on;
+        self
+    }
+
+    /// Whether a file (or link) of this name stays out of the index: a code
+    /// file while Exclude Code Files is on. The extension is read as the
+    /// `ext` column has it: lower case, after the last dot.
+    pub fn skips_file(&self, name: &str) -> bool {
+        self.code_files && is_code_name(name)
     }
 
     /// `rel` is the folder's path from the disk's root, `a/b/name`.
     pub fn is_excluded(&self, name: &str, rel: &str) -> bool {
         self.names.is_match(name) || self.paths.is_match(rel)
     }
+}
+
+/// Whether a file of this name is a code file (`filetype::Category::Code`),
+/// its extension read as the `ext` column has it: lower case, after the
+/// last dot.
+pub fn is_code_name(name: &str) -> bool {
+    name.rsplit_once('.').is_some_and(|(_, e)| crate::filetype::is_code_ext(&e.to_ascii_lowercase()))
 }
 
 /// Checks a pattern typed by the user. Returns an error message when invalid.
@@ -108,5 +133,15 @@ mod tests {
         let name = Excluder::new(&[escape("raw [1]")]);
         assert!(name.is_excluded("raw [1]", "x/raw [1]"));
         assert!(!name.is_excluded("raw 1", "x/raw 1"));
+    }
+
+    #[test]
+    fn code_files() {
+        let ex = Excluder::new(&["node_modules"]);
+        assert!(!ex.skips_file("app.js"), "off by default");
+        let ex = ex.with_code_files(true);
+        assert!(ex.skips_file("app.JS") && ex.skips_file("a.tar.json") && ex.skips_file(".editorconfig"));
+        assert!(!ex.skips_file("README") && !ex.skips_file("readme.md") && !ex.skips_file("ends.") && !ex.skips_file("page.html"));
+        assert!(ex.is_excluded("node_modules", "node_modules"), "patterns still apply");
     }
 }

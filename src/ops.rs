@@ -165,6 +165,9 @@ fn record_new(conn: &Connection, volume_id: i64, root: &Path, rel: &str, exclude
     let generation = current_gen(conn, volume_id)?;
     let ft = md.file_type();
     if ft.is_symlink() {
+        if excluder.skips_file(name) {
+            return Ok(());
+        }
         db::upsert_entry(conn, volume_id, Some(parent_entry.id), name, rel, KIND_LINK, 0, mtime_of(&md), generation)?;
     } else if ft.is_dir() {
         let kind = folder_kind(&abs_path(root, rel), name, rel, excluder);
@@ -174,6 +177,10 @@ fn record_new(conn: &Connection, volume_id: i64, root: &Path, rel: &str, exclude
         }
     } else {
         let size = md.len() as i64;
+        // A code file with Exclude Code Files on: not cataloged, as a scan.
+        if excluder.skips_file(name) {
+            return Ok(());
+        }
         let id = db::upsert_entry(conn, volume_id, Some(parent_entry.id), name, rel, KIND_FILE, size, mtime_of(&md), generation)?;
         db::adjust_ancestors(conn, volume_id, rel, size)?;
         source_from_file(conn, id, &abs_path(root, rel))?;
@@ -253,7 +260,7 @@ pub fn move_thumbs(conn: &Connection, cat: &CatalogDir, thumbs: &[(i64, i64, i64
 }
 
 fn excluder(conn: &Connection, volume_id: i64) -> rusqlite::Result<Excluder> {
-    Ok(Excluder::new(&db::patterns_for(conn, volume_id)?))
+    db::excluder(conn, volume_id)
 }
 
 fn finish(conn: &Connection, volume_ids: impl IntoIterator<Item = i64>) {
@@ -364,6 +371,14 @@ pub fn rename(cat: &CatalogDir, volume_id: i64, root: &Path, rel: &str, new_name
         };
         let parent_id = e.parent_id.unwrap_or(0);
         db::move_subtree(&conn, volume_id, rel, &new_rel, parent_id)?;
+        // Renamed into a code file with Exclude Code Files on: it leaves the
+        // catalog (parked with its marks), its size off its folders'.
+        if matches!(e.kind, KIND_FILE | KIND_LINK) && excluder(&conn, volume_id)?.skips_file(new_name) {
+            db::park_subtree(&conn, volume_id, &new_rel)?;
+            db::delete_subtree(&conn, volume_id, &new_rel)?;
+            db::adjust_ancestors(&conn, volume_id, &new_rel, -e.size)?;
+            return Ok(());
+        }
         if db::is_dir_kind(e.kind) {
             let ex = excluder(&conn, volume_id)?;
             let now_excluded = ex.is_excluded(new_name, &new_rel);
@@ -1277,7 +1292,6 @@ fn sync_folder_with(conn: &Connection, cat: &CatalogDir, volume_id: i64, root: &
         db::children(conn, volume_id, dir.id)?.into_iter().map(|e| (e.name.clone(), e)).collect();
     let tx = db::write_tx(conn)?;
     let max_before = db::max_entry_id(&tx)?;
-    let mut delta = 0i64;
     for ent in rd.flatten() {
         let name = ent.file_name().to_string_lossy().into_owned();
         let child_rel = join_rel(rel, &name);
@@ -1290,6 +1304,11 @@ fn sync_folder_with(conn: &Connection, cat: &CatalogDir, volume_id: i64, root: &
         } else {
             KIND_FILE
         };
+        // A code file with Exclude Code Files on is not cataloged (a row
+        // still there, from a rename, is let go below as gone).
+        if matches!(kind, KIND_FILE | KIND_LINK) && ex.skips_file(&name) {
+            continue;
+        }
         let mtime = mtime_of(&md);
         let old = known.remove(&name);
         match old {
@@ -1298,7 +1317,6 @@ fn sync_folder_with(conn: &Connection, cat: &CatalogDir, volume_id: i64, root: &
                     let size = md.len() as i64;
                     let id = db::upsert_entry(&tx, volume_id, Some(dir.id), &name, &child_rel, kind, size, mtime, generation)?;
                     source_from_file(&tx, id, &ent.path())?;
-                    delta += size - e.size;
                     out.changed = true;
                 }
                 KIND_DIR if e.mtime != mtime => {
@@ -1307,19 +1325,17 @@ fn sync_folder_with(conn: &Connection, cat: &CatalogDir, volume_id: i64, root: &
                 _ => {}
             },
             other => {
-                if let Some(e) = other {
+                if other.is_some() {
                     // Its kind changed: a file became a folder, or an exclude
                     // applies now. Parked, in case it comes back as it was.
                     db::park_subtree(&tx, volume_id, &child_rel)?;
                     db::delete_subtree(&tx, volume_id, &child_rel)?;
-                    delta -= e.size;
                 }
                 let size = if kind == KIND_FILE { md.len() as i64 } else { 0 };
                 let id = db::upsert_entry(&tx, volume_id, Some(dir.id), &name, &child_rel, kind, size, mtime, generation)?;
                 if kind == KIND_FILE {
                     source_from_file(&tx, id, &ent.path())?;
                 }
-                delta += size;
                 if kind == KIND_DIR {
                     out.rescan.push((volume_id, child_rel));
                 }
@@ -1343,19 +1359,22 @@ fn sync_folder_with(conn: &Connection, cat: &CatalogDir, volume_id: i64, root: &
         if let Some(n) = renamed {
             tx.execute("DELETE FROM entries WHERE id = ?1", [n.id])?;
             db::move_subtree(&tx, volume_id, &e.path, &n.path, dir.id)?;
-            delta -= n.size;
         } else {
             // Gone from the disk (deleted, trashed or moved outside):
             // parked, with its thumbnails, until Clean Up Catalog.
             db::park_subtree(&tx, volume_id, &e.path)?;
             db::delete_subtree(&tx, volume_id, &e.path)?;
-            delta -= e.size;
         }
         out.changed = true;
     }
+    // The folder's size from what it holds now (as a scan counts it), so a
+    // size that drifted is set right too.
+    let held: i64 = tx.query_row("SELECT coalesce(sum(size), 0) FROM entries WHERE parent_id = ?1", [dir.id], |r| r.get(0))?;
+    let delta = held - dir.size;
     if delta != 0 {
         db::set_size(&tx, dir.id, dir.size + delta)?;
         db::adjust_ancestors(&tx, volume_id, rel, delta)?;
+        out.changed = true;
     }
     tx.execute("UPDATE entries SET mtime = ?2 WHERE id = ?1", rusqlite::params![dir.id, fs::metadata(abs_path(root, rel)).ok().and_then(|m| mtime_of(&m))])?;
     // Items back (restored from the Trash, put back): what was parked.
@@ -1477,6 +1496,28 @@ pub fn set_exclude_hidden(cat: &CatalogDir, on: bool, volumes: &[(i64, bool)]) -
     })()
     .map_err(|e| e.to_string())?;
     finish(&conn, ids);
+    Ok(Outcome { changed: true, ..Default::default() })
+}
+
+/// Exclude Code Files from Index, switched: on, the code files of every disk
+/// leave the catalog at once (parked, their sizes taken off their folders');
+/// off, they come back at each disk's next scan.
+pub fn set_exclude_code(cat: &CatalogDir, on: bool, volumes: &[i64]) -> Result<Outcome, String> {
+    let conn = db::open(&cat.db_path()).map_err(|e| e.to_string())?;
+    db::meta_set(&conn, "exclude_code", if on { "1" } else { "0" }).map_err(|e| e.to_string())?;
+    // A running scan takes it up before the next folder it enters.
+    crate::exclude::changed();
+    if on {
+        (|| {
+            let tx = db::write_tx(&conn)?;
+            for &v in volumes {
+                db::remove_code(&tx, v)?;
+            }
+            tx.commit()
+        })()
+        .map_err(|e| e.to_string())?;
+        finish(&conn, volumes.iter().copied());
+    }
     Ok(Outcome { changed: true, ..Default::default() })
 }
 

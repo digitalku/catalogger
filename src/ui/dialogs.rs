@@ -672,7 +672,7 @@ impl App {
             None,
             "Excluded Folders in Every Location",
             "Folders whose name matches are listed but what is inside them is not indexed. * matches anything: *.roost, node_modules, .cache. Each location can add its own in its properties.",
-            &[show.upcast_ref(), &self.hidden_row()],
+            &[show.upcast_ref(), &self.hidden_row(), &self.code_row()],
         ));
 
         let thumbs = adw::PreferencesGroup::builder().title("Thumbnails").build();
@@ -960,6 +960,105 @@ impl App {
             });
         });
         row.upcast()
+    }
+
+    /// Preferences' Exclude Code Files from Index switch: applied at once,
+    /// asking first when code files are in the catalog now; turned back if
+    /// not.
+    fn code_row(self: &Rc<Self>) -> gtk::Widget {
+        let on = self.state.borrow().catalog.as_ref().is_some_and(|c| db::exclude_code(&c.conn));
+        let row = adw::SwitchRow::builder()
+            .title("Exclude Code Files from Index")
+            .subtitle("Source code, build output and project data (.js, .py, .rs, .json, .o, …) are not cataloged, to keep it small; their folders stay")
+            .active(on)
+            .build();
+        let quiet = Rc::new(std::cell::Cell::new(false));
+        let weak = Rc::downgrade(self);
+        row.connect_active_notify(move |row| {
+            if quiet.get() {
+                return;
+            }
+            let Some(app) = weak.upgrade() else { return };
+            let on = row.is_active();
+            let (row, quiet) = (row.downgrade(), quiet.clone());
+            app.set_code_excluded(on, move || {
+                if let Some(row) = row.upgrade() {
+                    quiet.set(true);
+                    row.set_active(!on);
+                    quiet.set(false);
+                }
+            });
+        });
+        row.upcast()
+    }
+
+    /// Switches Exclude Code Files from Index; `undo` turns the switch back
+    /// when the question is declined. On, the code files leave the catalog
+    /// and a toast offers Clean Up Catalog; off, a toast offers to scan the
+    /// attached locations, which brings them back.
+    pub(super) fn set_code_excluded(self: &Rc<Self>, on: bool, undo: impl Fn() + 'static) {
+        let Some(cat) = self.catalog_dir() else { return };
+        let volumes: Vec<i64> = self.state.borrow().volumes.iter().map(|v| v.vol.id).collect();
+        let (items, marked) = if on {
+            let st = self.state.borrow();
+            let Some(c) = &st.catalog else { return };
+            db::code_count(&c.conn).unwrap_or((0, 0))
+        } else {
+            (0, 0)
+        };
+        let digits = super::sidebar::group_digits;
+        let run = move |app: &Rc<App>| {
+            let (cat, volumes) = (cat.clone(), volumes.clone());
+            app.run_op_then(move || ops::set_exclude_code(&cat, on, &volumes), move |app, out| {
+                app.apply_outcome(out, true);
+                let t = if on && items > 0 {
+                    let n = if items == 1 { "1 code file".to_string() } else { format!("{} code files", digits(items)) };
+                    adw::Toast::builder().title(format!("{n} removed from the catalog")).button_label("Clean Up").action_name("win.clean-up").timeout(10).build()
+                } else if on {
+                    adw::Toast::builder().title("Code files will not be cataloged").build()
+                } else if app.state.borrow().volumes.iter().any(|v| v.root.is_some()) {
+                    adw::Toast::builder()
+                        .title("Code files come back at each location's next scan")
+                        .button_label("Scan Now")
+                        .action_name("win.scan-attached")
+                        .timeout(10)
+                        .build()
+                } else {
+                    adw::Toast::builder().title("Code files come back at each location's next scan").build()
+                };
+                app.toasts.add_toast(t);
+            });
+        };
+        if items == 0 {
+            run(self);
+            return;
+        }
+        let mut body = format!(
+            "{} in the catalog now. {} removed from it, and the files of the same kinds found later are not cataloged",
+            if items == 1 { "1 code file is".to_string() } else { format!("{} code files are", digits(items)) },
+            if items == 1 { "It is" } else { "They are" },
+        );
+        if marked > 0 {
+            body += &format!(
+                "; the tags, notes, ratings and sources of {} of them come back if this is turned off before Clean Up Catalog",
+                digits(marked)
+            );
+        }
+        body += ". The files on the disk are not touched; their folders stay. Clean Up Catalog gives the space back.";
+        let d = adw::AlertDialog::new(Some(&format!("Remove {} Code {}?", digits(items), if items == 1 { "File" } else { "Files" })), Some(&body));
+        d.add_responses(&[("cancel", "Cancel"), ("ok", "Remove")]);
+        d.set_response_appearance("ok", adw::ResponseAppearance::Destructive);
+        d.set_close_response("cancel");
+        let weak = Rc::downgrade(self);
+        d.connect_response(None, move |_, resp| {
+            let Some(app) = weak.upgrade() else { return };
+            if resp == "ok" {
+                run(&app);
+            } else {
+                undo();
+            }
+        });
+        d.present(Some(&self.window));
     }
 
     /// Switches Exclude Hidden Folders; `undo` turns the switch back when

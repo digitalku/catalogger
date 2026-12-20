@@ -5,8 +5,11 @@ owner says so; then move what is built into the main docs and delete the plan.
 
 Waiting for the owner's word: none.
 
-Built on 2026-12-20 after 1.3.3: Hide Code Files in search (asked as
-Alfred on macOS leaves developer files out), with the defaults below.
+Built on 2026-12-20 after 1.4.0: Exclude Code Files from Index, by
+extension only (the owner's choice), replacing Hide Code Files from Search
+(1.4.0: code files hidden in search, asked as Alfred on macOS leaves
+developer files out; moved to Preferences, then replaced the same day, as
+the owner wanted them out of the catalog to keep it small).
 
 Built on 2026-12-17 after 1.3.3: desktop notifications withdrawn once seen
 (the window active again, Identical Files opened, the catalog or window
@@ -263,13 +266,16 @@ Each was built with the default shown; the owner may still decide otherwise.
 | Undo / Redo in the main menu | No; the folder's right-click menu and keys |
 | Undo: a location removed or taken over | The whole history is emptied |
 | Undo: Identical Files' Keep Selected | Not in the history (its own page and flow) |
-| Hide Code Files: where the switch sits | The filter button's popover (a "Search" part); not in Preferences |
-| Hide Code Files: on or off at first | Off; kept per catalog (`settings.json`) |
-| Hide Code Files: Show Subfolder Contents and folders too? | No, search only (the sidebar's Ratings rows and the Tags page are searches, so yes there) |
-| Hide Code Files: `json`, `yaml`, `xml`, `html` | `json`/`yaml` are code; `xml`/`html` are not |
-| Hide Code Files: `build`, `dist`, `target`, `bin` folders | Not hidden; hiding them only beside a project file (`Cargo.toml`, `package.json`) would be a plan of its own |
-| Hide Code Files: lists editable in Preferences; a key | No (fixed in `filetype.rs`); none |
-| Hide Code Files: how many were hidden | Not counted; the header says "code files hidden" |
+| Code files: hidden from search, or left out of the catalog? | Left out of the catalog (the owner, 2026-12-20); Hide Code Files from Search (1.4.0) is gone |
+| Exclude Code Files: by extension, or also folders such as `node_modules`? | By extension only (the owner: a `readme.md` inside stays findable; a pattern can still exclude such a folder) |
+| Exclude Code Files: name, place, at first | "Exclude Code Files from Index", Preferences → This Catalog beside Exclude Hidden Folders, `meta` `exclude_code`; off, new catalogs too |
+| Exclude Code Files: switched on with code in the catalog | Asks with the count; parked (marks back if turned off before Clean Up); a toast offers Clean Up |
+| Exclude Code Files: switched off | Nothing at once; a toast offers Scan Now for the attached locations |
+| Exclude Code Files: their sizes in folder sizes | Not counted, as excluded folders' contents (counting them was planned; scans that recount sizes from the catalog would drop them) |
+| Exclude Code Files: links named like code (`libfoo.so`) | Left out too, as `is:code` counts them |
+| Exclude Code Files: `json`, `yaml`, `xml`, `html`; lists editable | `json`/`yaml` are code, `xml`/`html` not; fixed in `filetype.rs` |
+| Exclude Code Files: browsing an attached location | Code files still listed, read from the disk, dimmed as not indexed (the owner, 2026-12-20, after trying it) |
+| `is:code` kept | Yes, by extension (code files in a catalog that keeps them) |
 
 ## Ideas mentioned, not planned
 

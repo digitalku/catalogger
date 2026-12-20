@@ -16,8 +16,7 @@ not written where the folder is read-only): `view` and `search_view`
 (`grid`/`list`; a missing `search_view` is `view`'s), `grid_zoom` and
 `list_zoom` by level name (`Small` … `Giant`, `Compact` … `Large`; an
 unknown name is Medium), `columns`, `column_widths` (by title, set by
-dragging), `inspector`, `show_hidden`, `hide_code` (Hide Code Files),
-`folder_covers`, `search_in`,
+dragging), `inspector`, `show_hidden`, `folder_covers`, `search_in`,
 `tag_rule_any`, `dupes_attached_only`, `tabs`, `location_order` (the
 sidebar's locations by volume id, top first; locations not in it follow by
 name), `recent_tags` (the inspector's Recent: tag ids, newest first, eight
@@ -83,7 +82,12 @@ first page). Written by nothing; the migration only builds the index (about 2 s 
   folders whose name starts with a dot are excluded on every disk, as the
   pattern `db::HIDDEN_PATTERN` = `.*` that `patterns_for` adds; set in new
   catalogs, missing = off in older ones; `ops::set_exclude_hidden` applies a
-  change at once). `hash_all` may exist in
+  change at once); `exclude_code` (`"1"`: Exclude Code Files from Index,
+  missing = off; `Excluder::skips_file` leaves files and links with a
+  `filetype::Category::Code` extension out of scans, folder sync and
+  Catalogger's own copies, new files and renames; `ops::set_exclude_code`
+  switched on takes them out at once with `db::remove_code`, parked, their
+  sizes taken off their folders'). `hash_all` may exist in
   catalogs from before 2026-12-10 (night); it is no longer read.
 - Indexes: `(volume_id, parent_id)`, partial `(volume_id, has_thumb) WHERE kind = 0`,
   `(size) WHERE kind = 0`, `(content_hash) WHERE content_hash IS NOT NULL`.
@@ -181,14 +185,8 @@ Shorter words use `LIKE '%w%'` on names and tag names; words with `*`/`?`
 are whole-name patterns via `LIKE`. `tag:NAME` (names are `NOCASE`) and
 `note:TEXT` (FTS, or `LIKE` under 3 characters) match tags or notes only.
 `is:code` is `db::code_sql`: a file or link whose `ext` is in
-`filetype::Category::Code` (`coalesce`, as no extension is NULL), or an item
-in a folder of `filetype::CODE_FOLDERS` or such a folder itself
-(`in_code_folder(path, kind)`, an SQL function registered by `search_from`).
-Hide Code Files (`db::Hide { code }`) appends `NOT` that, on the part of the
-path below the folder looked in (as hidden items), after the query's own
-condition, so it is tested only on matches. The UI leaves it off for a
-query that asks for code (`query::asks_for_code`: `is:code`, a pattern
-ending in a code extension) and with typed extensions in the filter.
+`filetype::Category::Code` (`coalesce`, as no extension is NULL), what
+Exclude Code Files from Index leaves out.
 `rating:4` (exactly), `rating:>=4`, `rating:<=2`, `is:rated`, `is:unrated`
 read `ratings`. `source:TEXT` (FTS on `sources_fts`, `LIKE` under 3
 characters; the value may hold colons, `source:https://…`), `is:sourced`,
@@ -245,7 +243,7 @@ of the path below the folder or disk looked in.
 
 `globset` with `literal_separator`. No `/` → matched against the folder name
 (`*.roost`, `node_modules`); with `/` → against its path from the volume root
-(`Videos/raw`). Global patterns plus the volume's own. Folders only.
+(`Videos/raw`). Global patterns plus the volume's own. Folders only (code files: `exclude_code` in `meta`, above).
 `exclude::escape` makes a pattern match one name or path literally (the item
 menu's Exclude from Index adds such patterns). `ops::exclude_folders` adds
 patterns and turns the matched topmost indexed folders into kind 2 in place

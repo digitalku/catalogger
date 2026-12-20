@@ -15,8 +15,8 @@ binary, no build script, no GObject subclasses, no `.ui` files.
 | `db.rs` | Schema + migrations, all SQL: volumes (overlaps, absorb), excludes, entries, search (`query_sql` from a `query::Node`), subtree ops, tags (rename, `merge_tags`), hashes and duplicate sets | no |
 | `sources.rs` | Where a file came from, read from its extended attributes (`libc` `llistxattr`/`lgetxattr`: `user.xdg.origin.url`, `user.xdg.referrer.url`, `user.Zone.Identifier`), `copy_attrs` for Catalogger's copies, `is_link`, `site_of`, `short` | no |
 | `roostprops.rs` | **Temporary** (roost-props): Import File Properties from Roost Electron's `roost-properties.json` (format below): `read`, `import` (the files found; the rest skipped and listed; subtitles then marks in one transaction), `note_text` / `combined_note` | glib (sizes) |
-| `exclude.rs` | `Excluder` (glob patterns), `validate`, `escape` | no |
-| `filetype.rs` | `TypeFilter` (all, a `Category` of extensions, typed extensions): `matches(name)`, `sql(col)`, `id`/`from_id` (the `win.filter` state); `Category::Code` (not a filter kind) and `CODE_FOLDERS` for Hide Code Files and `is:code` (`is_code_ext`, `in_code_folder`) | no |
+| `exclude.rs` | `Excluder` (glob patterns; `skips_file` for Exclude Code Files, built by `db::excluder`), `validate`, `escape` | no |
+| `filetype.rs` | `TypeFilter` (all, a `Category` of extensions, typed extensions): `matches(name)`, `sql(col)`, `id`/`from_id` (the `win.filter` state); `Category::Code` (not a filter kind) for Exclude Code Files from Index and `is:code` (`is_code_ext`) | no |
 | `thumbs.rs` | `kind_for(name)`, `make(path, kind, size)`: `image` for pictures, `ffmpeg` CLI for video/HEIC/AVIF, at most `SIZE` (256) or `LARGE` (512, the catalog's Large Thumbnails); `from_picture_file` / `from_bytes` for custom thumbnails; `needs_bigger` | no |
 | `mounts.rs` | mountinfo parsing, `Probe` (UUID/label via `/dev/disk/by-*` or UDisks2 D-Bus), `identify`, `locate` | gio only |
 | `scanner.rs` | `ScanJob` on its own thread: walk + upsert (no thumbnails), then the duplicate phase (`dupes::hash_files`). Reloads exclude patterns when `exclude::changes()` moves, leaves a folder excluded meanwhile, and at the end clears below excluded folders and recounts sizes | no |
@@ -125,6 +125,11 @@ with user attributes: `/tmp`'s tmpfs and `target/` on ext4 have them).
   the view reaches the end shows a "Loading more…" pill (`more_pill`).
   Meanwhile the stack takes no clicks. Code that needs the new rows (select an
   item, restore a history place's selection) goes through `after_load`.
+  With Exclude Code Files from Index on and the location attached, a
+  folder's code files are read from the disk with it (`live_code_rows`,
+  marked by `CODE_REASON`, drawn dimmed by `Row::not_indexed`), and
+  `Source::Folder.live` puts each among the catalog's rows where it sorts
+  (`merge_live`, `list_key`).
   Folders load **by pages** (`ui/paging.rs`, as Roost): the
   first page (1,000 rows, with the total counted) through `load_rows`, then
   `State::paging` holds the keyset cursor (`db::FolderKey` or the last

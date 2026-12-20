@@ -62,10 +62,10 @@
 //! dupechoose:S,C     choose copy C of Identical Files' set S (from 0); dupefolder:S,C clicks its Show in Folder
 //! dupekeeps           print each set's chosen copy
 //! active              print which window is active and its desktop notifications
-//! spinrow:TITLE[=N]  bring the dialog's spin row TITLE into view (setting it to N); prints it and the stored dupes limit (wait:1 after opening the dialog, or it cannot scroll yet)
+//! spinrow:TITLE[=N]  bring the dialog's row TITLE into view (a spin row: setting it to N; prints it and the stored dupes limit) (wait:1 after opening the dialog, or it cannot scroll yet)
 //! suggestions        print what the search field offers
 //! pathbar              print whether the path bar is shown
-//! hidecode:1|0       switch Hide Code Files (the filter popover's check item)
+//! excludecode:1|0    switch Exclude Code Files from Index as Preferences does (asks: respond:ok)
 //! results             print the title's subtitle, the page shown and the rows' paths
 //! quit                 close the window
 //! ```
@@ -239,11 +239,7 @@ pub fn start(app: &Rc<App>) {
                     app.br.search_entry.emit_activate();
                 }
                 "scope" => app.br.search_scope.set_selected(arg.parse().unwrap_or(0)),
-                "hidecode" => {
-                    if let Some(a) = app.window.lookup_action("hide-code") {
-                        a.change_state(&(arg == "1").to_variant());
-                    }
-                }
+                "excludecode" => app.set_code_excluded(arg == "1", || {}),
                 "results" => {
                     let mut paths = Vec::new();
                     for i in 0..app.br.store.n_items() {
@@ -665,7 +661,8 @@ pub fn start(app: &Rc<App>) {
                     }
                 }
                 "spinrow" => {
-                    // A spin row of the dialog on top (Preferences), by title.
+                    // A row of the dialog on top (Preferences), by title; a
+                    // spin row's value can be set.
                     let (title, value) = match arg.split_once('=') {
                         Some((t, v)) => (t, v.parse::<f64>().ok()),
                         None => (arg, None),
@@ -673,7 +670,7 @@ pub fn start(app: &Rc<App>) {
                     let mut stack: Vec<gtk::Widget> = app.window.visible_dialog().map(|d| d.upcast()).into_iter().collect();
                     let mut found = None;
                     while let Some(w) = stack.pop() {
-                        if let Some(r) = w.downcast_ref::<adw::SpinRow>().filter(|r| r.title() == title) {
+                        if let Some(r) = w.downcast_ref::<adw::PreferencesRow>().filter(|r| r.title() == title) {
                             found = Some(r.clone());
                             break;
                         }
@@ -685,8 +682,9 @@ pub fn start(app: &Rc<App>) {
                     }
                     match found {
                         Some(r) => {
-                            if let Some(v) = value {
-                                r.set_value(v);
+                            let spin = r.downcast_ref::<adw::SpinRow>();
+                            if let (Some(s), Some(v)) = (spin, value) {
+                                s.set_value(v);
                             }
                             if let Some(sw) = r.ancestor(gtk::ScrolledWindow::static_type()).and_downcast::<gtk::ScrolledWindow>() {
                                 if let Some(p) = r.compute_point(&sw, &gtk::graphene::Point::new(0.0, 0.0)) {
@@ -695,7 +693,10 @@ pub fn start(app: &Rc<App>) {
                                 }
                             }
                             let kb = app.state.borrow().catalog.as_ref().map(|c| crate::dupes::min_kb(&c.conn));
-                            eprintln!("catalogger: spinrow {title} = {} (dupes_min_kb {kb:?})", r.value());
+                            match spin {
+                                Some(s) => eprintln!("catalogger: spinrow {title} = {} (dupes_min_kb {kb:?})", s.value()),
+                                None => eprintln!("catalogger: spinrow {title} shown"),
+                            }
                         }
                         None => eprintln!("catalogger: spinrow {title} not found"),
                     }

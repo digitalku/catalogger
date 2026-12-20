@@ -147,7 +147,7 @@ impl Walker<'_> {
             return Ok(false);
         }
         self.patterns_seen = now;
-        self.excluder = Excluder::new(&db::patterns_for(self.conn, self.volume_id)?);
+        self.excluder = db::excluder(self.conn, self.volume_id)?;
         Ok(true)
     }
 
@@ -193,6 +193,9 @@ impl Walker<'_> {
             let mtime = Some(md.mtime());
             let ft = md.file_type();
             if ft.is_symlink() {
+                if self.excluder.skips_file(&name) {
+                    continue;
+                }
                 self.summary.files += 1;
                 self.upsert(id, &name, &child_rel, KIND_LINK, 0, mtime)?;
             } else if ft.is_dir() {
@@ -221,6 +224,11 @@ impl Walker<'_> {
                     }
                 }
             } else {
+                // A code file with Exclude Code Files on: not cataloged, and
+                // (as what is in an excluded folder) not in its folder's size.
+                if self.excluder.skips_file(&name) {
+                    continue;
+                }
                 let size = md.len() as i64;
                 self.summary.files += 1;
                 self.summary.bytes += size as u64;
@@ -251,7 +259,7 @@ fn walk_phase(
     let generation = db::next_gen(conn, job.volume_id)?;
     let patterns_seen = crate::exclude::changes();
     let patterns_at_start = patterns_seen;
-    let excluder = Excluder::new(&db::patterns_for(conn, job.volume_id)?);
+    let excluder = db::excluder(conn, job.volume_id)?;
     let read_sources = !db::volume(conn, job.volume_id)?.and_then(|v| v.fs_uuid).is_some_and(|u| u.contains("://"));
 
     conn.execute_batch("BEGIN IMMEDIATE")?;
@@ -291,10 +299,10 @@ fn walk_phase(
         db::adjust_ancestors(conn, job.volume_id, sub, size - old_size)?;
     }
     // Folders excluded while this scan ran: rows written below them before
-    // it heard of it go, and the sizes it summed up are counted again.
-    if walker_patterns != patterns_at_start {
+    // it heard of it go…
+    let excluded_meanwhile = walker_patterns != patterns_at_start;
+    if excluded_meanwhile {
         db::clear_below_excluded(conn, job.volume_id, sub)?;
-        db::recompute_sizes(conn, job.volume_id, sub)?;
     }
     if !cancelled {
         // Renamed or moved outside Catalogger: the look-alike keeps the tags.
@@ -304,6 +312,11 @@ fn walk_phase(
         if sub.is_empty() {
             db::mark_scanned(conn, job.volume_id)?;
         }
+    }
+    // …and the sizes it summed up are counted again, from what is left (the
+    // rows not seen again are gone by now, so they no longer count).
+    if excluded_meanwhile {
+        db::recompute_sizes(conn, job.volume_id, sub)?;
     }
     // …and what came back (restored, put back, included again) gets what
     // was parked for it.
@@ -374,6 +387,81 @@ mod tests {
         run(&job, &tx).unwrap();
         assert_eq!(kind("Docs"), Some(KIND_CATALOG));
         assert_eq!(kind("Docs/a.txt"), None);
+    }
+
+    #[test]
+    fn code_files_left_out() {
+        let tmp = tempfile::tempdir().unwrap();
+        let disk = tmp.path().join("disk");
+        fs::create_dir_all(disk.join("proj/node_modules/x")).unwrap();
+        fs::write(disk.join("proj/app.js"), "0123456789").unwrap();
+        fs::write(disk.join("proj/readme.md"), "hello").unwrap();
+        fs::write(disk.join("proj/node_modules/x/index.js"), "abc").unwrap();
+        fs::write(disk.join("proj/node_modules/x/README.md"), "ab").unwrap();
+        std::os::unix::fs::symlink("app.js", disk.join("proj/lib.so")).unwrap();
+        let cat = CatalogDir::create(&tmp.path().join("cat")).unwrap();
+        let conn = db::open(&cat.db_path()).unwrap();
+        let v = db::add_volume(
+            &conn,
+            &db::NewVolume {
+                name: "D".into(),
+                fs_uuid: None,
+                fs_label: None,
+                fs_type: None,
+                capacity: 0,
+                root_rel: "/".into(),
+                last_path: disk.to_string_lossy().into(),
+            },
+        )
+        .unwrap();
+        let (tx, _rx) = async_channel::unbounded();
+        let job = ScanJob { catalog: cat.clone(), volume_id: v, root: disk.clone(), sub: String::new(), cancel: Arc::new(AtomicBool::new(false)), dupes: None };
+        let has = |p: &str| db::entry_by_path(&conn, v, p).unwrap().is_some();
+        let size = |p: &str| db::entry_by_path(&conn, v, p).unwrap().unwrap().size;
+        run(&job, &tx).unwrap();
+        assert!(has("proj/app.js") && has("proj/lib.so"));
+        let app = db::entry_by_path(&conn, v, "proj/app.js").unwrap().unwrap();
+        let tag = db::create_tag(&conn, "keep", "blue").unwrap();
+        db::set_tag(&conn, &[app.id], tag, true).unwrap();
+        assert_eq!(db::code_count(&conn).unwrap(), (3, 1));
+        assert_eq!((size("proj"), size("")), (20, 20));
+
+        // Switched on: code files and links leave; folders and other files
+        // stay. Sizes count what the catalog holds, as for excluded folders.
+        crate::ops::set_exclude_code(&cat, true, &[v]).unwrap();
+        assert!(!has("proj/app.js") && !has("proj/lib.so") && !has("proj/node_modules/x/index.js"));
+        assert!(has("proj/readme.md") && has("proj/node_modules/x") && has("proj/node_modules/x/README.md"));
+        assert_eq!(db::code_count(&conn).unwrap(), (0, 0));
+        assert_eq!((size("proj"), size("proj/node_modules"), size("")), (7, 2, 7));
+        assert_eq!(db::volume(&conn, v).unwrap().unwrap().file_count, 2);
+        // A scan leaves them out with the same sizes; so does a folder sync.
+        run(&job, &tx).unwrap();
+        assert!(!has("proj/app.js") && !has("proj/node_modules/x/index.js"));
+        assert_eq!((size("proj"), size("")), (7, 7));
+        fs::write(disk.join("proj/new.py"), "x").unwrap();
+        fs::write(disk.join("proj/new.txt"), "x").unwrap();
+        crate::ops::sync_folder(&cat, v, &disk, "proj").unwrap();
+        assert!(!has("proj/new.py") && has("proj/new.txt"));
+        assert_eq!((size("proj"), size("")), (8, 8));
+        // Renamed into code it leaves, its size too; renamed back it returns.
+        crate::ops::rename(&cat, v, &disk, "proj/new.txt", "new.ts").unwrap();
+        assert!(!has("proj/new.ts"));
+        assert_eq!((size("proj"), size("")), (7, 7));
+        crate::ops::rename(&cat, v, &disk, "proj/new.ts", "new.txt").unwrap();
+        assert!(has("proj/new.txt"));
+        assert_eq!((size("proj"), size("")), (8, 8));
+
+        // Switched off: a folder sync brings a folder's back, counted once;
+        // the next scan brings the rest, with their tags.
+        crate::ops::set_exclude_code(&cat, false, &[v]).unwrap();
+        crate::ops::sync_folder(&cat, v, &disk, "proj").unwrap();
+        assert!(has("proj/app.js") && has("proj/new.py"));
+        assert_eq!((size("proj"), size("")), (19, 19));
+        run(&job, &tx).unwrap();
+        assert_eq!((size("proj"), size("")), (22, 22));
+        let app = db::entry_by_path(&conn, v, "proj/app.js").unwrap().unwrap();
+        assert_eq!(db::tags_of(&conn, &[app.id]).unwrap().get(&app.id), Some(&vec![tag]));
+        assert!(has("proj/lib.so") && has("proj/node_modules/x/index.js"));
     }
 
     #[test]

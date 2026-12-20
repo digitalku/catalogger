@@ -9,7 +9,8 @@ pub enum Category {
     Documents,
     Archives,
     /// Source code, build output and project data: not one of the filter's
-    /// kinds (`CATEGORIES`), only Hide Code Files and `is:code` use it.
+    /// kinds (`CATEGORIES`), only Exclude Code Files from Index and
+    /// `is:code` use it.
     Code,
 }
 
@@ -76,44 +77,9 @@ impl Category {
     }
 }
 
-/// Folders whose contents count as code wherever they are (the folder too).
-/// Not here because a user's own folder may have the name: build, dist,
-/// target, out, bin, obj, lib. `.git` and other dot folders go with Show
-/// Hidden Files.
-pub const CODE_FOLDERS: &[&str] = &[
-    "node_modules",
-    "bower_components",
-    "__pycache__",
-    ".venv",
-    "venv",
-    "site-packages",
-    "vendor",
-    ".gradle",
-    ".idea",
-    ".vscode",
-    "Pods",
-    "DerivedData",
-    ".next",
-    ".nuxt",
-    ".cargo",
-    ".rustup",
-    ".npm",
-    ".cache",
-];
-
 /// Whether a lower case extension (no dot) is a code file's.
 pub fn is_code_ext(ext: &str) -> bool {
     Category::Code.exts().contains(&ext)
-}
-
-/// Whether an item at `path` (`/` between names) is in a code folder, or
-/// is one itself when `own` (a folder). Names compare without case.
-pub fn in_code_folder(path: &str, own: bool) -> bool {
-    // Search tests every match: the folders above alone unless `own`, and
-    // a name's length before its letters.
-    let dirs = if own { path } else { path.rsplit_once('/').map_or("", |(d, _)| d) };
-    !dirs.is_empty()
-        && dirs.split('/').any(|name| (3..=16).contains(&name.len()) && CODE_FOLDERS.iter().any(|f| f.len() == name.len() && f.eq_ignore_ascii_case(name)))
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Default)]
@@ -227,10 +193,5 @@ mod tests {
         assert!(is_code_ext("rs") && is_code_ext("json") && !is_code_ext("pdf") && !is_code_ext("html") && !is_code_ext(""));
         assert!(!CATEGORIES.contains(&Category::Code), "not one of the filter's kinds");
         assert_eq!(TypeFilter::from_id("code"), TypeFilter::All);
-        assert!(in_code_folder("web/node_modules/x/readme.pdf", false));
-        assert!(in_code_folder("web/NODE_MODULES", true), "the folder itself");
-        assert!(!in_code_folder("web/node_modules", false), "a file of that name");
-        assert!(!in_code_folder("Photos/build/a.jpg", false));
-        assert!(!in_code_folder("", true));
     }
 }

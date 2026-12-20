@@ -546,7 +546,7 @@ impl App {
         if !indexed {
             w.note_ids.borrow_mut().clear();
             w.note_hint.set_visible(true);
-            w.note_hint.set_text("Notes need the item in the catalog, and a folder that is not indexed is not in it.");
+            w.note_hint.set_text("Notes need the item in the catalog, and what is not indexed is not in it.");
             return;
         }
         let first = rows[0].note.as_deref();
@@ -782,9 +782,9 @@ impl App {
             w.tag_chips.set_visible(false);
             w.tag_pop.popdown();
             w.tags_note.set_text(if rows.len() == 1 {
-                "Tags need the item in the catalog, and this one is in a folder that is not indexed."
+                "Tags need the item in the catalog, and this one is not indexed."
             } else {
-                "Tags need the items in the catalog, and some of these are in a folder that is not indexed."
+                "Tags need the items in the catalog, and some of these are not indexed."
             });
             return;
         }

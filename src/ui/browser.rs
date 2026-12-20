@@ -14,8 +14,8 @@ use std::os::unix::fs::MetadataExt;
 use std::rc::Rc;
 
 const SEARCH_LIMIT: usize = 2000;
-/// A search's query, scope, type filter and what it hides (`db::search_count`).
-type SearchArgs = (String, Option<(i64, String)>, Option<String>, db::Hide);
+/// A search's query, scope, type filter and hidden rule (`db::search_count`).
+type SearchArgs = (String, Option<(i64, String)>, Option<String>, bool);
 
 #[derive(Clone, Debug)]
 pub struct Row {
@@ -55,6 +55,8 @@ pub struct Row {
 
 /// How Exclude Hidden Folders shows among the rules (it is no stored pattern).
 pub const HIDDEN_RULE: &str = "hidden folders";
+/// Why a code file listed from the disk is not in the catalog.
+pub const CODE_REASON: &str = "Not indexed: a code file (Exclude Code Files from Index, in Preferences)";
 
 /// The exclude patterns that apply to one disk, each with where it is set,
 /// to tell which one keeps a folder out of the index.
@@ -120,6 +122,31 @@ impl Row {
         }
     }
 
+    /// An item read from the disk now, in folder `rel`; not in the catalog.
+    pub(super) fn from_live(volume_id: i64, rel: &str, name: String, kind: i64, md: &std::fs::Metadata) -> Self {
+        Self {
+            id: None,
+            volume_id,
+            rel: ops::join_rel(rel, &name),
+            name,
+            kind,
+            size: if kind == KIND_FILE { md.len() as i64 } else { 0 },
+            mtime: Some(md.mtime()),
+            has_thumb: 0,
+            exclude_reason: None,
+            tags: Vec::new(),
+            dupes: false,
+            note: None,
+            note_snippet: None,
+            beneath: false,
+            rating: None,
+            source: None,
+            source_from_file: false,
+            custom_thumb: false,
+            band: false,
+        }
+    }
+
     fn tooltip(&self) -> String {
         if self.is_catalog() {
             return format!("{}\nCatalogger catalog: protected", self.name);
@@ -151,6 +178,12 @@ impl Row {
     /// Listed among the folders.
     pub fn is_folder_like(&self) -> bool {
         self.is_dir() || self.is_catalog()
+    }
+
+    /// Listed but not in the catalog: an excluded folder, or a code file
+    /// read from the disk (Exclude Code Files from Index).
+    pub fn not_indexed(&self) -> bool {
+        self.kind == KIND_EXCLUDED || (self.id.is_none() && self.exclude_reason.is_some())
     }
 
     pub fn icon(&self) -> gio::Icon {
@@ -555,15 +588,6 @@ fn filter_menu() -> (gtk::MenuButton, gtk::Entry) {
         }
         b.append(&c);
     }
-    b.append(&gtk::Separator::builder().margin_top(6).margin_bottom(6).build());
-    b.append(&gtk::Label::builder().label("Search").xalign(0.0).css_classes(["heading"]).margin_start(6).margin_bottom(4).build());
-    b.append(
-        &gtk::CheckButton::builder()
-            .label("Hide Code Files")
-            .action_name("win.hide-code")
-            .tooltip_text("Leave source code, build output and project folders such as node_modules out of search results")
-            .build(),
-    );
     let pop = gtk::Popover::builder().child(&b).build();
     let button = gtk::MenuButton::builder()
         .icon_name("catalogger-filter-symbolic")
@@ -597,7 +621,7 @@ pub fn first_line(note: &str) -> String {
 /// results) on a disk that is not attached.
 fn set_emblem(emblem: &gtk::Widget, row: &Row, away: bool) {
     let icon = match row.kind {
-        KIND_EXCLUDED => "action-unavailable-symbolic",
+        _ if row.not_indexed() => "action-unavailable-symbolic",
         KIND_CATALOG => "changes-prevent-symbolic",
         _ if away => "drive-harddisk-symbolic",
         _ => "",
@@ -672,8 +696,7 @@ impl App {
                 }
                 None => img.set_from_gicon(&row.icon()),
             }
-            let excluded = row.kind == KIND_EXCLUDED;
-            if excluded { img.add_css_class("excluded") } else { img.remove_css_class("excluded") }
+            if row.not_indexed() { img.add_css_class("excluded") } else { img.remove_css_class("excluded") }
             let away = app.away(row);
             set_emblem(&emblem, row, away);
             match app.marks() {
@@ -693,7 +716,7 @@ impl App {
         self.add_column("Size", false, |_, row, w| {
             let l = w.downcast_ref::<gtk::Label>().unwrap();
             l.set_text(&row.size_text());
-            if row.kind == KIND_EXCLUDED { l.add_css_class("not-indexed") } else { l.remove_css_class("not-indexed") }
+            if row.not_indexed() { l.add_css_class("not-indexed") } else { l.remove_css_class("not-indexed") }
             l.set_tooltip_text(row.exclude_reason.as_deref());
         }, || label(1.0).upcast());
         self.add_column("Modified", false, |_, row, w| {
@@ -1090,8 +1113,7 @@ impl App {
                     }
                 }
             }
-            let excluded = row.kind == KIND_EXCLUDED;
-            if excluded { media.add_css_class("excluded") } else { media.remove_css_class("excluded") }
+            if row.not_indexed() { media.add_css_class("excluded") } else { media.remove_css_class("excluded") }
             let away = app.away(&row);
             set_emblem(&emblem, &row, away);
             let place = if app.long_list() { app.row_place_text(&row) } else { String::new() };
@@ -1612,12 +1634,25 @@ impl App {
             let hide_hidden = !self.state.borrow().config.show_hidden;
             let list_filter = db::ListFilter { ext: self.state.borrow().files_cond(), hide_excluded: !show_excluded, hide_hidden };
             let count_below = below.clone();
-            let mut source = Source::Folder { volume_id, parent_id, filter: list_filter.clone(), after: None, below };
+            let mut source = Source::Folder { volume_id, parent_id, filter: list_filter.clone(), after: None, below, live: Default::default() };
+            // Code files left out of the catalog are still listed while the
+            // location is attached, read from the disk.
+            let (live_root, live_rel, live_filter) = (vs.root.clone(), rel.clone(), filter.clone());
             // The first page now; the rest as one scrolls (`paging.rs`).
             self.load_rows(
                 place,
                 move |conn| {
-                    let total = db::children_count(conn, volume_id, parent_id, &list_filter).unwrap_or(0);
+                    let mut total = db::children_count(conn, volume_id, parent_id, &list_filter).unwrap_or(0);
+                    if let (Some(root), true, 0) = (&live_root, db::exclude_code(conn), min_stars) {
+                        let code: std::collections::VecDeque<Row> = live_code_rows(volume_id, root, &live_rel)
+                            .into_iter()
+                            .filter(|r| !(hide_hidden && r.name.starts_with('.')) && live_filter.matches(&r.name))
+                            .collect();
+                        total += code.len() as i64;
+                        if let Source::Folder { live, .. } = &mut source {
+                            *live = code;
+                        }
+                    }
                     let rows = source.read(conn, FIRST_PAGE);
                     (total, rows, source)
                 },
@@ -2202,19 +2237,15 @@ impl App {
                 format!("Search in “{name}”")
             }
         };
-        let (filter_sql, filter_id, hide) = {
+        let (filter_sql, filter_id, hide_hidden) = {
             let st = self.state.borrow();
-            // Hide Code Files steps aside when the search asks for code:
-            // `is:code`, `*.py`, or extensions typed in the filter.
-            let asks = crate::query::parse(&text).ok().flatten().is_some_and(|q| crate::query::asks_for_code(&q));
-            let code = st.config.hide_code && !asks && !matches!(st.filter, crate::filetype::TypeFilter::Extensions(_));
-            (st.files_cond(), format!("{}:{}", st.filter.id(), st.min_stars), db::Hide { hidden: !st.config.show_hidden, code })
+            (st.files_cond(), format!("{}:{}", st.filter.id(), st.min_stars), !st.config.show_hidden)
         };
         let query = text.clone();
         // For counting every match once the best are shown.
-        let count_args = (text.clone(), within.clone(), filter_sql.clone(), hide);
+        let count_args = (text.clone(), within.clone(), filter_sql.clone(), hide_hidden);
         let work = move |conn: &rusqlite::Connection| {
-            let found = db::search_ranked(conn, &query, within.as_ref().map(|(v, r)| (*v, r.as_str())), filter_sql.as_deref(), hide, SEARCH_LIMIT)
+            let found = db::search_ranked(conn, &query, within.as_ref().map(|(v, r)| (*v, r.as_str())), filter_sql.as_deref(), hide_hidden, SEARCH_LIMIT)
                 .unwrap_or(db::Ranked { rows: Vec::new(), best: 0 });
             // The best matches (exact names), before the band.
             let best: std::collections::HashSet<i64> = found.rows[..found.best].iter().map(|e| e.id).collect();
@@ -2284,11 +2315,6 @@ impl App {
         if disks.len() > 1 {
             what.push_str(&format!(" · {}", plural(disks.len(), "disk", "disks")));
         }
-        // Never silent: Hide Code Files left something out of this search.
-        let code_hidden = count_args.3.code;
-        if code_hidden {
-            what = if what.is_empty() { "Code files hidden".to_string() } else { format!("{what} · code files hidden") };
-        }
         let full = n >= SEARCH_LIMIT;
         // Ranked queries keep the best, the others the first found.
         let first = if full {
@@ -2331,13 +2357,6 @@ impl App {
                 "Nothing shown has that name: hidden files (names starting with a dot) are not shown.",
                 Some(("Show Hidden Files", "win.show-hidden")),
             );
-        } else if n == 0 && code_hidden {
-            self.show_status(
-                "system-search-symbolic",
-                "No Results",
-                "Nothing shown has that name: code files and project folders such as node_modules are hidden.",
-                Some(("Show Code Files", "win.hide-code")),
-            );
         } else if n == 0 {
             self.show_status("system-search-symbolic", "No Results", "Nothing in the catalog has that name. Excluded folders are not searched.", None);
         } else {
@@ -2351,7 +2370,7 @@ impl App {
     /// Counts every match of a search that listed only its limit, on the
     /// reading connection after the list is shown: "Best 2,000 of 48,213".
     /// A newer list read interrupts it.
-    fn count_search(self: &Rc<Self>, (query, within, filter, hide): SearchArgs, head: String, what: String) {
+    fn count_search(self: &Rc<Self>, (query, within, filter, hide_hidden): SearchArgs, head: String, what: String) {
         let (conn, seq) = {
             let st = self.state.borrow();
             let Some(cat) = &st.catalog else { return };
@@ -2361,7 +2380,7 @@ impl App {
         glib::spawn_future_local(async move {
             let total = gio::spawn_blocking(move || {
                 let conn = conn.lock().unwrap_or_else(|e| e.into_inner());
-                db::search_count(&conn, &query, within.as_ref().map(|(v, r)| (*v, r.as_str())), filter.as_deref(), hide).ok()
+                db::search_count(&conn, &query, within.as_ref().map(|(v, r)| (*v, r.as_str())), filter.as_deref(), hide_hidden).ok()
             })
             .await;
             let (Some(app), Ok(Some(total))) = (weak.upgrade(), total) else { return };
@@ -2465,6 +2484,36 @@ fn folder_subtitle(n: usize, size: i64) -> String {
     if size > 0 { format!("{items} · {}", glib::format_size(size as u64)) } else { items }
 }
 
+/// The code files and links of a folder, read from the disk (Exclude Code
+/// Files from Index leaves them out of the catalog), in the order a
+/// folder's files are listed (`paging::list_key`), each saying why it is
+/// not indexed. Only names are looked at until one is code.
+fn live_code_rows(volume_id: i64, root: &std::path::Path, rel: &str) -> Vec<Row> {
+    let Ok(rd) = std::fs::read_dir(ops::abs_path(root, rel)) else { return Vec::new() };
+    let mut rows: Vec<Row> = rd
+        .flatten()
+        .filter_map(|e| {
+            let name = e.file_name().to_string_lossy().into_owned();
+            if !crate::exclude::is_code_name(&name) {
+                return None;
+            }
+            let md = e.metadata().ok()?;
+            let kind = if md.file_type().is_symlink() {
+                KIND_LINK
+            } else if md.is_file() {
+                KIND_FILE
+            } else {
+                return None;
+            };
+            let mut r = Row::from_live(volume_id, rel, name, kind, &md);
+            r.exclude_reason = Some(CODE_REASON.into());
+            Some(r)
+        })
+        .collect();
+    rows.sort_by_cached_key(super::paging::list_key);
+    rows
+}
+
 /// The contents of an excluded folder, read from the disk.
 fn live_rows(volume_id: i64, root: &std::path::Path, rel: &str) -> Vec<Row> {
     let Ok(rd) = std::fs::read_dir(ops::abs_path(root, rel)) else { return Vec::new() };
@@ -2480,27 +2529,7 @@ fn live_rows(volume_id: i64, root: &std::path::Path, rel: &str) -> Vec<Row> {
             } else {
                 KIND_FILE
             };
-            Some(Row {
-                id: None,
-                volume_id,
-                rel: ops::join_rel(rel, &name),
-                name,
-                kind,
-                size: if kind == KIND_FILE { md.len() as i64 } else { 0 },
-                mtime: Some(md.mtime()),
-                has_thumb: 0,
-                exclude_reason: None,
-                tags: Vec::new(),
-                dupes: false,
-                note: None,
-                note_snippet: None,
-                beneath: false,
-                rating: None,
-                source: None,
-                source_from_file: false,
-                custom_thumb: false,
-                band: false,
-            })
+            Some(Row::from_live(volume_id, rel, name, kind, &md))
         })
         .collect();
     rows.sort_by(|a, b| b.is_folder_like().cmp(&a.is_folder_like()).then_with(|| a.name.to_lowercase().cmp(&b.name.to_lowercase())));

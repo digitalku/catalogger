@@ -13,8 +13,8 @@
 //!   words do not look in sources (nearly every address holds `com`);
 //! - `is:tagged`, `is:untagged`, `is:noted`, `is:rated`, `is:unrated`,
 //!   `is:sourced`, `is:unsourced`;
-//! - `is:code`: source code, build output and project files
-//!   (`filetype::Category::Code`, `filetype::CODE_FOLDERS`).
+//! - `is:code`: source code, build output and project files, by extension
+//!   (`filetype::Category::Code`).
 //!
 //! Inside quotes `""` is a quote. A word with a colon that is not a field
 //! is an error unless quoted (`"re:play"`), so a mistyped field never
@@ -278,21 +278,6 @@ fn term(at: usize, field: Option<&str>, value: String, quoted: bool) -> Result<T
             "code" => Ok(Term::Is(Flag::Code)),
             _ => Err(err(at, format!("“is:” takes {}", FLAGS.join(", ")))),
         },
-    }
-}
-
-/// Whether a query asks for code files, so Hide Code Files steps aside:
-/// `is:code` not under `-`, or a name pattern ending in a code extension
-/// (`*.py`; `setup.*` does not count).
-pub fn asks_for_code(node: &Node) -> bool {
-    match node {
-        Node::And(v) | Node::Or(v) => v.iter().any(asks_for_code),
-        Node::Not(_) => false,
-        Node::Term(Term::Is(Flag::Code)) => true,
-        Node::Term(Term::Word { text, pattern: true }) => text
-            .rsplit_once('.')
-            .is_some_and(|(_, ext)| !ext.contains(['*', '?']) && crate::filetype::is_code_ext(&ext.to_ascii_lowercase())),
-        Node::Term(_) => false,
     }
 }
 
@@ -606,12 +591,5 @@ mod tests {
         assert_eq!(parse(&tag_term("say \"hi\" (x)")).unwrap(), Some(tag("say \"hi\" (x)")));
         // What is written back reads the same.
         assert_eq!(tag_view(&w("x", &["a", "b"], Rule::Any)).rule, Some(Rule::Any));
-    }
-
-    #[test]
-    fn asks_for_code() {
-        let a = |q: &str| super::asks_for_code(&parse(q).unwrap().unwrap());
-        assert!(a("is:code") && a("x is:CODE") && a("*.py") && a("a OR *.RS"));
-        assert!(!a("-is:code") && !a("setup.*") && !a("*.pdf") && !a("main.rs") && !a("*.p?"));
     }
 }

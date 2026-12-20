@@ -12,6 +12,7 @@ use crate::db;
 use adw::prelude::*;
 use gtk::{gio, glib};
 use rusqlite::Connection;
+use std::collections::VecDeque;
 use std::rc::Rc;
 
 /// The first page, and each one after it.
@@ -26,8 +27,17 @@ const PICK_LIMIT: u32 = 50_000;
 #[derive(Clone, Debug)]
 pub enum Source {
     /// A folder's rows; with `below` (Show Subfolder Contents), the files
-    /// in its subfolders follow once they run out, in the same page.
-    Folder { volume_id: i64, parent_id: i64, filter: db::ListFilter, after: Option<db::FolderKey>, below: Option<Below> },
+    /// in its subfolders follow once they run out, in the same page. `live`:
+    /// its code files read from the disk (Exclude Code Files from Index),
+    /// in `list_key` order, each put among the rows where it sorts.
+    Folder {
+        volume_id: i64,
+        parent_id: i64,
+        filter: db::ListFilter,
+        after: Option<db::FolderKey>,
+        below: Option<Below>,
+        live: VecDeque<Row>,
+    },
     /// Files and links below `rel`, in path order, passing `cond`.
     Subtree { volume_id: i64, rel: String, cond: Option<String>, after: Option<String> },
 }
@@ -46,25 +56,25 @@ impl Source {
     /// exclude reasons, tags, notes and identical-copy marks.
     pub fn read(&mut self, conn: &Connection, limit: usize) -> Vec<Row> {
         let mut rows: Vec<Row> = match self {
-            Source::Folder { volume_id, parent_id, filter, after, below } => {
+            Source::Folder { volume_id, parent_id, filter, after, below, live } => {
                 let entries = db::children_page(conn, *volume_id, *parent_id, filter, after.as_ref(), limit).unwrap_or_default();
+                let ran_out = entries.len() < limit;
                 if let Some(last) = entries.last() {
                     *after = Some(db::FolderKey::of(last));
                 }
                 let rules = entries.iter().any(|e| e.kind == db::KIND_EXCLUDED).then(|| ExcludeRules::load(conn, *volume_id));
-                let mut rows: Vec<Row> = entries
+                let rows: Vec<Row> = entries
                     .into_iter()
                     .filter_map(|e| match &rules {
                         Some(r) => reasoned(Row::from_entry(e), true, r),
                         None => Some(Row::from_entry(e)),
                     })
                     .collect();
+                let mut rows = merge_live(rows, live, ran_out);
                 // The folder ran out: on into the files below it, in this page.
-                if rows.len() < limit
-                    && let Some(b) = below.take()
-                {
+                if ran_out && let Some(b) = below.take() {
                     let mut next = Source::Subtree { volume_id: *volume_id, rel: b.rel, cond: Some(b.cond), after: None };
-                    let more = next.read_entries(conn, limit - rows.len());
+                    let more = next.read_entries(conn, limit.saturating_sub(rows.len()));
                     rows.extend(more);
                     *self = next;
                 }
@@ -92,6 +102,32 @@ impl Source {
             })
             .collect()
     }
+}
+
+/// Where a row of a folder sorts: folders first, then by name as SQLite's
+/// `NOCASE` compares (ASCII letters folded), as `db::children_page` orders.
+pub fn list_key(r: &Row) -> (bool, String) {
+    (!r.is_folder_like(), r.name.to_ascii_lowercase())
+}
+
+/// A page of a folder's rows with the live ones that sort among them put in
+/// place; once the folder ran out (`all`), the rest of them at its end.
+fn merge_live(rows: Vec<Row>, live: &mut VecDeque<Row>, all: bool) -> Vec<Row> {
+    if live.is_empty() {
+        return rows;
+    }
+    let mut out = Vec::with_capacity(rows.len() + live.len());
+    for r in rows {
+        let key = list_key(&r);
+        while live.front().is_some_and(|l| list_key(l) < key) {
+            out.extend(live.pop_front());
+        }
+        out.push(r);
+    }
+    if all {
+        out.extend(live.drain(..));
+    }
+    out
 }
 
 /// The paged list on screen.
@@ -343,9 +379,13 @@ mod tests {
         upsert_entry(&c, v, Some(root), "z.jpg", "z.jpg", KIND_FILE, 1, None, 1).unwrap();
 
         let below = Some(Below { rel: "P".into(), cond: db::not_directly_in(p) });
+        // Code files read from the disk, put among the folder's own files.
+        let md = std::fs::metadata(dir.path()).unwrap();
+        let live: VecDeque<Row> =
+            ["m.js", "zz.py"].iter().map(|n| Row::from_live(v, "P", n.to_string(), db::KIND_FILE, &md)).collect();
         let filter = db::ListFilter { ext: None, hide_excluded: false, hide_hidden: false };
         let whole = |page: usize| {
-            let mut s = Source::Folder { volume_id: v, parent_id: p, filter: filter.clone(), after: None, below: below.clone() };
+            let mut s = Source::Folder { volume_id: v, parent_id: p, filter: filter.clone(), after: None, below: below.clone(), live: live.clone() };
             let mut out = Vec::new();
             loop {
                 let rows = s.read(&c, page);
@@ -356,7 +396,15 @@ mod tests {
                 }
             }
         };
-        let want: Vec<(String, bool)> = [("P/A", false), ("P/x.jpg", false), ("P/y.jpg", false), ("P/A/B/b1.jpg", true), ("P/A/a1.jpg", true)]
+        let want: Vec<(String, bool)> = [
+            ("P/A", false),
+            ("P/m.js", false),
+            ("P/x.jpg", false),
+            ("P/y.jpg", false),
+            ("P/zz.py", false),
+            ("P/A/B/b1.jpg", true),
+            ("P/A/a1.jpg", true),
+        ]
             .iter()
             .map(|(p, b)| (p.to_string(), *b))
             .collect();

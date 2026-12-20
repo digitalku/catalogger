@@ -5,6 +5,25 @@ changes something.
 
 ## Where it stands
 
+After 1.4.0 (2026-12-20, not released, not committed): **Exclude Code
+Files from Index** replaces Hide Code Files from Search (the owner wanted
+code out of the catalog to keep it small): Preferences → This Catalog,
+beside Exclude Hidden Folders, off at first, `meta` `exclude_code`. By
+extension only (the owner's choice: folders such as `node_modules` stay,
+with their other files); scans, folder sync and Catalogger's own copies,
+new files and renames leave code files and links out; switched on, it asks
+with the count, parks them and offers Clean Up; switched off, Scan Now.
+Browsing an attached location still lists a folder's code files, read
+from the disk, dimmed as not indexed (the owner's wish after trying it).
+Folder sizes count only what is cataloged. Also fixed: a scan whose
+exclude patterns changed while it ran counted the rows it was about to
+drop in the folder sizes (`recompute_sizes` now after `delete_stale`), and
+folder sync sets a folder's size from what it holds. Checked by tests
+(110, `code_files_left_out`), headless (`excludecode:`, question, toasts,
+search) and on the 1.88-million-entry catalog (596 → 320 MB after Clean Up;
+`DEVELOPMENT.md`); the Preferences row seen headless (`spinrow:` now
+scrolls to any row). Quitting right after Clean Up Catalog keeps the
+headless process alive (also before this change; not looked into).
 Version 1.4.0, released 2026-12-20 on the Digitalku remote (tag `v1.4.0`,
 commit `d35bf08`, pushed; stable `f530a760…`, 4.2 MB download): **Hide Code Files**,
 a check item in the filter popover (per catalog, off at first): search
@@ -13,7 +32,7 @@ such as `node_modules`; `is:code` finds them, and the switch steps aside
 for `is:code`, `*.py` or typed extensions. Checked by unit tests and
 headless (`hidecode:`, `results`); the popover itself is not in headless
 snapshots, so its look is for the owner with `cargo run`. Speed on the
-1.88-million-entry scratch catalog in `DEVELOPMENT.md`. Also in 1.4.0
+1.88-million-entry scratch catalog (since replaced). Also in 1.4.0
 (committed 2026-12-17): Catalogger's desktop
 notifications are withdrawn once seen, so the Ubuntu Dock's badge on its
 icon goes: when the window is active again, Identical Files opens, the

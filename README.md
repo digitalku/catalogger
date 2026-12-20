@@ -71,7 +71,8 @@ even when the disk sits in a drawer. Files open once their disk is attached.
   `OR`, parentheses and a leading `-` combine them, as in Roost:
   `(tag:bali OR tag:lombok) -tag:wip`. `tag:NAME` (`tag:"two words"`),
   `note:TEXT`, `source:TEXT`, `is:tagged`, `is:untagged`, `is:noted`,
-  `is:sourced`, `is:unsourced` and `is:code` narrow it. Results come best first:
+  `is:sourced`, `is:unsourced` and `is:code` (code files, in a catalog that
+  keeps them) narrow it. Results come best first:
   folders named exactly the words, then files named so (extension or
   not), then the rest under an **Other Matches** band: names starting
   with the words, names holding them as whole words (`hd-wallpaper-4k`,
@@ -128,17 +129,21 @@ even when the disk sits in a drawer. Files open once their disk is attached.
   subfolders"). From the catalog, so it works with the disk away; however
   many files there are, loaded by pages as you scroll. **Show in Folder**
   opens a subfolder file's own folder.
-- **Hide Code Files** (filter button, under Search): search leaves out source
-  code, build output and project data (`.js`, `.py`, `.rs`, `.json`, `.o`,
-  `.css`, …) and everything in folders such as `node_modules`, `vendor`,
-  `__pycache__` or `venv`, so the many small files of a project do not crowd
-  the results. `.html`, `.xml`, `.md`, `.txt` and `.svg` stay, and so do
-  `build`, `dist` and `target` folders (a user's own may have the name).
-  Search only: folders and Show Subfolder Contents still list everything.
-  Kept per catalog, off at first. The header says "code files hidden"
-  while it acts; an empty result offers **Show Code Files**. It steps aside
-  when the search asks for code: `is:code`, a pattern such as `*.py`, or
-  extensions typed in the filter; `-is:code` hides code for one search.
+- **Exclude Code Files from Index** (Preferences → This Catalog, beside
+  Exclude Hidden Folders; off at first): source code, build output and
+  project data (`.js`, `.py`, `.rs`, `.json`, `.o`, `.css`, …, by extension)
+  are not cataloged, to keep the catalog small and search free of them.
+  Folders stay, and so does everything else in them: a `readme.md` inside
+  `node_modules` is still found. `.html`, `.xml`, `.md`, `.txt` and `.svg`
+  are not code. Turned on in a catalog that has code, it asks first, takes
+  them out (their tags and notes come back if it is turned off before Clean
+  Up Catalog) and offers **Clean Up** to give the space back. Turned off,
+  they come back at each location's next scan (**Scan Now** in the toast).
+  While a location is attached, its folders still list their code files,
+  read from the disk and dimmed as not indexed (no tags, notes or ratings;
+  search does not find them; not in Show Subfolder Contents). Folder sizes
+  count only what is cataloged, as for excluded folders. A whole folder
+  such as `node_modules` can still be excluded with a pattern.
 - **Show only a kind of file** (filter button): Pictures, Videos, Audio,
   Documents, Archives, or extensions typed in (`jpg, cr2`), and a **Rating**
   part ("★★★★ and up"). It applies to the

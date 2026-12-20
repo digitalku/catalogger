@@ -36,8 +36,6 @@ pub struct CatalogSettings {
     pub column_widths: BTreeMap<String, i32>,
     pub inspector: bool,
     pub show_hidden: bool,
-    /// Search leaves out code files (missing: off).
-    pub hide_code: bool,
     pub folder_covers: bool,
     pub search_in: u32,
     pub tag_rule_any: bool,
@@ -109,7 +107,6 @@ impl CatalogSettings {
             column_widths: cfg.column_widths.clone(),
             inspector: cfg.inspector,
             show_hidden: cfg.show_hidden,
-            hide_code: cfg.hide_code,
             folder_covers: cfg.folder_covers,
             search_in: cfg.search_in,
             tag_rule_any: cfg.tag_rule_any,
@@ -131,7 +128,6 @@ impl CatalogSettings {
         cfg.column_widths = self.column_widths.clone();
         cfg.inspector = self.inspector;
         cfg.show_hidden = self.show_hidden;
-        cfg.hide_code = self.hide_code;
         cfg.folder_covers = self.folder_covers;
         cfg.search_in = self.search_in.min(2);
         cfg.tag_rule_any = self.tag_rule_any;

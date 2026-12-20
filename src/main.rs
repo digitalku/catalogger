@@ -3,6 +3,7 @@ mod catalog;
 mod catalog_settings;
 mod config;
 mod db;
+mod diskfind;
 mod dupes;
 mod exclude;
 mod filetype;

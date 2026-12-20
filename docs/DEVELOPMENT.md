@@ -10,7 +10,7 @@ System packages: give the owner `sudo apt install …` to run; never run sudo.
 
 ```bash
 cargo build
-cargo test            # 110 unit tests (db, rank, ops, scanner, …) and 2 ignored benches
+cargo test            # 112 unit tests (db, rank, ops, scanner, …) and 2 ignored benches
 cargo clippy          # kept warning-free
 cargo run             # the owner's way of trying the app
 ```
@@ -68,7 +68,7 @@ Nth; the steps after act there) `closewindow` `windows` (prints them)
 `opencatalog:PATH` / `newcatalog:PATH` (as Open Catalog… / New Catalog…
 after their chooser)
 `cleanup` (Clean Up Catalog without its question)
-`excludecode:1|0` (Exclude Code Files from Index as Preferences does;
+`scope:N` (0–3, 3 This Folder, Including Not Indexed) `scopemenu` (opens the scope menu and prints its items; popovers are not in snapshots) `excludecode:1|0` (Exclude Code Files from Index as Preferences does;
 `respond:ok` to its question) `results` (prints the header's subtitle,
 the page shown and the rows' paths)
 `clipboard` (prints the clipboard's text) `menu:Y` / `menu:Y,item` (opens

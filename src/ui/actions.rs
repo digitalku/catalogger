@@ -590,6 +590,7 @@ impl App {
     /// Enables what makes sense for the folder on screen and the selection.
     pub fn update_actions(&self) {
         self.update_undo_actions();
+        self.refresh_scope();
         let rows = self.selected_rows();
         let (has_catalog, clip, mode, listing, loc_online, has_volumes) = {
             let st = self.state.borrow();

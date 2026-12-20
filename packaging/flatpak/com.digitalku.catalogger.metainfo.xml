@@ -58,6 +58,7 @@
     <release version="1.5.0" date="2026-12-20">
       <description>
         <p>Code files can stay out of the catalog: turn on Exclude Code Files from Index in Preferences, and source code, build output and project data are no longer cataloged, which keeps the catalog much smaller. Their folders stay, and an attached location still shows them when you browse, marked as not indexed.</p>
+        <p>Search can look at what is not indexed too: choose This Folder, Including Not Indexed, and code files and the contents of excluded folders are found on the disk, among the other results. The search menu also names the location it searches, such as In “Projects”, instead of This Location.</p>
         <p>This replaces Hide Code Files under the filter button. Folder sizes are also kept right when exclude patterns change during a scan.</p>
       </description>
     </release>

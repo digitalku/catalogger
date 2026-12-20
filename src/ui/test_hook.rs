@@ -14,7 +14,8 @@
 //! search:TEXT          search ("" ends the search)
 //! type:TEXT            put TEXT in the search entry as typed (searches after its pause)
 //! enter                press Enter in the search entry
-//! scope:N              where search looks: 0 every disk, 1 this disk, 2 this folder
+//! scopemenu            open the scope menu and print its items (wait:1 before snap)
+//! scope:N              where search looks: 0 every location, 1 this location, 2 this folder, 3 this folder including not indexed
 //! pattern:all|PAT      add an exclude pattern as the settings do (`N|PAT`: the N-th disk only)
 //! hidden:1|0           switch Exclude Hidden Folders as Preferences does
 //! scanexclude          exclude the top folder the running scan is in
@@ -239,6 +240,27 @@ pub fn start(app: &Rc<App>) {
                     app.br.search_entry.emit_activate();
                 }
                 "scope" => app.br.search_scope.set_selected(arg.parse().unwrap_or(0)),
+                "scopemenu" => {
+                    // Opens the scope menu (wait:1, then snap) and prints its
+                    // items as written: text, greyed out or not, tooltip.
+                    app.br.search_scope.emit_by_name::<()>("activate", &[]);
+                    let weak = Rc::downgrade(&app);
+                    glib::timeout_add_local_once(std::time::Duration::from_millis(500), move || {
+                        let Some(app) = weak.upgrade() else { return };
+                        let mut items: Vec<(u32, bool, String)> = Vec::new();
+                        for (w, list) in app.br.scope_items.borrow().iter() {
+                            let Some(i) = w.upgrade() else { continue };
+                            let Some(b) = i.child() else { continue };
+                            let label = b.first_child().and_then(|c| c.next_sibling()).and_downcast::<gtk::Label>().map(|l| l.text().to_string()).unwrap_or_default();
+                            let tip = b.tooltip_text().map(|t| t.to_string()).unwrap_or_default();
+                            items.push((i.position(), *list, format!("{label} sensitive={} tip={tip:?}", b.is_sensitive())));
+                        }
+                        items.sort();
+                        for (pos, list, t) in items {
+                            eprintln!("catalogger: scope item {pos} {} {t}", if list { "menu" } else { "button" });
+                        }
+                    });
+                }
                 "excludecode" => app.set_code_excluded(arg == "1", || {}),
                 "results" => {
                     let mut paths = Vec::new();
@@ -686,11 +708,11 @@ pub fn start(app: &Rc<App>) {
                             if let (Some(s), Some(v)) = (spin, value) {
                                 s.set_value(v);
                             }
-                            if let Some(sw) = r.ancestor(gtk::ScrolledWindow::static_type()).and_downcast::<gtk::ScrolledWindow>() {
-                                if let Some(p) = r.compute_point(&sw, &gtk::graphene::Point::new(0.0, 0.0)) {
-                                    let adj = sw.vadjustment();
-                                    adj.set_value(adj.value() + p.y() as f64 - 80.0);
-                                }
+                            if let Some(sw) = r.ancestor(gtk::ScrolledWindow::static_type()).and_downcast::<gtk::ScrolledWindow>()
+                                && let Some(p) = r.compute_point(&sw, &gtk::graphene::Point::new(0.0, 0.0))
+                            {
+                                let adj = sw.vadjustment();
+                                adj.set_value(adj.value() + p.y() as f64 - 80.0);
                             }
                             let kb = app.state.borrow().catalog.as_ref().map(|c| crate::dupes::min_kb(&c.conn));
                             match spin {

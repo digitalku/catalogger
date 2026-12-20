@@ -61,9 +61,17 @@ even when the disk sits in a drawer. Files open once their disk is attached.
   folder of a disk already in the catalog just opens it there.
 - **Offline browsing.** A disk that is not attached is browsed from the catalog,
   thumbnails included, under a banner. Opening a file asks for the disk.
-- **Search** every disk at once, only the current one, or only the folder on
-  screen and what is below it (**This Folder**); where a new search looks is
-  set in Preferences → This Catalog → View (**Search In**). A search starts a second
+- **Search** every location at once (**All Locations**), only the open
+  folder's location (the menu says its name: **In “Projects”**), or only
+  the folder on screen and what is below it (**This Folder**); where a new
+  search looks is set in Preferences → This Catalog → View (**Search In**).
+  **This Folder, Including Not Indexed** (the button says **This Folder +**)
+  also finds what the catalog does not hold, read from the disk: code files
+  (Exclude Code Files from Index) and what is inside excluded folders. Those
+  results come in as the disk is read, dimmed as not indexed, among the
+  others where they rank; the subtitle counts them, and a stop button ends
+  the disk's part. By name only: `tag:`, `note:` and `rating:` never find
+  them. Only for an attached location on this computer, not a network one. A search starts a second
   after the last key (from two characters on), or at once with Enter; with
   **Search While Typing** off, only Enter searches. A word finds names, notes
   and tag names holding it (substring, case-insensitive); `*` and `?` match
@@ -98,8 +106,8 @@ even when the disk sits in a drawer. Files open once their disk is attached.
   beside the scope ticks several tags at once: **All** finds only items
   with every ticked tag (`tag:liburan tag:kerja`), **Any** items with one of
   them (`(tag:liburan OR tag:kerja)`). A search field at the top of its
-  menu finds a tag; Enter ticks the first one found. With **This Location**
-  or **This Folder**, it lists only the tags found there, with their counts
+  menu finds a tag; Enter ticks the first one found. With the location or
+  **This Folder**, it lists only the tags found there, with their counts
   there (a ticked tag stays, with 0). It reads the query, so tags typed by
   hand show ticked, and it rewrites only the tag part of it; the rule is
   remembered. A query with a

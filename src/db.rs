@@ -1249,6 +1249,14 @@ pub fn count_below_marked(conn: &Connection, volume_id: i64, path: &str) -> Resu
     )
 }
 
+/// The excluded folders at or below `path` (This Folder, Including Not
+/// Indexed walks their insides).
+pub fn excluded_below(conn: &Connection, volume_id: i64, path: &str) -> Result<Vec<String>> {
+    let mut st = conn.prepare(&format!("SELECT path FROM entries WHERE volume_id = ?1 AND kind = {KIND_EXCLUDED} AND {}", subtree_cond(2)))?;
+    let rows = st.query_map(params![volume_id, path], |r| r.get(0))?;
+    rows.collect()
+}
+
 /// Deletes what is below the excluded folders at or under `path` (rows a
 /// scan wrote there before it heard of the exclude). Returns ids with
 /// thumbnails.
@@ -2275,7 +2283,7 @@ pub fn positive_terms(node: &crate::query::Node) -> usize {
 
 /// `in_folders(path, word)`: a folder above the item (the part of its path
 /// before the last `/`) holds `word` (lower case already), case ignored.
-fn in_folders(path: &str, word: &str) -> bool {
+pub fn in_folders(path: &str, word: &str) -> bool {
     let Some(i) = path.rfind('/') else { return false };
     let dirs = &path[..i];
     if dirs.is_ascii() && word.is_ascii() {

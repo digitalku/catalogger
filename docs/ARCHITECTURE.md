@@ -11,6 +11,7 @@ binary, no build script, no GObject subclasses, no `.ui` files.
 | `catalog.rs` | `CatalogDir`: paths inside a catalog folder; thumbnail files (write, remove); `backup_to` / `restore_from` (`VACUUM INTO`, thumbnails left out but for custom ones); `clean_up` (check, FTS optimize, unused thumbnails, compact) | gio (free space) |
 | `apps.rs` | The computer's apps for Open With: `gio::AppInfo` outside the Flatpak; inside it the host's `.desktop` files (`/run/host`, Flatpak and Snap exports) and `mimeapps.list`, launched through `flatpak-spawn --host`: `gdbus call` of `org.freedesktop.Application.Open` (waited for) for D-Bus activatable apps, else `gio launch`, both with an activation token | gio |
 | `rank.rs` | Search order: how well a name matches the plain words of a query (1 exact folder … 6 not in the name), name splitting into words | no |
+| `diskfind.rs` | This Folder, Including Not Indexed: `Walk` reads only what the catalog does not hold (inside excluded folders; code names everywhere with Exclude Code Files on), names first, same device, not into catalogs; `name_matches` answers the query as far as a name can | no |
 | `query.rs` | The search language (Roost's grammar): parser to a `Node` tree, errors with their place, `last_word` for suggestions, `tag_view` / `with_tags` for the Tags button, `tag_term` quoting | no |
 | `db.rs` | Schema + migrations, all SQL: volumes (overlaps, absorb), excludes, entries, search (`query_sql` from a `query::Node`), subtree ops, tags (rename, `merge_tags`), hashes and duplicate sets | no |
 | `sources.rs` | Where a file came from, read from its extended attributes (`libc` `llistxattr`/`lgetxattr`: `user.xdg.origin.url`, `user.xdg.referrer.url`, `user.Zone.Identifier`), `copy_attrs` for Catalogger's copies, `is_link`, `site_of`, `short` | no |
@@ -29,7 +30,7 @@ binary, no build script, no GObject subclasses, no `.ui` files.
 | `ui/welcome.rs` | Catalog chooser page; Open in New Window on a recent row (right click); `open_catalog_from_menu` / `create_catalog_from_menu` (a new window when this one shows a catalog) | yes |
 | `ui/windows.rs` | Several windows: `new_window` (Ctrl+N, `--new-window`), `window_with_catalog` (one catalog, one window), the app-wide file clipboard (paths), `share_config`, `tell_other_windows` after a file operation, asking before closing during one | yes |
 | `ui/sidebar.rs` | Location list ("disks" in the code; `location_icon`: folder, whole disk, removable, network), Identical Files row, Tags row (`tags_row_list`, the count), progress boxes (scan, thumbnails), `refresh_volumes`; the locations' order (`Config::location_order`, kept in `settings.json`; dragging a row: a private `LocationDrag` value, one drop target on the list drawing a line, scrolling near its edges; Move Up / Move Down) | yes |
-| `ui/browser.rs` | `Row`, grid/list factories, `navigate`/history (Back/Forward), `load_location`, exclude reasons, path bar, search, open/Open With | yes |
+| `ui/browser.rs` | `Row`, grid/list factories, `navigate`/history (Back/Forward), `load_location`, exclude reasons, path bar, search, the scope menu (`SCOPE_*`; its items written by `fill_scope_item` from `scope_here`, again on `refresh_scope`: the location's name, greyed out where it cannot search), open/Open With | yes |
 | `ui/subfolders.rs` | Show Subfolder Contents (`win.subfolders`, `below_part`: what follows a folder, `mark_band`, the header's `subtitle`), the type filter (`set_filter`) and rating filter (`win.rating-filter`, `set_min_stars`), chips, thumbnails of long lists by scroll position | yes |
 | `ui/divider.rs` | The grid's subfolder divider: the grid shows `FlattenListModel[Slice(store, 0, band), divider items, Slice(store, band, …)]` with its own selection kept equal to the store's (`grid_to_store`/`store_to_grid`, `selection_to_grid`/`selection_from_grid`); columns fixed from the scroller width (`fit_grid_columns`) so the divider fills its row | yes |
 | `ui/ratings.rs` | Stars: `win.rate` (keys 0–5 on the views, item menu, inspector buttons), Undo for several items, the sidebar's Ratings group (`refresh_ratings`, a row searches `rating:N`), `stars_markup` | yes |
@@ -41,7 +42,8 @@ binary, no build script, no GObject subclasses, no `.ui` files.
 | `ui/dnd.rs` | Drag sources on cells, drop targets (folder cells, view background, crumbs, disks), move/copy rule, spring-loaded folders | yes |
 | `ui/tags.rs` | Tag dots (five, then "+N"), `refresh_tags` (the count, `tag_list`, the Tags page), tag rename (merge)/colour/delete, `redraw_selected_tags` | yes |
 | `ui/tagspage.rs` | The Tags page (`pages` stack page `tags`, `Mode::Tags`, history `PlaceKind::Tags`): filter, sort, multiple selection, the `tp.*` actions, New Tag; hides the inspector while shown (`inspector_away`) | yes |
-| `ui/tagpick.rs` | The search bar's Tags button: tick tags, Any / All rule; a view of the query (`query::tag_view`, `with_tags`), the rule in `config.tag_rule_any`; a search field on top (Enter ticks the first match); with This Location / This Folder only the tags there (`db::tag_counts_within` on a worker) | yes |
+| `ui/diskscope.rs` | The disk part of `SCOPE_DISK`: `DiskPrep` (excluded folders, read with the search), the walk on a thread, batches put among the results by rank (`insert_ranked`), the subtitle (`search_base` + the disk's count), `disk_stop`; `cancel_load` stops it | yes |
+| `ui/tagpick.rs` | The search bar's Tags button: tick tags, Any / All rule; a view of the query (`query::tag_view`, `with_tags`), the rule in `config.tag_rule_any`; a search field on top (Enter ticks the first match); with the location, This Folder or This Folder + only the tags there (`db::tag_counts_within` on a worker) | yes |
 | `ui/suggest.rs` | The search field's error line and offers popover (tags, fields, `is:` values) | yes |
 | `ui/tagfield.rs` | The inspector's tag field list (`offers`: Recent from `config.recent_tags` filled up with the most used, or the tags holding what is typed and Create; Up/Down/Enter/Escape; `note_recent_tag`) and the chips' right-click menu (search, Add to Search, Search Without, Search in New Tab, Take Off) | yes |
 | `ui/protect.rs` | Catalog folders (`KIND_CATALOG`): `rows_allowed`/`paths_allowed` (refuse copy, move or delete of a catalog, delete of a folder holding one, any change to the folder holding the open catalog), `refuse_open` (toast with Open Catalog). Detection is `CatalogDir::is_catalog` in the scanner, `ops::folder_kind` and `live_rows`; `load_location` sends places inside a catalog to its parent | yes |
@@ -127,7 +129,8 @@ with user attributes: `/tmp`'s tmpfs and `target/` on ext4 have them).
   item, restore a history place's selection) goes through `after_load`.
   With Exclude Code Files from Index on and the location attached, a
   folder's code files are read from the disk with it (`live_code_rows`,
-  marked by `CODE_REASON`, drawn dimmed by `Row::not_indexed`), and
+  marked by `CODE_REASON`, drawn dimmed by `Row::not_indexed`, without the
+  excluded folders' emblem), and
   `Source::Folder.live` puts each among the catalog's rows where it sorts
   (`merge_live`, `list_key`).
   Folders load **by pages** (`ui/paging.rs`, as Roost): the

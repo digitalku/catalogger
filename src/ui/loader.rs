@@ -147,6 +147,8 @@ impl App {
 
     /// Forgets a load on its way: its answer is not shown.
     pub(super) fn cancel_load(&self) {
+        // A walk of the disk belongs to the list it adds to.
+        self.stop_disk_search();
         let mut st = self.state.borrow_mut();
         if st.loading {
             if let Some(cat) = &st.catalog {

@@ -5,6 +5,11 @@ owner says so; then move what is built into the main docs and delete the plan.
 
 Waiting for the owner's word: none.
 
+Built on 2026-12-20 for 1.5.0: the location's real name in the search
+scope ("In “Projects”" for This Location; This Folder stays, the owner's
+wish), and **This Folder, Including Not Indexed**: This Folder's search
+plus the not-indexed matches read from the disk, with the defaults below.
+
 Built on 2026-12-20 after 1.4.0: Exclude Code Files from Index, by
 extension only (the owner's choice), replacing Hide Code Files from Search
 (1.4.0: code files hidden in search, asked as Alfred on macOS leaves
@@ -275,6 +280,15 @@ Each was built with the default shown; the owner may still decide otherwise.
 | Exclude Code Files: links named like code (`libfoo.so`) | Left out too, as `is:code` counts them |
 | Exclude Code Files: `json`, `yaml`, `xml`, `html`; lists editable | `json`/`yaml` are code, `xml`/`html` not; fixed in `filetype.rs` |
 | Exclude Code Files: browsing an attached location | Code files still listed, read from the disk, dimmed as not indexed (the owner, 2026-12-20, after trying it) |
+| Scope menu: "This Location" or the name | "In “Projects”" (cut at 24 characters, whole in the tooltip), with the sidebar's icon; This Folder stays (the owner); greyed out with no folder open |
+| Scope menu: at a location's top folder | All items stay; In “Projects” and This Folder search the same there |
+| Preferences → Search In | Unchanged: All Locations, This Location, This Folder |
+| Including Not Indexed: a fourth scope or a check | A fourth scope, "This Folder, Including Not Indexed"; the button says "This Folder +" (the owner agreed) |
+| Including Not Indexed: what is read from the disk | Only what the catalog cannot answer: the inside of excluded folders, and code names everywhere with Exclude Code Files on; nothing to walk, then it searches as This Folder |
+| Including Not Indexed: order | Among the catalog's results by the same rank, inserted as batches arrive (100 ms or 200 at a time); at most 2,000 from the disk, all counted |
+| Including Not Indexed: terms the disk cannot answer | `tag:`, `note:`, `rating:`, `source:`, `is:tagged`… never match a not-indexed item; their negations always do; a rating filter skips the disk |
+| Including Not Indexed: where | An attached location on this computer; not network ones, not planned (the owner: file managers do not search there either); not a default in Preferences (the owner agreed) |
+| Including Not Indexed: a cache of the walk between searches | Not built: a walk of `/usr` (314,000 names) took under half a second warm |
 | `is:code` kept | Yes, by extension (code files in a catalog that keeps them) |
 
 ## Ideas mentioned, not planned

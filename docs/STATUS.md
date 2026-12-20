@@ -5,7 +5,20 @@ changes something.
 
 ## Where it stands
 
-After 1.4.0 (2026-12-20, not released, not committed): **Exclude Code
+1.5.0 (2026-12-20): first tagged at `3d35c9f` and built, never published;
+the owner then asked for more in 1.5.0, so the tag `v1.5.0` moves to the
+release commit that holds it. Added since: code files dimmed only, without
+the not-indexed emblem (the owner's wish), and not listed twice when the
+catalog still holds them; the search scope menu names the location ("In
+“Projects”"; This Folder stays); and **This Folder, Including Not
+Indexed** (button "This Folder +"): This Folder's results plus what the
+catalog does not hold, read from the disk (`diskfind.rs`,
+`ui/diskscope.rs`), only for attached local locations. Checked by tests
+(112) and headless (`scope:3`, `scopemenu`, `results`, Show in Folder and
+Back; `/usr` walked in under 0.5 s warm). The scope menu's popover is not
+in headless snapshots: its look is for the owner with `cargo run`.
+
+**Exclude Code
 Files from Index** replaces Hide Code Files from Search (the owner wanted
 code out of the catalog to keep it small): Preferences → This Catalog,
 beside Exclude Hidden Folders, off at first, `meta` `exclude_code`. By

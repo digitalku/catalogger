@@ -12,6 +12,7 @@ mod customthumbs;
 mod dblclick;
 mod dialogs;
 mod divider;
+mod diskscope;
 mod dnd;
 mod subfolders;
 mod indexing;
@@ -227,6 +228,11 @@ pub struct State {
     /// The plain words of the search on screen, lower case: marked in
     /// names and locations (`rank::marked_words`).
     pub search_words: Vec<String>,
+    /// The search's subtitle from the catalog; the disk's part follows
+    /// (`diskscope::set_search_subtitle`).
+    pub search_base: String,
+    /// This Folder, Including Not Indexed: its walk of the disk.
+    pub disk_search: Option<diskscope::DiskSearch>,
     /// That search lets words match folders above the items.
     pub search_folders: bool,
     /// Which view `apply_view` set up last (true: the list).
@@ -500,6 +506,8 @@ impl App {
                 after_load: Vec::new(),
                 shown_place: String::new(),
                 search_words: Vec::new(),
+                search_base: String::new(),
+                disk_search: None,
                 search_folders: false,
                 list_shown: None,
                 fitting_columns: false,

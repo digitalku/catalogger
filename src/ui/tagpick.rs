@@ -248,7 +248,7 @@ impl App {
         let hide = !st.config.show_hidden;
         match (selected, &st.location) {
             (1, Location::Folder { volume_id, .. }) => Some((*volume_id, String::new(), hide)),
-            (2, Location::Folder { volume_id, rel }) => Some((*volume_id, rel.clone(), hide)),
+            (2 | 3, Location::Folder { volume_id, rel }) => Some((*volume_id, rel.clone(), hide)),
             _ => None,
         }
     }

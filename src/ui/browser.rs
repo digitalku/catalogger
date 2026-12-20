@@ -10,10 +10,21 @@ use crate::exclude::Excluder;
 use crate::ops;
 use adw::prelude::*;
 use gtk::{gdk, gio, glib};
+use std::cell::RefCell;
 use std::os::unix::fs::MetadataExt;
 use std::rc::Rc;
 
 const SEARCH_LIMIT: usize = 2000;
+/// The search scopes, as the menu lists them (`config.search_in` keeps the
+/// first three; tabs and history all four).
+pub const SCOPE_LOCATION: u32 = 1;
+pub const SCOPE_FOLDER: u32 = 2;
+pub const SCOPE_DISK: u32 = 3;
+
+/// A name cut to `max` characters, with "…".
+fn short_name(name: &str, max: usize) -> String {
+    if name.chars().count() <= max { name.to_string() } else { format!("{}…", name.chars().take(max - 1).collect::<String>()) }
+}
 /// A search's query, scope, type filter and hidden rule (`db::search_count`).
 type SearchArgs = (String, Option<(i64, String)>, Option<String>, bool);
 
@@ -124,14 +135,20 @@ impl Row {
 
     /// An item read from the disk now, in folder `rel`; not in the catalog.
     pub(super) fn from_live(volume_id: i64, rel: &str, name: String, kind: i64, md: &std::fs::Metadata) -> Self {
+        let size = if kind == KIND_FILE { md.len() as i64 } else { 0 };
+        Self::not_in_catalog(volume_id, ops::join_rel(rel, &name), name, kind, size, Some(md.mtime()))
+    }
+
+    /// An item read from the disk, at `rel`; not in the catalog.
+    pub(super) fn not_in_catalog(volume_id: i64, rel: String, name: String, kind: i64, size: i64, mtime: Option<i64>) -> Self {
         Self {
             id: None,
             volume_id,
-            rel: ops::join_rel(rel, &name),
+            rel,
             name,
             kind,
-            size: if kind == KIND_FILE { md.len() as i64 } else { 0 },
-            mtime: Some(md.mtime()),
+            size,
+            mtime,
             has_thumb: 0,
             exclude_reason: None,
             tags: Vec::new(),
@@ -181,7 +198,8 @@ impl Row {
     }
 
     /// Listed but not in the catalog: an excluded folder, or a code file
-    /// read from the disk (Exclude Code Files from Index).
+    /// read from the disk (Exclude Code Files from Index). Both are drawn
+    /// dimmed; only the folder carries the not-indexed emblem.
     pub fn not_indexed(&self) -> bool {
         self.kind == KIND_EXCLUDED || (self.id.is_none() && self.exclude_reason.is_some())
     }
@@ -245,6 +263,10 @@ pub struct Widgets {
     pub search_bar: gtk::SearchBar,
     pub search_entry: gtk::SearchEntry,
     pub search_scope: gtk::DropDown,
+    /// The scope menu's items as shown, the button's (`false`) and the
+    /// list's (`true`), to write again when the folder changes.
+    pub scope_items: RefCell<Vec<(glib::WeakRef<gtk::ListItem>, bool)>>,
+    pub disk_stop: gtk::Button,
     /// The files ("files": path bar, banner, views) or the Tags page ("tags").
     pub pages: gtk::Stack,
     pub tags_page: super::tagspage::Widgets,
@@ -359,12 +381,22 @@ pub fn build(config: &Config) -> Widgets {
         .search_delay(1000)
         .hexpand(true)
         .build();
-    let search_scope = gtk::DropDown::from_strings(&["All Locations", "This Location", "This Folder"]);
+    // Where to search (`SCOPE_*`); the items' texts follow the open folder
+    // (`refresh_scope`), the strings are only their keys.
+    let search_scope = gtk::DropDown::from_strings(&["all", "location", "folder", "disk"]);
     search_scope.set_tooltip_text(Some("Where to search"));
     let search_spinner = adw::Spinner::builder().visible(false).tooltip_text("Searching…").build();
+    // Stops the disk part of This Folder, Including Not Indexed.
+    let disk_stop = gtk::Button::builder()
+        .icon_name("process-stop-symbolic")
+        .tooltip_text("Stop Searching the Disk")
+        .css_classes(["flat", "circular"])
+        .visible(false)
+        .build();
     let sbox = gtk::Box::builder().spacing(6).build();
     sbox.append(&search_entry);
     sbox.append(&search_spinner);
+    sbox.append(&disk_stop);
     let tag_pick = super::tagpick::build();
     sbox.append(&tag_pick.button);
     sbox.append(&search_scope);
@@ -496,6 +528,8 @@ pub fn build(config: &Config) -> Widgets {
         search_bar,
         search_entry,
         search_scope,
+        scope_items: RefCell::default(),
+        disk_stop,
         pages,
         tags_page,
         dupes_page,
@@ -621,7 +655,7 @@ pub fn first_line(note: &str) -> String {
 /// results) on a disk that is not attached.
 fn set_emblem(emblem: &gtk::Widget, row: &Row, away: bool) {
     let icon = match row.kind {
-        _ if row.not_indexed() => "action-unavailable-symbolic",
+        KIND_EXCLUDED => "action-unavailable-symbolic",
         KIND_CATALOG => "changes-prevent-symbolic",
         _ if away => "drive-harddisk-symbolic",
         _ => "",
@@ -864,10 +898,39 @@ impl App {
         });
         let weak = Rc::downgrade(self);
         self.br.search_scope.connect_selected_notify(move |_| {
-            if let Some(app) = weak.upgrade()
-                && !app.search_is_shown()
-            {
+            let Some(app) = weak.upgrade() else { return };
+            app.refresh_scope();
+            if !app.search_is_shown() {
                 app.run_search();
+            }
+        });
+        for list in [false, true] {
+            let f = gtk::SignalListItemFactory::new();
+            f.connect_setup(|_, item| {
+                let item = item.downcast_ref::<gtk::ListItem>().unwrap();
+                let b = gtk::Box::builder().spacing(6).build();
+                b.append(&gtk::Image::new());
+                b.append(&gtk::Label::builder().xalign(0.0).hexpand(true).build());
+                b.append(&gtk::Image::from_icon_name("object-select-symbolic"));
+                item.set_child(Some(&b));
+            });
+            let weak = Rc::downgrade(self);
+            f.connect_bind(move |_, item| {
+                let Some(app) = weak.upgrade() else { return };
+                let item = item.downcast_ref::<gtk::ListItem>().unwrap();
+                let mut items = app.br.scope_items.borrow_mut();
+                items.retain(|(w, _): &(glib::WeakRef<gtk::ListItem>, bool)| w.upgrade().is_some_and(|i| &i != item));
+                items.push((item.downgrade(), list));
+                drop(items);
+                app.fill_scope_item(item, list);
+            });
+            if list { self.br.search_scope.set_list_factory(Some(&f)) } else { self.br.search_scope.set_factory(Some(&f)) }
+        }
+        let weak = Rc::downgrade(self);
+        self.br.disk_stop.connect_clicked(move |_| {
+            if let Some(app) = weak.upgrade() {
+                app.stop_disk_search();
+                app.set_search_subtitle();
             }
         });
         let weak = Rc::downgrade(self);
@@ -1644,9 +1707,12 @@ impl App {
                 move |conn| {
                     let mut total = db::children_count(conn, volume_id, parent_id, &list_filter).unwrap_or(0);
                     if let (Some(root), true, 0) = (&live_root, db::exclude_code(conn), min_stars) {
+                        // Not those the catalog still has (switched on by an
+                        // older version, or before they were taken out).
                         let code: std::collections::VecDeque<Row> = live_code_rows(volume_id, root, &live_rel)
                             .into_iter()
                             .filter(|r| !(hide_hidden && r.name.starts_with('.')) && live_filter.matches(&r.name))
+                            .filter(|r| db::entry_by_path(conn, volume_id, &r.rel).ok().flatten().is_none())
                             .collect();
                         total += code.len() as i64;
                         if let Source::Folder { live, .. } = &mut source {
@@ -2181,6 +2247,87 @@ impl App {
 
     // ---- search -------------------------------------------------------------
 
+    /// What the scope menu offers here: the open folder's location (its name
+    /// and icon), the folder's path in it, and whether its disk can be
+    /// searched (or why not).
+    fn scope_here(&self) -> (Option<(String, &'static str)>, String, Result<(), &'static str>) {
+        let st = self.state.borrow();
+        let Location::Folder { volume_id, rel } = &st.location else {
+            return (None, String::new(), Err("No folder is open"));
+        };
+        let Some(v) = st.volumes.iter().find(|v| v.vol.id == *volume_id) else {
+            return (None, String::new(), Err("No folder is open"));
+        };
+        let path = std::iter::once(v.vol.name.as_str()).chain(rel.split('/').filter(|p| !p.is_empty())).collect::<Vec<_>>().join(" › ");
+        let disk = if v.vol.fs_uuid.as_deref().is_some_and(|u| u.contains("://")) {
+            Err("Not for network locations")
+        } else if v.root.is_none() {
+            Err("Its location is not attached")
+        } else {
+            Ok(())
+        };
+        (Some((v.vol.name.clone(), super::sidebar::location_icon(&v.vol))), path, disk)
+    }
+
+    /// The scope menu's items written again for the open folder.
+    pub(super) fn refresh_scope(&self) {
+        let items: Vec<(gtk::ListItem, bool)> =
+            self.br.scope_items.borrow().iter().filter_map(|(w, list): &(glib::WeakRef<gtk::ListItem>, bool)| Some((w.upgrade()?, *list))).collect();
+        for (item, list) in items {
+            self.fill_scope_item(&item, list);
+        }
+    }
+
+    /// One item of the scope menu: All Locations, In “Projects”, This
+    /// Folder, This Folder, Including Not Indexed (the button: "This
+    /// Folder +"). In the list, an item that cannot search here is greyed
+    /// out and says why.
+    fn fill_scope_item(&self, item: &gtk::ListItem, list: bool) {
+        let Some(b) = item.child().and_downcast::<gtk::Box>() else { return };
+        let icon = b.first_child().and_downcast::<gtk::Image>().unwrap();
+        let label = icon.next_sibling().and_downcast::<gtk::Label>().unwrap();
+        let check = label.next_sibling().and_downcast::<gtk::Image>().unwrap();
+        let pos = item.position();
+        let (location, path, disk) = self.scope_here();
+        let (text, tip, ok): (String, Option<String>, Result<(), &str>) = match pos {
+            SCOPE_LOCATION => match &location {
+                Some((name, _)) => (format!("In “{}”", short_name(name, 24)), Some(name.clone()), Ok(())),
+                None => ("This Location".into(), None, Err("No folder is open")),
+            },
+            SCOPE_FOLDER => ("This Folder".into(), (!path.is_empty()).then(|| path.clone()), location.as_ref().map(|_| ()).ok_or("No folder is open")),
+            SCOPE_DISK => (
+                if list { "This Folder, Including Not Indexed" } else { "This Folder +" }.into(),
+                Some(format!("This Folder, Including Not Indexed: also what the catalog does not hold, read from the disk{}", if path.is_empty() { String::new() } else { format!("\n{path}") })),
+                disk,
+            ),
+            _ => ("All Locations".into(), None, Ok(())),
+        };
+        label.set_text(&text);
+        match (pos, &location) {
+            (SCOPE_LOCATION, Some((_, i))) => {
+                icon.set_icon_name(Some(i));
+                icon.set_visible(true);
+            }
+            _ => icon.set_visible(false),
+        }
+        check.set_visible(list && self.br.search_scope.selected() == pos);
+        if list {
+            b.set_sensitive(ok.is_ok());
+            item.set_selectable(ok.is_ok());
+            item.set_activatable(ok.is_ok());
+            b.set_tooltip_text(match ok {
+                Err(why) => Some(why),
+                Ok(()) => tip.as_deref(),
+            });
+        } else {
+            self.br.search_scope.set_tooltip_text(Some(&match tip {
+                Some(t) if pos != SCOPE_DISK => format!("Where to search: {t}"),
+                Some(t) => t,
+                None => "Where to search".into(),
+            }));
+        }
+    }
+
     /// True when the results on screen are already those of the search text
     /// and scope (a step restored by Back or Forward).
     fn search_is_shown(&self) -> bool {
@@ -2221,11 +2368,15 @@ impl App {
         }
         // This disk, or this folder and what is below it.
         let at = self.state.borrow().location.clone();
-        let within: Option<(i64, String)> = match (self.br.search_scope.selected(), &at) {
-            (1, Location::Folder { volume_id, .. }) => Some((*volume_id, String::new())),
-            (2, Location::Folder { volume_id, rel }) => Some((*volume_id, rel.clone())),
+        let scope = self.br.search_scope.selected();
+        let within: Option<(i64, String)> = match (scope, &at) {
+            (SCOPE_LOCATION, Location::Folder { volume_id, .. }) => Some((*volume_id, String::new())),
+            (SCOPE_FOLDER | SCOPE_DISK, Location::Folder { volume_id, rel }) => Some((*volume_id, rel.clone())),
             _ => None,
         };
+        // Including Not Indexed: the disk too, where it can be read.
+        let disk = (scope == SCOPE_DISK && self.scope_here().2.is_ok()).then(|| within.clone()).flatten();
+        let disk_at = disk.clone();
         let title = match &within {
             None => "Search".to_string(),
             Some((v, rel)) => {
@@ -2245,6 +2396,7 @@ impl App {
         // For counting every match once the best are shown.
         let count_args = (text.clone(), within.clone(), filter_sql.clone(), hide_hidden);
         let work = move |conn: &rusqlite::Connection| {
+            let prep = disk_at.as_ref().map(|(v, rel)| super::diskscope::DiskPrep::read(conn, *v, rel));
             let found = db::search_ranked(conn, &query, within.as_ref().map(|(v, r)| (*v, r.as_str())), filter_sql.as_deref(), hide_hidden, SEARCH_LIMIT)
                 .unwrap_or(db::Ranked { rows: Vec::new(), best: 0 });
             // The best matches (exact names), before the band.
@@ -2269,7 +2421,7 @@ impl App {
             {
                 r.band = true;
             }
-            rows
+            (rows, prep)
         };
         let kind = PlaceKind::Search { query: text.clone(), scope: self.br.search_scope.selected(), at };
         let entering = self.state.borrow().mode != Mode::Search;
@@ -2293,12 +2445,18 @@ impl App {
         self.refresh_chips();
         self.br.title.set_title(&title);
         // Every search result list counts as one place: typing on refines it.
-        self.load_rows(format!("search:{filter_id}"), work, move |app, rows| app.show_search_results(rows, count_args));
+        let query = text.clone();
+        self.load_rows(format!("search:{filter_id}"), work, move |app, (rows, prep)| {
+            app.show_search_results(rows, count_args, disk.is_some());
+            if let (Some((v, rel)), Some(prep)) = (disk, prep) {
+                app.start_disk_search(v, rel, &query, prep);
+            }
+        });
         self.refresh_tab_titles();
         self.update_actions();
     }
 
-    fn show_search_results(self: &Rc<Self>, rows: Vec<Row>, count_args: SearchArgs) {
+    fn show_search_results(self: &Rc<Self>, rows: Vec<Row>, count_args: SearchArgs, disk: bool) {
         let n = rows.len();
         let digits = super::sidebar::group_digits;
         // What the results are: "2 folders, 4 files", and on how many disks.
@@ -2333,7 +2491,8 @@ impl App {
             n if full => format!("{first} {} results", digits(n as i64)),
             n => format!("{} results", digits(n as i64)),
         };
-        self.br.title.set_subtitle(&if what.is_empty() { head } else { format!("{head} · {what}") });
+        self.state.borrow_mut().search_base = if what.is_empty() { head } else { format!("{head} · {what}") };
+        self.set_search_subtitle();
         if full {
             self.count_search(count_args, format!("{first} {}", digits(n as i64)), what);
         }
@@ -2357,6 +2516,8 @@ impl App {
                 "Nothing shown has that name: hidden files (names starting with a dot) are not shown.",
                 Some(("Show Hidden Files", "win.show-hidden")),
             );
+        } else if n == 0 && disk {
+            self.show_status("system-search-symbolic", "No Results", "Nothing in this folder has that name, in the catalog or on the disk.", None);
         } else if n == 0 {
             self.show_status("system-search-symbolic", "No Results", "Nothing in the catalog has that name. Excluded folders are not searched.", None);
         } else {
@@ -2389,7 +2550,8 @@ impl App {
             }
             let digits = super::sidebar::group_digits;
             let text = format!("{head} of {}", digits(total));
-            app.br.title.set_subtitle(&if what.is_empty() { text } else { format!("{text} · {what}") });
+            app.state.borrow_mut().search_base = if what.is_empty() { text } else { format!("{text} · {what}") };
+            app.set_search_subtitle();
         });
     }
 

@@ -61,6 +61,11 @@ even when the disk sits in a drawer. Files open once their disk is attached.
   folder of a disk already in the catalog just opens it there.
 - **Offline browsing.** A disk that is not attached is browsed from the catalog,
   thumbnails included, under a banner. Opening a file asks for the disk.
+- **Type to find** in the list on screen, without searching: a small field at
+  the bottom right jumps to the first item whose name matches (names starting
+  with the text first) and counts the matches. Nothing is hidden, and it
+  closes by itself after five seconds. With an item selected, 0–5 rate it
+  instead of starting to find.
 - **Search** every location at once (**All Locations**), only the open
   folder's location (the menu says its name: **In “Projects”**), or only
   the folder on screen and what is below it (**This Folder**); where a new
@@ -389,7 +394,8 @@ even when the disk sits in a drawer. Files open once their disk is attached.
 
 | Key | Does |
 | --- | --- |
-| Ctrl+F, or just type | Search |
+| Ctrl+F | Search |
+| Just type | Find in the list on screen: Down/Up or F3/Shift+F3 next and previous, Enter opens, Escape closes |
 | Enter, double click | Open |
 | (item menu) Open With… | Pick the app, as in Files; it can become the default |
 | Backspace, Alt+Up | Parent folder |

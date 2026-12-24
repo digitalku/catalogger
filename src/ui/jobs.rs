@@ -294,11 +294,7 @@ impl App {
             }
             row.has_thumb = has;
             self.state.borrow_mut().thumbs.remove(&id);
-            let selected = self.br.selection.is_selected(pos);
-            self.br.store.splice(pos, 1, &[glib::BoxedAnyObject::new(row)]);
-            if selected {
-                self.br.selection.select_item(pos, false);
-            }
+            self.replace_row(pos, row);
         }
     }
 

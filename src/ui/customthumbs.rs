@@ -184,11 +184,7 @@ impl App {
             }
             row.has_thumb = kind;
             row.custom_thumb = custom;
-            let selected = self.br.selection.is_selected(pos);
-            self.br.store.splice(pos, 1, &[glib::BoxedAnyObject::new(row)]);
-            if selected {
-                self.br.selection.select_item(pos, false);
-            }
+            self.replace_row(pos, row);
         }
         let ids: Vec<i64> = changed.iter().map(|(id, _)| *id).collect();
         self.covers_with(&ids);

@@ -6,7 +6,6 @@ use super::browser::{Row, row_of};
 use super::{App, Mode};
 use crate::db;
 use adw::prelude::*;
-use gtk::glib;
 use std::rc::Rc;
 
 /// Coloured dots for a row's tags, filled into `dots`.
@@ -113,11 +112,7 @@ impl App {
             r.rating = f.rating;
             r.source = f.source;
             r.source_from_file = f.source_from_file;
-            let selected = self.br.selection.is_selected(*p);
-            self.br.store.splice(*p, 1, &[glib::BoxedAnyObject::new(r.clone())]);
-            if selected {
-                self.br.selection.select_item(*p, false);
-            }
+            self.replace_row(*p, r.clone());
         }
     }
 
@@ -132,8 +127,7 @@ impl App {
             r.note = fresh.note;
         }
         for (p, r) in rows {
-            self.br.store.splice(p, 1, &[glib::BoxedAnyObject::new(r)]);
-            self.br.selection.select_item(p, false);
+            self.replace_row(p, r);
         }
     }
 

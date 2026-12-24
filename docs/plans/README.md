@@ -5,6 +5,10 @@ owner says so; then move what is built into the main docs and delete the plan.
 
 Waiting for the owner's word: none.
 
+Built on 2026-12-24 after 1.5.0: a new folder selected and in view; typing
+finds among the items on screen (as Directory Opus, the owner's idea) and no
+longer opens the search; a redrawn row keeps the focus and the scroll.
+
 Built on 2026-12-20 for 1.5.0: the location's real name in the search
 scope ("In “Projects”" for This Location; This Folder stays, the owner's
 wish), and **This Folder, Including Not Indexed**: This Folder's search

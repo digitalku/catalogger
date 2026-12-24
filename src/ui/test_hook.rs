@@ -840,6 +840,14 @@ pub fn start(app: &Rc<App>) {
                         }
                     });
                 }
+                "find" => app.open_find(arg),
+                "viewstate" => {
+                    // Where the files are: scroll, selection, find field, focus.
+                    let sc = if app.state.borrow().shows_list() { &app.br.list_scroller } else { &app.br.grid_scroller };
+                    let names: Vec<String> = app.selected_rows().into_iter().map(|r| r.name).collect();
+                    let focus = gtk::prelude::GtkWindowExt::focus(&app.window).map(|w| w.type_().name());
+                    eprintln!("catalogger: viewstate scroll {} selected {names:?} find {} focus {focus:?} active {}", sc.vadjustment().value(), app.find_state(), app.window.is_active());
+                }
                 "rows" => {
                     // The list held: rows, where the band is, ids listed twice, the header.
                     let rows: Vec<super::browser::Row> = (0..app.br.store.n_items()).filter_map(|i| app.br.store.item(i).as_ref().and_then(super::browser::row_of)).collect();

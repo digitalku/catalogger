@@ -14,6 +14,7 @@ mod dialogs;
 mod divider;
 mod diskscope;
 mod dnd;
+mod find;
 mod subfolders;
 mod indexing;
 mod inspector;
@@ -553,6 +554,7 @@ impl App {
         app.setup_tags_page();
         app.setup_review_page();
         app.setup_suggestions();
+        app.setup_find();
         app.setup_tag_pick();
         app.setup_protect();
         app.setup_backup();

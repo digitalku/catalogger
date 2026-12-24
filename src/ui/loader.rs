@@ -81,6 +81,9 @@ impl App {
         // The rows on screen belong to the place being left: not clicked meanwhile.
         self.br.stack.set_can_target(false);
         self.start_load_line(seq);
+        if wait == Wait::NewPlace {
+            self.close_find(false);
+        }
         let still = move |app: &App| app.state.borrow().loading && app.state.borrow().load_seq == seq;
         let weak = Rc::downgrade(self);
         glib::timeout_add_local_once(SPINNER_AFTER, move || {
@@ -129,6 +132,7 @@ impl App {
                 show(&app, rows);
                 app.state.borrow_mut().shown_place = place;
             }
+            app.find_again(false);
             let after = std::mem::take(&mut app.state.borrow_mut().after_load);
             for f in after {
                 f(&app);

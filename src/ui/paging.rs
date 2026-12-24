@@ -21,7 +21,7 @@ pub const PAGE: usize = 2000;
 /// A list longer than this asks before Select All loads all of it.
 const ASK_ABOVE: i64 = 50_000;
 /// Show in Folder pages towards an item this far at most.
-const PICK_LIMIT: u32 = 50_000;
+pub(super) const PICK_LIMIT: u32 = 50_000;
 
 /// Where the pages come from, and where the next one starts.
 #[derive(Clone, Debug)]
@@ -278,6 +278,7 @@ impl App {
             for f in waiting {
                 f(&app);
             }
+            app.find_again(true);
             if want_all {
                 app.more_rows();
             } else {
@@ -292,7 +293,23 @@ impl App {
         let pos = self.state.borrow().positions.get(&id).copied();
         if let Some(pos) = pos {
             self.br.selection.select_item(pos, true);
-            self.scroll_view_to(pos, gtk::ListScrollFlags::FOCUS);
+            self.focus_item(pos);
+            // A dialog still closing (New Folder's name) gives the focus back
+            // to what had it before: the item's again after that.
+            if let Some(d) = self.window.visible_dialog() {
+                let weak = Rc::downgrade(self);
+                d.connect_closed(move |_| {
+                    let weak = weak.clone();
+                    glib::idle_add_local_once(move || {
+                        if let Some(app) = weak.upgrade()
+                            && let Some(pos) = app.state.borrow().positions.get(&id).copied()
+                            && app.br.selection.is_selected(pos)
+                        {
+                            app.focus_item(pos);
+                        }
+                    });
+                });
+            }
             return;
         }
         if self.paging_more() && self.br.store.n_items() < PICK_LIMIT {

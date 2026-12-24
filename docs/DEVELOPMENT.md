@@ -71,6 +71,8 @@ after their chooser)
 `scope:N` (0–3, 3 This Folder, Including Not Indexed) `scopemenu` (opens the scope menu and prints its items; popovers are not in snapshots) `excludecode:1|0` (Exclude Code Files from Index as Preferences does;
 `respond:ok` to its question) `results` (prints the header's subtitle,
 the page shown and the rows' paths)
+`find:TEXT` (opens the find field) `viewstate` (prints the scroll position,
+selection, find field and focus)
 `clipboard` (prints the clipboard's text) `menu:Y` / `menu:Y,item` (opens
 the empty space's or the item's menu at x 300, y Y; prints whether it
 scrolls) `toastbutton:LABEL` (clicks a toast's button, e.g. `Undo`)
@@ -105,6 +107,12 @@ longer, to see the waiting signs (`snapnow:`). The headless window behind
 another may not render: `window:N;wait:1` before `snap:`.
 `FLATPAK=1` runs the installed Flatpak instead (snapshots go to
 `~/.var/app/com.digitalku.catalogger/cache/tmp`; delete afterwards).
+
+Real keys and clicks reach the headless shell through Mutter's
+`org.gnome.Mutter.RemoteDesktop` on its session bus (a script started with
+`run:… &`), kept connected while the test runs: the window then has the
+focus. Focus bugs, such as the jump after Set Thumbnail from Clipboard, only
+show that way.
 
 ### Performance on big catalogs
 

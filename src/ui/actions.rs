@@ -223,15 +223,18 @@ impl App {
             app.ask_name("New Folder", "New Folder", "Create", move |app, name| {
                 let Some(cat) = app.catalog_dir() else { return };
                 let dest = dest.clone();
+                let rel = ops::join_rel(&dest.rel, ops::validate_name(&name).unwrap_or(&name));
+                let d2 = dest.clone();
                 app.run_op_then(
                     move || {
-                        let mut out = ops::create_folder(&cat, dest.volume_id, &dest.root, &dest.rel, &name)?;
-                        out.done.push(made(&dest, &name));
+                        let mut out = ops::create_folder(&cat, d2.volume_id, &d2.root, &d2.rel, &name)?;
+                        out.done.push(made(&d2, &name));
                         Ok(out)
                     },
-                    |app, out| {
+                    move |app, out| {
                         app.record_outcome("New Folder", &out, false);
                         app.apply_outcome(out, true);
+                        app.select_made(dest.volume_id, &rel);
                     },
                 );
             });
@@ -251,13 +254,8 @@ impl App {
                     },
                     move |app, out| {
                         app.record_outcome("New File", &out, false);
-                        let volume_id = dest.volume_id;
                         app.apply_outcome(out, true);
-                        // The new file selected, so Enter opens it.
-                        let id = app.state.borrow().catalog.as_ref().and_then(|c| db::entry_by_path(&c.conn, volume_id, &rel).ok().flatten()).map(|e| e.id);
-                        if let Some(id) = id {
-                            app.after_load(move |app| app.select_entry(id));
-                        }
+                        app.select_made(dest.volume_id, &rel);
                     },
                 );
             });
@@ -348,6 +346,15 @@ impl App {
             }
         }
         self.update_actions();
+    }
+
+    /// Selects what New Folder or New File just made and scrolls to it, once
+    /// the folder is listed again: seen where it sorts, and Enter opens it.
+    fn select_made(self: &Rc<Self>, volume_id: i64, rel: &str) {
+        let id = self.state.borrow().catalog.as_ref().and_then(|c| db::entry_by_path(&c.conn, volume_id, rel).ok().flatten()).map(|e| e.id);
+        if let Some(id) = id {
+            self.after_load(move |app| app.select_entry(id));
+        }
     }
 
     fn to_clipboard(self: &Rc<Self>, cut: bool) {

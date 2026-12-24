@@ -1,9 +1,18 @@
 # Status
 
-Last updated 2026-12-20. Update this file at the end of every session that
+Last updated 2026-12-24. Update this file at the end of every session that
 changes something.
 
 ## Where it stands
+
+1.6.0 (2026-12-24, tag `v1.6.0`): New Folder selects the
+folder and scrolls to it, with the keyboard on it (New File too); typing in
+the files opens a small find field that jumps among the items on screen
+(`ui/find.rs`), and only Ctrl+F or the button search; setting a thumbnail,
+tag or rating no longer jumps to the top (`replace_row`; reproduced with a
+real right click, then fixed). Checked by tests (114) and headless with real
+keys and clicks, grid and list. Keys 0–5 still rate a selected item, so
+finding a name that starts with one needs nothing selected.
 
 Version 1.5.0, released 2026-12-20 on the Digitalku remote (tag `v1.5.0`
 at `8307886`, pushed; stable `5ab7b1c9…`, 4.3 MB download, 9.5 MB

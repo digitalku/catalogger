@@ -273,6 +273,8 @@ pub struct Widgets {
     /// The Identical Files page ("dupes").
     pub dupes_page: super::review::Widgets,
     pub search_error: gtk::Label,
+    /// What typing in the files opens (`find.rs`).
+    pub find: super::find::Widgets,
     /// The Tags button: several tags, Any or All (`tagpick.rs`).
     pub tag_pick: super::tagpick::Widgets,
     pub suggest: gtk::Popover,
@@ -479,6 +481,8 @@ pub fn build(config: &Config) -> Widgets {
     let files_overlay = gtk::Overlay::builder().child(&stack).vexpand(true).build();
     files_overlay.add_overlay(&load_line);
     files_overlay.add_overlay(&more_pill);
+    let find = super::find::build();
+    files_overlay.add_overlay(&find.root);
 
     let body = gtk::Box::builder().orientation(gtk::Orientation::Vertical).build();
     let files = gtk::Box::builder().orientation(gtk::Orientation::Vertical).build();
@@ -534,6 +538,7 @@ pub fn build(config: &Config) -> Widgets {
         tags_page,
         dupes_page,
         search_error,
+        find,
         tag_pick,
         suggest,
         suggest_list,
@@ -993,8 +998,6 @@ impl App {
             let _ = WidgetExt::activate_action(&app.window, action, None);
         });
         self.window.add_controller(side);
-        // Typing anywhere in the window starts a search.
-        self.br.search_bar.set_key_capture_widget(Some(&self.window));
         self.apply_view();
     }
 
@@ -1384,6 +1387,30 @@ impl App {
         }
     }
 
+    /// Puts `row` in the place of the one at `pos` (it is drawn again),
+    /// keeping its selection, the keyboard focus and the scroll position. GTK
+    /// gives a replaced row a new widget: the focus on the old one would go
+    /// to the first item, and the view with it.
+    pub(super) fn replace_row(&self, pos: u32, row: Row) {
+        let list = self.state.borrow().shows_list();
+        let view: &gtk::Widget = if list { self.br.list.upcast_ref() } else { self.br.grid.upcast_ref() };
+        let focus = gtk::prelude::GtkWindowExt::focus(&self.window).filter(|w| w.is_ancestor(view));
+        let adj = if list { self.br.list_scroller.vadjustment() } else { self.br.grid_scroller.vadjustment() };
+        let scroll = adj.value();
+        let selected = self.br.selection.is_selected(pos);
+        self.br.store.splice(pos, 1, &[glib::BoxedAnyObject::new(row)]);
+        if selected {
+            self.br.selection.select_item(pos, false);
+        }
+        if focus.is_some_and(|w| !w.is_ancestor(view)) {
+            self.focus_item(pos);
+            // The row may be out of view (scrolled away from): the view stays.
+            // It takes its place from a change of the value, so there is one.
+            adj.set_value(if scroll >= 1.0 { scroll - 1.0 } else { scroll + 1.0 });
+            adj.set_value(scroll);
+        }
+    }
+
     /// Draws the listed row of an entry again, keeping its selection.
     pub(super) fn redraw_row(&self, id: i64) {
         let Some(pos) = self.state.borrow().positions.get(&id).copied() else { return };
@@ -1391,11 +1418,7 @@ impl App {
         if row.id != Some(id) {
             return;
         }
-        let selected = self.br.selection.is_selected(pos);
-        self.br.store.splice(pos, 1, &[glib::BoxedAnyObject::new(row)]);
-        if selected {
-            self.br.selection.select_item(pos, false);
-        }
+        self.replace_row(pos, row);
         if self.state.borrow().band_id == Some(id) {
             self.update_grid_divider(true);
         }
@@ -1440,6 +1463,17 @@ impl App {
             self.br.list.scroll_to(pos, None::<&gtk::ColumnViewColumn>, flags, None);
         } else {
             self.br.grid.scroll_to(self.store_to_grid(pos), flags, None);
+        }
+    }
+
+    /// Scrolls to the item at `pos` and gives it the keyboard. (The scroll's
+    /// FOCUS flag only says which item has the focus once the view does.)
+    pub(super) fn focus_item(&self, pos: u32) {
+        self.scroll_view_to(pos, gtk::ListScrollFlags::FOCUS);
+        if self.state.borrow().shows_list() {
+            self.br.list.grab_focus();
+        } else {
+            self.br.grid.grab_focus();
         }
     }
 

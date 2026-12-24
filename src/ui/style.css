@@ -176,6 +176,15 @@ progressbar.load-line progress {
   padding: 6px 14px;
 }
 
+/* The field typing in the files opens (`find.rs`). */
+.find-field {
+  background-color: var(--popover-bg-color);
+  color: var(--popover-fg-color);
+  border-radius: 12px;
+  padding: 6px 12px 6px 6px;
+  box-shadow: 0 1px 6px rgb(0 0 0 / 30%);
+}
+
 /* A thumbnail decoded just now fades in (not one from the cache). */
 @keyframes thumb-in {
   from { opacity: 0; }

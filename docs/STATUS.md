@@ -5,7 +5,9 @@ changes something.
 
 ## Where it stands
 
-1.6.0 (2026-12-24, tag `v1.6.0`): New Folder selects the
+Version 1.6.0, released 2026-12-24 on the Digitalku remote (tag `v1.6.0`
+at `116e409`, pushed; stable `f7c347fb…`, 4.3 MB download, 0.67 MB from
+1.5.0, 9.5 MB installed; the Flatpak itself not opened): New Folder selects the
 folder and scrolls to it, with the keyboard on it (New File too); typing in
 the files opens a small find field that jumps among the items on screen
 (`ui/find.rs`), and only Ctrl+F or the button search; setting a thumbnail,

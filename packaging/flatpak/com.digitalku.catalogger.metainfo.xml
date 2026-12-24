@@ -31,19 +31,19 @@
   <screenshots>
     <screenshot type="default">
       <caption>A disk in the catalog, with tags on each file and the details of the selected one</caption>
-      <image>https://raw.githubusercontent.com/digitalku/catalogger/v1.5.0/docs/screenshots/library.png</image>
+      <image>https://raw.githubusercontent.com/digitalku/catalogger/v1.6.0/docs/screenshots/library.png</image>
     </screenshot>
     <screenshot>
       <caption>Searching every disk at once for files with either of two tags</caption>
-      <image>https://raw.githubusercontent.com/digitalku/catalogger/v1.5.0/docs/screenshots/search.png</image>
+      <image>https://raw.githubusercontent.com/digitalku/catalogger/v1.6.0/docs/screenshots/search.png</image>
     </screenshot>
     <screenshot>
       <caption>The tags page, with how many files carry each tag</caption>
-      <image>https://raw.githubusercontent.com/digitalku/catalogger/v1.5.0/docs/screenshots/tags.png</image>
+      <image>https://raw.githubusercontent.com/digitalku/catalogger/v1.6.0/docs/screenshots/tags.png</image>
     </screenshot>
     <screenshot>
       <caption>Copies of the same file found across disks, with the one to keep selected</caption>
-      <image>https://raw.githubusercontent.com/digitalku/catalogger/v1.5.0/docs/screenshots/identical.png</image>
+      <image>https://raw.githubusercontent.com/digitalku/catalogger/v1.6.0/docs/screenshots/identical.png</image>
     </screenshot>
   </screenshots>
   <content_rating type="oars-1.1"/>
@@ -55,6 +55,12 @@
     <control>pointing</control>
   </supports>
   <releases>
+    <release version="1.6.0" date="2026-12-24">
+      <description>
+        <p>Start typing in a folder to jump to an item on screen: a small field opens in the corner, the arrow keys go through the matches and Enter opens one. The search of the whole catalog opens with Ctrl+F or its button.</p>
+        <p>A new folder or file is selected and scrolled to as soon as it is made. Setting a thumbnail, tag or rating no longer jumps to the top of the list.</p>
+      </description>
+    </release>
     <release version="1.5.0" date="2026-12-20">
       <description>
         <p>Code files can stay out of the catalog: turn on Exclude Code Files from Index in Preferences, and source code, build output and project data are no longer cataloged, which keeps the catalog much smaller. Their folders stay, and an attached location still shows them when you browse, marked as not indexed.</p>
